@@ -371,8 +371,11 @@ var builtinCatalog = []Tool{
 			"COPY --from=%s /usr/local/aws-cli /usr/local/aws-cli",
 			"RUN ln -sf /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws",
 		},
-		UpdateSource: UpdateGitHub,
-		UpdateRef:    "aws/aws-cli",
+		// aws/aws-cli publishes git tags but no GitHub Releases, so the
+		// releases API returns nothing. Docker Hub's amazon/aws-cli carries
+		// the same version tags as the ECR image, with push timestamps.
+		UpdateSource: UpdateDockerHub,
+		UpdateRef:    "amazon/aws-cli",
 	},
 	{
 		Name:        "azure-cli",
