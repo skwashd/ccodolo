@@ -366,7 +366,7 @@ var builtinCatalog = []Tool{
 		Category:    "cloud",
 		Description: "AWS CLI v2",
 		SourceImage: "public.ecr.aws/aws-cli/aws-cli",
-		DefaultTag:  "2.34.29",
+		DefaultTag:  "2.43.2",
 		Instructions: []string{
 			"COPY --from=%s /usr/local/aws-cli /usr/local/aws-cli",
 			"RUN ln -sf /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws",
