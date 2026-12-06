@@ -18,9 +18,9 @@ func TestInteractiveExecArgs(t *testing.T) {
 		t.Errorf("AttachArgs = %q, want %q", got, want)
 	}
 
-	got = NewShellArgs("abc", "shell-2")
+	got = NewShellArgs("abc")
 	want = []string{"exec", "-it", "-e", "TERM=xterm-ghostty", "-e", "COLORTERM=truecolor", "abc",
-		"tmux", "-f", "/etc/ccodolo/tmux.conf", "new-session", "-s", "shell-2", "zsh"}
+		"sh", "-c", newShellScript, "sh", "/etc/ccodolo/tmux.conf"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("NewShellArgs = %q, want %q", got, want)
 	}

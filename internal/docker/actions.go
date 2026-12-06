@@ -73,9 +73,21 @@ func AttachArgs(id, session string) []string {
 	return append(interactiveExecArgs(id), "tmux", "-f", tmuxConf, "attach-session", "-t", session)
 }
 
+// ShellSessionPrefix names the tmux sessions NewShellArgs creates.
+const ShellSessionPrefix = "shell-"
+
+// newShellScript picks the first free shell-N name inside the container,
+// where tmux knows which sessions exist right now. A name chosen from the
+// dashboard's cached window list collides ("duplicate session") whenever
+// that list is stale. The = makes has-session match exactly, so shell-1
+// does not match shell-10.
+const newShellScript = `n=1
+while tmux has-session -t "=` + ShellSessionPrefix + `$n" 2>/dev/null; do n=$((n+1)); done
+exec tmux -f "$1" new-session -s "` + ShellSessionPrefix + `$n" zsh`
+
 // NewShellArgs starts a zsh in a new tmux session, attached.
-func NewShellArgs(id, session string) []string {
-	return append(interactiveExecArgs(id), "tmux", "-f", tmuxConf, "new-session", "-s", session, "zsh")
+func NewShellArgs(id string) []string {
+	return append(interactiveExecArgs(id), "sh", "-c", newShellScript, "sh", tmuxConf)
 }
 
 // PlainShellArgs opens zsh directly, for containers without tmux. Exiting
