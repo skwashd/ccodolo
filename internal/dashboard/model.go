@@ -447,7 +447,7 @@ func (m model) handleTableKey(key string) (tea.Model, tea.Cmd) {
 		if !r.Tmux {
 			return m, m.interactive(r, docker.PlainShellArgs(r.ID))
 		}
-		return m, m.interactive(r, docker.NewShellArgs(r.ID, m.nextShellName(r)))
+		return m, m.interactive(r, docker.NewShellArgs(r.ID))
 	case "S", "t":
 		if r == nil || !r.Running || !r.Tmux {
 			return m, nil
@@ -694,23 +694,11 @@ func (m *model) loadPicker() {
 	}
 	for _, w := range m.windows[rowKey(r.Runtime, r.ID)] {
 		isTask := w.Session == docker.TasksSession
-		if (m.pickKind == pickTasks) == isTask && (isTask || strings.HasPrefix(w.Session, "shell-")) {
+		if (m.pickKind == pickTasks) == isTask && (isTask || strings.HasPrefix(w.Session, docker.ShellSessionPrefix)) {
 			m.pickItems = append(m.pickItems, w)
 		}
 	}
 	m.pickCursor = min(m.pickCursor, max(len(m.pickItems)-1, 0))
-}
-
-func (m model) nextShellName(r *row) string {
-	used := make(map[string]bool)
-	for _, w := range m.windows[rowKey(r.Runtime, r.ID)] {
-		used[w.Session] = true
-	}
-	for n := 1; ; n++ {
-		if name := "shell-" + strconv.Itoa(n); !used[name] {
-			return name
-		}
-	}
 }
 
 // Commands.

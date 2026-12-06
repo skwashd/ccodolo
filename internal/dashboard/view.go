@@ -191,7 +191,7 @@ func (m model) viewDetails() string {
 				state = fmt.Sprintf("exit %d", w.Status)
 			}
 			tasks = append(tasks, taskLabel(w)+" ("+state+")")
-		case strings.HasPrefix(w.Session, "shell-"):
+		case strings.HasPrefix(w.Session, docker.ShellSessionPrefix):
 			shells = append(shells, w.Session)
 		}
 	}

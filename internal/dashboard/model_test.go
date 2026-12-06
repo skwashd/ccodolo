@@ -224,9 +224,6 @@ func TestBackgroundTask(t *testing.T) {
 	if !strings.Contains(m.status, "task-20261101-120000") || ctrl.refreshes != 1 {
 		t.Errorf("status %q, refreshes %d", m.status, ctrl.refreshes)
 	}
-	if got := m.nextShellName(m.current()); got != "shell-2" {
-		t.Errorf("nextShellName = %q, want shell-2", got)
-	}
 }
 
 func TestViewerSearch(t *testing.T) {
