@@ -95,6 +95,14 @@ go install -tags secrets_1password github.com/skwashd/ccodolo@latest
 `ccodolo version` shows which one you have: its second line is
 `secrets: 1password` for this build and `secrets: none` for the default one.
 
+On macOS, the release build of `ccodolo-1password` is signed with one extra
+entitlement, `com.apple.security.cs.disable-library-validation`. Without it,
+macOS does not let ccodolo load the 1Password app's library, because
+AgileBits signed that library and not ccodolo's developer. Before ccodolo
+loads the library, it checks that the library is signed by AgileBits, and it
+stops if the check fails. Install from the Homebrew cask or the release
+archive. If you re-sign the binary, keep the entitlement.
+
 ### Build from source
 
 ```bash
@@ -428,7 +436,7 @@ Every variable in the Environment becomes an environment variable in the
 container, under the same name.
 
 **Set up the 1Password app.** Install the 1Password desktop app and sign in.
-In Settings → Developer, turn on "Integrate with other apps". When ccodolo
+In Settings → Developer, turn on "Integrate with 1Password SDKs". When ccodolo
 asks for the Environment, the app asks you to approve it, for example with
 Touch ID. ccodolo fetches after the image build, so the prompt appears just
 before the container starts. If the prompt is not answered within two
@@ -528,6 +536,11 @@ Things to know:
 - Linux: the Flatpak and Snap installs of 1Password are not supported. They
   sandbox the app, and ccodolo may not find its library. Use the `.deb`,
   `.rpm` or tarball install.
+- macOS: ccodolo checks the signature of the 1Password app's library before
+  it loads it, and stops if the library is not signed by AgileBits. See
+  [The 1Password build](#the-1password-build) for why the release build
+  needs this. If the library does not load, see
+  [Troubleshooting](#the-1password-apps-sdk-library-could-not-be-loaded).
 - Intel Macs: the macOS binary is universal and includes an Intel build, but
   nobody has tested it on an Intel Mac.
 
@@ -1087,6 +1100,39 @@ Keep masking on for non-interactive, line-based commands, for example
 
 Any other wrapper that pipes stdout, for example `ccodolo ... | tee` or
 some CI runners, causes the same symptom for the same reason.
+
+### The 1Password app's SDK library could not be loaded
+
+**Symptom**: on macOS, a launch with `--secrets` or `[secrets]` stops with
+"the 1Password app's SDK library ... could not be loaded", followed by a
+numbered checklist.
+
+**Cause**: ccodolo found the 1Password app's library and its signature
+check passed, but macOS did not let ccodolo load it. The text after "could
+not be loaded:" is the reason macOS gave. The checklist lists the likely
+causes, most likely first.
+
+**Fix**: work down the checklist.
+
+1. Rosetta. This item appears only when an Intel (x86_64) ccodolo meets the
+   arm64-only library of Apple Silicon. Run ccodolo natively: do not start
+   it with `arch -x86_64` or from a terminal that runs under Rosetta.
+2. In the 1Password app, turn on Settings → Developer → "Integrate with
+   1Password SDKs".
+3. The ccodolo binary may lack the
+   `com.apple.security.cs.disable-library-validation` entitlement. The
+   release builds have it. `go install` builds do not use the hardened
+   runtime, so they do not need it. A binary that was re-signed must keep
+   it. To check:
+
+   ```bash
+   codesign -d --entitlements - "$(which ccodolo)"
+   ```
+
+If instead the error starts with "refusing to load the 1Password app's SDK
+library", the library failed ccodolo's own check: it is not signed by
+AgileBits, it is not inside the 1Password app, or other users can write to
+it. Reinstall the 1Password app.
 
 ### Git worktree looks broken on the host
 

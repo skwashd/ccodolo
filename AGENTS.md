@@ -20,7 +20,8 @@ ccodolo/
 │   └── workflows/
 │       ├── release.yml              # goreleaser (triggered by v* tags)
 │       ├── updates.yml              # daily agent + tool version bumps (opens PRs)
-│       ├── validate.yml             # go vet, go test, golangci-lint (default and secrets_1password), cross-platform build, ccodolo-1password snapshot build, docker image smoke test
+│       ├── validate.yml             # go vet, go test, golangci-lint (default and secrets_1password, plus a macOS secrets_1password leg), cross-platform build, ccodolo-1password snapshot build, docker image smoke test
+│       ├── verify-macos-signing.yml # codesign checks of the released darwin_all binaries (called by release.yml, or run by hand for a tag)
 │       └── zizmor.yml               # GitHub Actions security scanning
 ├── .golangci.yml                    # Default linters + gofmt as a formatter check
 ├── .goreleaser.yml                  # Cross-platform binaries (ccodolo and ccodolo-1password) + checksums + build attestation
@@ -82,7 +83,11 @@ ccodolo/
 │   │   ├── inject.go                # Resolve (fetch with timeout/cancel), name and conflict checks
 │   │   ├── inject_test.go
 │   │   ├── onepassword.go           # 1Password provider; only built with -tags secrets_1password
-│   │   └── onepassword_test.go      # same tag; no live SDK call
+│   │   ├── onepassword_test.go      # same tag; no live SDK call
+│   │   ├── onepassword_library_darwin.go  # macOS: verify the app's SDK library (path, modes, codesign) before the SDK loads it
+│   │   ├── onepassword_library_darwin_test.go
+│   │   ├── onepassword_library_other.go   # no-op counterpart for other targets
+│   │   └── onepassword_dlprobe*_darwin.go # cgo dlopen probe: recovers the dlerror text the SDK discards
 │   ├── tool/
 │   │   ├── custom_tools_test.go
 │   │   ├── readme_test.go           # Fails when the README Dev Tools table drifts from the catalog
@@ -111,6 +116,7 @@ ccodolo/
 ├── docs/
 │   └── custom-tools.md              # Custom tool catalog reference (custom-tools.json)
 ├── release/
+│   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build
 │   └── macos-frameworks/            # Link-time CoreFoundation stub for the darwin/arm64 ccodolo-1password cross-compile
 └── template.example/                # Example project templates
 ```
@@ -145,6 +151,7 @@ golangci-lint run --build-tags=secrets_1password ./...
 - Secrets providers are opt-in at build time. The convention is one build tag and one release build per provider: `secrets_1password` and `ccodolo-1password` today. A tagged provider file only calls `secrets.Register` from `init`; the registry, spec parsing, fetch and conflict checks in `internal/secrets` are always built and must not import a provider SDK. A new provider adds a tagged file, an entry in `knownProviders` (`internal/secrets/secrets.go`) and in `config.SecretProviderNames` (a test keeps the two in step), a goreleaser build, and the tagged runs in `validate.yml`. A default build must still be able to validate a config that has `[secrets]`, and to run `--exec` and `--build-only` against it: `cmd/root.go` calls `secrets.Lookup` only when a container is about to launch
 - 1Password is a separate build, not part of the default one, because the SDK links its 9.5 MB WASM core even though desktop-app mode never uses it: the stripped binary goes from about 8 MB to about 26 MB. Desktop-app mode also needs cgo on macOS and Linux (the SDK `dlopen`s the app's `libop_sdk_ipc_client`), and the default build is cgo-free
 - The macOS `ccodolo-1password` builds link with `-linkmode=internal`. They are cross-compiled on Linux with `zig cc`, and zig has no macOS SDK stubs, so external linking fails on `-lresolv`, CoreFoundation and Security; Go's internal linker only records those system library paths. Do not remove the flag without a macOS SDK on the runner. darwin/arm64 also needs `release/macos-frameworks`: Go's `runtime/cgo` links `-framework CoreFoundation` there, and if go build cannot link it, it marks `runtime/cgo` as needing external linking and refuses `-linkmode=internal`
+- The signed macOS `ccodolo-1password` build has exactly one entitlement, `com.apple.security.cs.disable-library-validation` (`release/macos-entitlements/`, its own `notarize.macos` entry). Without it the hardened runtime refuses the app's AgileBits-signed `libop_sdk_ipc_client.dylib`. Because it turns library validation off for the whole process, `internal/secrets/onepassword_library_darwin.go` restores the Team ID check for that one library before the SDK loads it, and fails closed. Do not add other entitlements (above all not `allow-dyld-environment-variables`), do not drop the hardened runtime, do not give the default build the entitlement, and do not add a switch that skips the check. The SDK picks the library path itself (`find1PasswordLibPath`), so the candidate list mirrors it: recheck it when the SDK is upgraded
 - Secret values travel in one way only: `docker.Run` adds them to the environment handed to the runtime CLI (`execCLI`'s `extraEnv`, merged by `mergeEnv`) and `runArgs` emits a bare `-e NAME`. `runArgs` is given names, never values, so a value cannot reach argv. Do not `os.Setenv` them, write them to a file, or print them in an error. `passthrough_vars` uses the same bare `-e NAME` on both runtimes
 - Each image contains exactly one agent — no start-agent dispatch script
 - `embedded/scripts/session.sh` is PID 1 (the startup runner execs it) and runs the agent in the `agent` tmux session; user-facing behaviour: see [README → Sessions and Dashboard](README.md#sessions-and-dashboard). Its trap/background-`wait` shape is load-bearing: PID 1 has no default SIGTERM action, and sh defers traps until a foreground child exits, so a foreground wait would make `docker stop` hang until SIGKILL. `validate.yml` smoke-tests the exit status and stop latency, the only coverage of the tmux path
@@ -214,8 +221,8 @@ exit
 
 ## CI/CD
 
-- **validate.yml**: Runs on PRs and non-main pushes — `go vet`, `go test -race`, `golangci-lint` on Ubuntu; the same (minus `-race`) on `windows-latest`, which is the only lint coverage `exec_windows.go` gets; all of those a second time with `-tags secrets_1password`, the only coverage `onepassword.go` gets; a cgo-free cross-platform build matrix (`linux,darwin,windows` × `amd64,arm64`); a `Build (1password)` job that installs zig and runs `goreleaser build --snapshot --id ccodolo-1password`, which cross-compiles that build's six targets with the real release config; and a Docker image smoke test that builds a `claude` + node/go/python image via `ccodolo --build-only` and runs it to verify the toolchain is launchable inside the squashed image. The smoke test stays on Ubuntu for good: GitHub's Windows runners have no nested virtualisation, so they cannot run Linux containers
-- **release.yml**: Triggered by `v*` tags — installs zig (the C compiler for the cgo targets of `ccodolo-1password`; pinned by commit SHA, keep the version in step with validate.yml), then runs goreleaser to build cross-platform binaries for both builds + `checksums.txt`, and attests the checksums (`actions/attest`); artifacts published to GitHub releases
+- **validate.yml**: Runs on PRs and non-main pushes — `go vet`, `go test -race`, `golangci-lint` on Ubuntu; the same (minus `-race`) on `windows-latest`, which is the only lint coverage `exec_windows.go` gets; all of those a second time with `-tags secrets_1password`, the only coverage `onepassword.go` gets; a `macos-latest` leg with the tag, the only place the darwin library checks build and run (it calls the real `codesign`); a cgo-free cross-platform build matrix (`linux,darwin,windows` × `amd64,arm64`); a `Build (1password)` job that installs zig and runs `goreleaser build --snapshot --id ccodolo-1password`, which cross-compiles that build's six targets with the real release config; and a Docker image smoke test that builds a `claude` + node/go/python image via `ccodolo --build-only` and runs it to verify the toolchain is launchable inside the squashed image. The smoke test stays on Ubuntu for good: GitHub's Windows runners have no nested virtualisation, so they cannot run Linux containers
+- **release.yml**: Triggered by `v*` tags — installs zig (the C compiler for the cgo targets of `ccodolo-1password`; pinned by commit SHA, keep the version in step with validate.yml), then runs goreleaser to build cross-platform binaries for both builds + `checksums.txt`, and attests the checksums (`actions/attest`); artifacts published to GitHub releases. A final job calls `verify-macos-signing.yml` on `macos-latest`, which checks every slice of both `darwin_all` binaries with `codesign`: signature, hardened runtime, the exact entitlements, and `ccodolo version`. Run it by hand (`workflow_dispatch`) against a tag after signing changes
 - **zizmor.yml**: GitHub Actions security scanning
 - **updates.yml**: Daily cron (`7 20 * * *`) — two jobs:
   - `update` checks npm for new agent versions, opens one combined PR for minor/patch bumps and a separate PR per major
