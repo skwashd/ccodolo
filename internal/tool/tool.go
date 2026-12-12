@@ -429,6 +429,18 @@ var builtinCatalog = []Tool{
 		UpdateRef:    "kubernetes/kubernetes",
 	},
 	{
+		Name:        "opentofu",
+		Category:    "cloud",
+		Description: "OpenTofu (open-source Terraform fork, tofu CLI)",
+		DefaultTag:  "1.13.11",
+		Instructions: []string{
+			`RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v{{.Tag}}/tofu_{{.Tag}}_linux_$(dpkg --print-architecture).tar.gz" \` + "\n" +
+				`  | tar -xzf - -C /usr/local/bin tofu`,
+		},
+		UpdateSource: UpdateGitHub,
+		UpdateRef:    "opentofu/opentofu",
+	},
+	{
 		Name:        "terraform",
 		Category:    "cloud",
 		Description: "HashiCorp Terraform",
