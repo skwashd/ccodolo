@@ -157,10 +157,29 @@ notarize:
     - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
       ids:
         - ccodolo-universal
+      sign:
+        certificate: "{{.Env.MACOS_SIGN_P12}}"
+        password: "{{.Env.MACOS_SIGN_PASSWORD}}"
+      notarize:
+        issuer_id: "{{.Env.MACOS_NOTARY_ISSUER_ID}}"
+        key_id: "{{.Env.MACOS_NOTARY_KEY_ID}}"
+        key: "{{.Env.MACOS_NOTARY_KEY}}"
+        wait: true
+        timeout: 20m
+
+    # The 1Password SDK loads AgileBits' signed dylib from the 1Password app.
+    # Hardened-runtime library validation would reject it (different Team ID),
+    # so this build opts out of library validation. internal/secrets verifies the
+    # dylib's signature itself before loading it. Do not add other entitlements:
+    # in particular not allow-dyld-environment-variables, which would let DYLD_*
+    # injection through. The hardened runtime stays on.
+    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+      ids:
         - ccodolo-1password-universal
       sign:
         certificate: "{{.Env.MACOS_SIGN_P12}}"
         password: "{{.Env.MACOS_SIGN_PASSWORD}}"
+        entitlements: ./release/macos-entitlements/ccodolo-1password.plist
       notarize:
         issuer_id: "{{.Env.MACOS_NOTARY_ISSUER_ID}}"
         key_id: "{{.Env.MACOS_NOTARY_KEY_ID}}"

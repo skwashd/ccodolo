@@ -141,7 +141,7 @@ func TestOnePasswordFetchExplainsErrors(t *testing.T) {
 			connect: func(context.Context, string) (environmentReader, error) { return nil, notFound },
 		}
 		_, err := p.Fetch(context.Background(), "work/abc123")
-		if !errors.Is(err, notFound) || !strings.Contains(err.Error(), "Integrate with other apps") {
+		if !errors.Is(err, notFound) || !strings.Contains(err.Error(), "Integrate with 1Password SDKs") {
 			t.Errorf("error = %v, want the hint and the original error", err)
 		}
 	})
@@ -167,8 +167,8 @@ func TestExplainError(t *testing.T) {
 		err      error
 		wantHint string // "" means passed through unchanged
 	}{
-		{"app not found", errors.New("1Password desktop application not found"), "install it, then in the 1Password app, turn on Settings → Developer → Integrate with other apps"},
-		{"wrapped by NewClient", fmt.Errorf("error initializing client: %w", errors.New("desktop app connection channel is closed. Make sure Settings > Developer > Integrate with other apps is enabled, or contact 1Password support")), "turn on Settings → Developer → Integrate with other apps"},
+		{"app not found", errors.New("1Password desktop application not found"), "install it, then in the 1Password app, turn on Settings → Developer → Integrate with 1Password SDKs"},
+		{"wrapped by NewClient", fmt.Errorf("error initializing client: %w", errors.New("desktop app connection channel is closed. Make sure Settings > Developer > Integrate with other apps is enabled, or contact 1Password support")), "turn on Settings → Developer → Integrate with 1Password SDKs"},
 		{"no cgo option", errors.New("WithDesktopAppIntegration requires CGO to cross-compile. See README CGO section"), "built without cgo"},
 		{"library will not load", errors.New("failed to open library"), "could not be loaded"},
 		{"library too old", errors.New("failed to load send_message"), "update the 1Password app"},
@@ -194,5 +194,52 @@ func TestExplainError(t *testing.T) {
 				t.Errorf("error %q does not keep the original %q", got, tt.err)
 			}
 		})
+	}
+}
+
+func TestExplainErrorKeepsExplainedErrors(t *testing.T) {
+	// Text that would otherwise match the "failed to open library" hint.
+	done := &explainedError{msg: "already explained: failed to open library", err: errors.New("failed to open library")}
+	if got := explainError(done); got != error(done) {
+		t.Errorf("explainError changed an explained error: %v", got)
+	}
+	wrapped := fmt.Errorf("context: %w", done)
+	if got := explainError(wrapped); got != wrapped {
+		t.Errorf("explainError changed a wrapped explained error: %v", got)
+	}
+}
+
+func TestConnectCheckedNeverOpensAfterRefusal(t *testing.T) {
+	refused := errors.New("refused")
+	opened := false
+	_, err := connectChecked(context.Background(), "work",
+		func(context.Context) (string, error) { return "", refused },
+		func(context.Context, string) (environmentReader, error) {
+			opened = true
+			return nil, nil
+		})
+	if !errors.Is(err, refused) {
+		t.Errorf("error = %v, want the check's error", err)
+	}
+	if opened {
+		t.Error("the SDK client was created after the library check refused")
+	}
+}
+
+func TestConnectCheckedOpensAfterCheck(t *testing.T) {
+	var gotEnvID string
+	want := fakeReader{gotEnvID: &gotEnvID}
+	var gotAccount string
+	got, err := connectChecked(context.Background(), "work",
+		func(context.Context) (string, error) { return "", nil },
+		func(_ context.Context, account string) (environmentReader, error) {
+			gotAccount = account
+			return want, nil
+		})
+	if err != nil {
+		t.Fatalf("connectChecked: %v", err)
+	}
+	if gotAccount != "work" || got == nil {
+		t.Errorf("opened for account %q, reader %v", gotAccount, got)
 	}
 }
