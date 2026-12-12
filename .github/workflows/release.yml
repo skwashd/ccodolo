@@ -64,3 +64,14 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ./dist/checksums.txt
+
+  # The release runner is Linux, which has no codesign. Check the signed
+  # macOS binaries on macOS once GoReleaser has published them.
+  verify-macos-signing:
+    name: Verify macOS signing
+    needs: releaser
+    permissions:
+      contents: read
+    uses: $/.github/workflows/verify-macos-signing.yml
+    with:
+      tag: ${{ github.ref_name }}

@@ -99,7 +99,38 @@ func (d desktopClient) GetVariables(ctx context.Context, environmentID string) (
 
 // connectDesktopApp authenticates through the 1Password desktop app. The
 // app asks the user to approve access (Touch ID, password) when needed.
+// On macOS, the app's SDK library is verified before the SDK loads it (see
+// checkSDKLibrary).
 func connectDesktopApp(ctx context.Context, account string) (environmentReader, error) {
+	return connectChecked(ctx, account, checkSDKLibrary, newDesktopClient)
+}
+
+// connectChecked runs check and calls open only if check passes, so a
+// library that fails the check is never handed to the SDK's loader. check
+// returns the path the SDK will load, or "" where nothing is checked.
+func connectChecked(
+	ctx context.Context,
+	account string,
+	check func(context.Context) (string, error),
+	open func(context.Context, string) (environmentReader, error),
+) (environmentReader, error) {
+	libPath, err := check(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reader, err := open(ctx, account)
+	if err != nil {
+		if libPath != "" {
+			err = explainLibraryLoad(libPath, err)
+		}
+		return nil, err
+	}
+	return reader, nil
+}
+
+// newDesktopClient creates the SDK client. This is where the SDK finds and
+// loads the 1Password app's library.
+func newDesktopClient(ctx context.Context, account string) (environmentReader, error) {
 	client, err := onepassword.NewClient(ctx,
 		onepassword.WithDesktopAppIntegration(account),
 		onepassword.WithIntegrationInfo("ccodolo", Version()),
@@ -111,8 +142,20 @@ func connectDesktopApp(ctx context.Context, account string) (environmentReader, 
 }
 
 // integrateHint is the app setting every desktop-integration failure comes
-// back to.
-const integrateHint = "in the 1Password app, turn on Settings → Developer → Integrate with other apps"
+// back to. The label is the one 1Password's SDK docs give; the SDK's own
+// error text still says "Integrate with other apps", an older label.
+const integrateHint = "in the 1Password app, turn on Settings → Developer → Integrate with 1Password SDKs"
+
+// explainedError is an error that already says what to do about it, so
+// explainError passes it through unchanged. Its text is msg alone; err is
+// kept only for errors.Is and errors.As.
+type explainedError struct {
+	msg string
+	err error
+}
+
+func (e *explainedError) Error() string { return e.msg }
+func (e *explainedError) Unwrap() error { return e.err }
 
 // errorHints maps text from SDK errors to what to do about it. The SDK is
 // 0.x and its error text is not a stable contract, so explainError always
@@ -121,7 +164,8 @@ const integrateHint = "in the 1Password app, turn on Settings → Developer → 
 var errorHints = []struct{ match, hint string }{
 	{"desktop application not found", "the 1Password desktop app was not found; install it, then " + integrateHint},
 	{"requires CGO", "this ccodolo binary was built without cgo, which the 1Password desktop integration needs on macOS and Linux; install the ccodolo-1password release build"},
-	{"failed to open library", "the 1Password app's SDK library could not be loaded; update the 1Password app, and on Apple Silicon run ccodolo natively rather than under Rosetta"},
+	// On macOS, explainLibraryLoad replaces this with a checklist.
+	{"failed to open library", "the 1Password app's SDK library could not be loaded; update the 1Password app, then " + integrateHint},
 	{"failed to load send_message", "the 1Password app's SDK library is not the version this build expects; update the 1Password app"},
 	{"failed to load free_message", "the 1Password app's SDK library is not the version this build expects; update the 1Password app"},
 	{"connection channel is closed", integrateHint},
@@ -130,6 +174,10 @@ var errorHints = []struct{ match, hint string }{
 
 // explainError puts a short fix in front of an SDK error it recognises.
 func explainError(err error) error {
+	var done *explainedError
+	if errors.As(err, &done) {
+		return err
+	}
 	var expired *onepassword.DesktopSessionExpiredError
 	if errors.As(err, &expired) {
 		return fmt.Errorf("the 1Password session expired or the request was not approved; unlock the 1Password app and try again: %w", err)

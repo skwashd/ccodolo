@@ -72,6 +72,38 @@ jobs:
         with:
           args: --build-tags=secrets_1password
 
+  # The macOS checks of the SDK library (internal/secrets/*_darwin.go) only
+  # build and run on darwin. This builds natively, with Xcode's clang and
+  # the macOS SDK, so cgo needs neither zig nor -linkmode=internal. The
+  # tests run the real /usr/bin/codesign. The runner has no 1Password app,
+  # so the test of the installed library skips.
+  go-validation-macos:
+    name: Go (macos, 1password)
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet (1password)
+        run: go vet -tags=secrets_1password ./...
+
+      - name: Run tests (1password)
+        run: go test -race -tags=secrets_1password ./...
+
+      - name: Run golangci-lint (1password)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          args: --build-tags=secrets_1password
+
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ubuntu-24.04
