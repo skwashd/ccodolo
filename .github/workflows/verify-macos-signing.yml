@@ -1,0 +1,109 @@
+name: Verify macOS signing
+
+# Checks the signed darwin_all release binaries with Apple's own codesign,
+# which the Linux release runner does not have. release.yml calls this after
+# GoReleaser has published; run it by hand to check an existing tag.
+#
+# It cannot fetch a real secret: that needs the 1Password app.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to check
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check, for example v0.14.0
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify macOS signing
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download the darwin_all archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$REPO" --dir dist \
+            --pattern 'ccodolo_*_darwin_all.tar.gz' \
+            --pattern 'ccodolo-1password_*_darwin_all.tar.gz' \
+            --pattern checksums.txt
+          cd dist
+          grep -E ' (ccodolo|ccodolo-1password)_[^ ]*_darwin_all\.tar\.gz$' checksums.txt | shasum -a 256 -c -
+
+      # For each build and each architecture slice: the signature verifies,
+      # the hardened runtime is on, and the entitlements are exactly as
+      # .goreleaser.yml sets them. Only ccodolo-1password may have
+      # disable-library-validation, and it must have nothing else.
+      - name: Check signatures and entitlements
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          fail=0
+          error() { echo "::error::$*"; fail=1; }
+
+          for variant in ccodolo ccodolo-1password; do
+            mkdir "$variant"
+            tar -xzf "$(ls "${variant}"_*_darwin_all.tar.gz)" -C "$variant"
+            bin="$variant/ccodolo"
+            archs=$(lipo -archs "$bin")
+            echo "$variant: $archs"
+            for want in x86_64 arm64; do
+              case " $archs " in
+                *" $want "*) ;;
+                *) error "$variant: no $want slice" ;;
+              esac
+            done
+
+            if [ "$variant" = ccodolo-1password ]; then
+              want_ents='{"com.apple.security.cs.disable-library-validation":true}'
+              want_secrets='secrets: 1password'
+            else
+              want_ents=''
+              want_secrets='secrets: none'
+            fi
+
+            for arch in $archs; do
+              codesign --verify --strict --arch "$arch" "$bin" \
+                || error "$variant/$arch: codesign --verify --strict failed"
+
+              details=$(codesign -dvv --arch "$arch" "$bin" 2>&1)
+              echo "$details" | grep -E '^(Identifier|Authority|TeamIdentifier|CodeDirectory)'
+              echo "$details" | grep -Eq 'flags=0x[0-9a-f]+\(([a-z-]+,)*runtime(,[a-z-]+)*\)' \
+                || error "$variant/$arch: hardened runtime flag missing"
+
+              codesign -d --entitlements - --xml --arch "$arch" "$bin" > "ents-$variant-$arch.plist" 2>/dev/null || true
+              if [ -s "ents-$variant-$arch.plist" ]; then
+                got_ents=$(plutil -convert json -o - "ents-$variant-$arch.plist")
+              else
+                got_ents=''
+              fi
+              echo "$variant/$arch entitlements: ${got_ents:-none}"
+              [ "$got_ents" = "$want_ents" ] \
+                || error "$variant/$arch: entitlements are '${got_ents:-none}', want '${want_ents:-none}'"
+            done
+
+            # The runner is arm64. The x86_64 slice runs only if Rosetta is
+            # installed.
+            "$bin" version | grep -qx "$want_secrets" \
+              || error "$variant/arm64: ccodolo version does not print '$want_secrets'"
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              arch -x86_64 "$bin" version | grep -qx "$want_secrets" \
+                || error "$variant/x86_64: ccodolo version does not print '$want_secrets'"
+            else
+              echo "::warning::no Rosetta on this runner; x86_64 ccodolo version not run"
+            fi
+          done
+          exit "$fail"
