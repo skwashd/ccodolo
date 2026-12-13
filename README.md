@@ -681,6 +681,7 @@ reproducible builds. Select tools during project creation in the TUI, with
 | `gcloud` | Cloud / IaC | Google Cloud CLI |
 | `helm` | Cloud / IaC | Helm package manager for Kubernetes |
 | `kubectl` | Cloud / IaC | Kubernetes CLI |
+| `opentofu` | Cloud / IaC | OpenTofu (open-source Terraform fork, tofu CLI) |
 | `terraform` | Cloud / IaC | HashiCorp Terraform |
 | `terraform-docs` | Cloud / IaC | terraform-docs documentation generator |
 | `tflint` | Cloud / IaC | TFLint Terraform linter |
