@@ -306,7 +306,7 @@ var builtinCatalog = []Tool{
 		Name:         "pnpm",
 		Category:     "package-manager",
 		Description:  "pnpm package manager",
-		DefaultTag:   "12.29.0",
+		DefaultTag:   "12.30.1",
 		Dependencies: []string{"nodejs"},
 		Instructions: []string{
 			"RUN npm install -g pnpm@{{.Tag}}",
@@ -331,7 +331,7 @@ var builtinCatalog = []Tool{
 		Category:    "package-manager",
 		Description: "Python package manager (astral-sh/uv)",
 		SourceImage: "ghcr.io/astral-sh/uv",
-		DefaultTag:  "0.13.16",
+		DefaultTag:  "0.13.17",
 		TagSuffix:   "-trixie", // glibc build; the bare tags are static musl binaries
 		Instructions: []string{
 			"COPY --from=%s /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/",
@@ -367,7 +367,7 @@ var builtinCatalog = []Tool{
 		Category:    "cloud",
 		Description: "AWS CLI v2",
 		SourceImage: "public.ecr.aws/aws-cli/aws-cli",
-		DefaultTag:  "2.44.2",
+		DefaultTag:  "2.44.3",
 		Instructions: []string{
 			"COPY --from=%s /usr/local/aws-cli /usr/local/aws-cli",
 			"RUN ln -sf /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws",
@@ -433,7 +433,7 @@ var builtinCatalog = []Tool{
 		Name:        "opentofu",
 		Category:    "cloud",
 		Description: "OpenTofu (open-source Terraform fork, tofu CLI)",
-		DefaultTag:  "1.13.11",
+		DefaultTag:  "1.13.12",
 		Instructions: []string{
 			`RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v{{.Tag}}/tofu_{{.Tag}}_linux_$(dpkg --print-architecture).tar.gz" \` + "\n" +
 				`  | tar -xzf - -C /usr/local/bin tofu`,
@@ -601,7 +601,7 @@ var builtinCatalog = []Tool{
 		Name:         "lighthouse",
 		Category:     "testing",
 		Description:  "Google Lighthouse web page auditing CLI",
-		DefaultTag:   "13.8.0",
+		DefaultTag:   "13.9.0",
 		Dependencies: []string{"nodejs", "chromium"},
 		Instructions: []string{
 			// Pre-seed the first-run error-reporting preference so `coder` is
@@ -669,7 +669,7 @@ var builtinCatalog = []Tool{
 		Name:        "gh",
 		Category:    "utils",
 		Description: "GitHub CLI",
-		DefaultTag:  "2.107.0",
+		DefaultTag:  "2.108.0",
 		Instructions: []string{
 			`RUN curl -fsSL "https://github.com/cli/cli/releases/download/v{{.Tag}}/gh_{{.Tag}}_linux_$(dpkg --print-architecture).tar.gz" \` + "\n" +
 				`  | tar xz --strip-components=2 -C /usr/local/bin --wildcards '*/bin/gh'`,
