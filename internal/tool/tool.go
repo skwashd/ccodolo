@@ -433,7 +433,7 @@ var builtinCatalog = []Tool{
 		Name:        "opentofu",
 		Category:    "cloud",
 		Description: "OpenTofu (open-source Terraform fork, tofu CLI)",
-		DefaultTag:  "1.13.11",
+		DefaultTag:  "1.13.12",
 		Instructions: []string{
 			`RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v{{.Tag}}/tofu_{{.Tag}}_linux_$(dpkg --print-architecture).tar.gz" \` + "\n" +
 				`  | tar -xzf - -C /usr/local/bin tofu`,
