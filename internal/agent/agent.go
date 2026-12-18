@@ -71,7 +71,7 @@ var registry = map[Agent]Meta{
 		ConfigDir:  ".claude",
 		ExtraFiles: []string{".claude.json"},
 		ExtraDirs:  []string{".claude-plugin"},
-		InstallCmd: `RUN npm install -g @anthropic-ai/claude-code@v2.1.350 && node $(npm root -g)/@anthropic-ai/claude-code/install.cjs`,
+		InstallCmd: `RUN npm install -g @anthropic-ai/claude-code@v2.1.352 && node $(npm root -g)/@anthropic-ai/claude-code/install.cjs`,
 		Entrypoint: []string{"claude", "--dangerously-skip-permissions"},
 		DependsOn:  []string{"nodejs"},
 	},
