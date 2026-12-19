@@ -331,7 +331,7 @@ var builtinCatalog = []Tool{
 		Category:    "package-manager",
 		Description: "Python package manager (astral-sh/uv)",
 		SourceImage: "ghcr.io/astral-sh/uv",
-		DefaultTag:  "0.13.16",
+		DefaultTag:  "0.14.0",
 		TagSuffix:   "-trixie", // glibc build; the bare tags are static musl binaries
 		Instructions: []string{
 			"COPY --from=%s /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/",
