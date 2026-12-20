@@ -67,25 +67,32 @@ var registry = map[Agent]Meta{
 		Entrypoint: []string{"agy", "--dangerously-skip-permissions"},
 	},
 	Claude: {
+		// install.cjs exits 0 and leaves a stub at bin/claude.exe when npm
+		// skipped the platform package (an optional dependency, so a failed
+		// download is not an error). The stub exits 1, so the --version check
+		// fails the build instead of producing an image whose agent cannot start.
 		Name:       Claude,
 		ConfigDir:  ".claude",
 		ExtraFiles: []string{".claude.json"},
 		ExtraDirs:  []string{".claude-plugin"},
-		InstallCmd: `RUN npm install -g @anthropic-ai/claude-code@v2.1.353 && node $(npm root -g)/@anthropic-ai/claude-code/install.cjs`,
+		InstallCmd: `RUN npm install -g @anthropic-ai/claude-code@v2.1.353 && node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs" && "$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" --version`,
 		Entrypoint: []string{"claude", "--dangerously-skip-permissions"},
 		DependsOn:  []string{"nodejs"},
 	},
 	Codex: {
+		// Codex and Copilot find their platform package (an optional dependency)
+		// at launch. --version fails the build when npm skipped it, instead of
+		// at launch.
 		Name:       Codex,
 		ConfigDir:  ".codex",
-		InstallCmd: `RUN npm install -g @openai/codex@v0.179.0`,
+		InstallCmd: `RUN npm install -g @openai/codex@v0.179.0 && "$(npm prefix -g)/bin/codex" --version`,
 		Entrypoint: []string{"codex", "--dangerously-bypass-approvals-and-sandbox"},
 		DependsOn:  []string{"nodejs"},
 	},
 	Copilot: {
 		Name:       Copilot,
 		ConfigDir:  ".copilot",
-		InstallCmd: `RUN npm install -g @github/copilot@v1.0.129`,
+		InstallCmd: `RUN npm install -g @github/copilot@v1.0.129 && "$(npm prefix -g)/bin/copilot" --version`,
 		Entrypoint: []string{"copilot", "--allow-all"},
 		DependsOn:  []string{"nodejs"},
 	},
@@ -97,9 +104,11 @@ var registry = map[Agent]Meta{
 		ExtraEnv:   map[string]string{"Q_FAKE_IS_REMOTE": "1"},
 	},
 	OpenCode: {
+		// Same as Claude: bin/opencode.exe is a stub until postinstall.mjs
+		// replaces it, and npm 12 skips install scripts by default.
 		Name:       OpenCode,
 		ConfigDir:  ".opencode",
-		InstallCmd: `RUN npm install -g opencode-ai@v1.19.6`,
+		InstallCmd: `RUN npm install -g opencode-ai@v1.19.6 && node "$(npm root -g)/opencode-ai/postinstall.mjs" && "$(npm root -g)/opencode-ai/bin/opencode.exe" --version`,
 		Entrypoint: []string{"opencode", "--yolo"},
 		DependsOn:  []string{"nodejs"},
 	},
