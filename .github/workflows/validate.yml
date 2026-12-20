@@ -56,7 +56,7 @@ jobs:
         run: go test $TEST_FLAGS ./...
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
 
       - name: Run go vet (1password)
         run: go vet -tags=secrets_1password ./...
@@ -68,7 +68,7 @@ jobs:
         run: go test $TEST_FLAGS -tags=secrets_1password ./...
 
       - name: Run golangci-lint (1password)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           args: --build-tags=secrets_1password
 
@@ -100,7 +100,7 @@ jobs:
         run: go test -race -tags=secrets_1password ./...
 
       - name: Run golangci-lint (1password)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           args: --build-tags=secrets_1password
 
