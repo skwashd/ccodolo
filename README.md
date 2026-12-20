@@ -174,6 +174,24 @@ see [Dashboard](#dashboard). It takes no flags. The old `--dashboard` flag
 still works but is deprecated: it prints a warning to stderr and will be
 removed in a future release.
 
+The `dump` subcommand prints the merged config for a project as TOML: the
+global `~/.ccodolo/ccodolo.toml` merged with the project's `ccodolo.toml` (see
+[Merge semantics](#merge-semantics-global--project)). It takes `--project
+<name>` (required). It builds nothing, starts no container, and changes no
+file. A comment at the top gives the path of each file. A comment on each
+entry says which file it came from, `global` or `project`. If the entry
+replaced a value from the global file, the comment also shows the old value.
+The same applies to a volume that replaced an earlier volume with the same
+`container` path in the same file. If the global file lists a `container`
+path more than once, the launch mounts it more than once and the container
+fails to start. `dump` prints each copy and marks the repeats as
+`duplicate container path`. An agent that neither file sets shows as
+`default`. If the merged
+config is invalid, `dump` still prints it, then reports the error and exits
+with a non-zero status. A project that still has an old `ccodolo.config` must
+be migrated first (see [Migration from
+ccodolo.config](#migration-from-ccodoloconfig)).
+
 The `completion` subcommand prints a shell completion script for `bash`,
 `zsh`, `fish`, or `powershell`. With it loaded, `--project <TAB>` completes
 the names of existing projects and `--agent <TAB>` completes the supported
@@ -219,6 +237,9 @@ ccodolo --project myapp --reconfigure --agent antigravity --tools python,uv,terr
 
 # Attach to running container
 ccodolo --project myapp --exec
+
+# Show the merged global + project config
+ccodolo dump --project myapp
 
 # Watch and manage every running session
 ccodolo dashboard

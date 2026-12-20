@@ -30,6 +30,7 @@ ccodolo/
 ├── cmd/
 │   ├── root.go                      # cobra root command, flags, main run() logic, secrets fetch, TUI
 │   ├── dashboard.go                 # dashboard subcommand; deprecated --dashboard flag warning
+│   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
 │   ├── repair.go                    # repair-worktrees subcommand (host-side git worktree repair)
 │   ├── secrets_test.go              # --secrets/--no-secrets and launch ordering, through the runRoot seams
 │   └── version.go                   # version subcommand (also lists compiled-in secrets providers)

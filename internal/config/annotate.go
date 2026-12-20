@@ -1,0 +1,309 @@
+package config
+
+import (
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// WriteAnnotated writes merged as TOML, with a comment on each entry naming
+// the config file it came from ("global" or "project"). Where a value
+// replaced one from the other file, or an earlier entry in the same file,
+// the comment shows the value it replaced. global and project are the two
+// files Merge built merged from. An agent set in neither file is marked
+// "default".
+//
+// The output decodes back to merged. TestWriteAnnotatedRoundTrip fails when
+// a Config field is added without a case here.
+func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
+	var b strings.Builder
+
+	// Top-level keys first: a key written after a table header belongs to
+	// that table.
+	writeScalar(&b, "agent", global.Agent, project.Agent, merged.Agent, "default")
+	writeScalar(&b, "runtime", global.Runtime, project.Runtime, merged.Runtime, "")
+	writeScalar(&b, "memory", global.Memory, project.Memory, merged.Memory, "")
+	writeTmux(&b, global.Tmux, project.Tmux, merged.Tmux)
+	writePassthrough(&b, global, merged)
+	writeTools(&b, global.Tools, project.Tools, merged.Tools)
+	writeBuild(&b, merged)
+	writeVolumes(&b, global.Volumes, project.Volumes, merged.Volumes)
+	writeEnvironment(&b, global.Environment, merged)
+	writeSecrets(&b, global.Secrets, merged)
+
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// writeScalar writes a top-level string key. An empty merged value is
+// left out, unless both files leave it unset and fallback names where
+// the value came from instead.
+func writeScalar(b *strings.Builder, key, global, project, merged, fallback string) {
+	if merged == "" {
+		return
+	}
+	var note string
+	switch {
+	case project != "":
+		note = overrideNote(OriginProject, global != "", quote(global))
+	case global != "":
+		note = string(OriginGlobal)
+	default:
+		note = fallback
+	}
+	writeLine(b, "", key+" = "+quote(merged), note)
+}
+
+func writeTmux(b *strings.Builder, global, project, merged *bool) {
+	if merged == nil {
+		return
+	}
+	note := string(OriginGlobal)
+	if project != nil {
+		prev := ""
+		if global != nil {
+			prev = strconv.FormatBool(*global)
+		}
+		note = overrideNote(OriginProject, global != nil, prev)
+	}
+	writeLine(b, "", "tmux = "+strconv.FormatBool(*merged), note)
+}
+
+func writePassthrough(b *strings.Builder, global, merged *Config) {
+	if len(merged.PassthroughVars) == 0 {
+		return
+	}
+	b.WriteString("passthrough_vars = [\n")
+	for _, name := range merged.PassthroughVars {
+		origin := OriginProject
+		if slices.Contains(global.PassthroughVars, name) {
+			origin = OriginGlobal
+		}
+		writeLine(b, "  ", quote(name)+",", string(origin))
+	}
+	b.WriteString("]\n")
+}
+
+func writeTools(b *strings.Builder, global, project, merged map[string]string) {
+	if len(merged) == 0 {
+		return
+	}
+	b.WriteString("\n[tools]\n")
+	for _, name := range sortedKeys(merged) {
+		note := string(OriginGlobal)
+		if _, ok := project[name]; ok {
+			gv, inGlobal := global[name]
+			note = overrideNote(OriginProject, inGlobal, quote(gv))
+		}
+		writeLine(b, "", bareOrQuoted(name)+" = "+quote(merged[name]), note)
+	}
+}
+
+func writeBuild(b *strings.Builder, merged *Config) {
+	if len(merged.Build.RootSteps)+len(merged.Build.CustomSteps) == 0 {
+		return
+	}
+	b.WriteString("\n[build]\n")
+	writeSteps(b, "root_steps", merged.Build.RootSteps, merged.RootStepOrigin)
+	writeSteps(b, "custom_steps", merged.Build.CustomSteps, merged.CustomStepOrigin)
+}
+
+func writeSteps(b *strings.Builder, key string, steps []string, origin func(int) StepOrigin) {
+	if len(steps) == 0 {
+		return
+	}
+	b.WriteString(key + " = [\n")
+	for i, step := range steps {
+		writeLine(b, "  ", quote(step)+",", string(origin(i)))
+	}
+	b.WriteString("]\n")
+}
+
+// writeVolumes writes merged in order. To note what each entry replaced, it
+// replays Merge's union by container path over the two files, including an
+// earlier entry for the same path in the same file. Merge keeps a path once
+// per global entry for it, so a path the global file lists twice is in
+// merged twice. The repeat is written, so the output still decodes to
+// merged, and marked, because a launch mounts the path twice and fails.
+func writeVolumes(b *strings.Builder, global, project, merged []Volume) {
+	type replaced struct {
+		origin StepOrigin
+		v      Volume
+	}
+	type entry struct {
+		v        Volume
+		origin   StepOrigin
+		replaced []replaced
+		written  bool
+	}
+	byPath := make(map[string]*entry)
+	add := func(origin StepOrigin, vols []Volume) {
+		for _, v := range vols {
+			if e, ok := byPath[v.Container]; ok {
+				e.replaced = append(e.replaced, replaced{e.origin, e.v})
+				e.v, e.origin = v, origin
+				continue
+			}
+			byPath[v.Container] = &entry{v: v, origin: origin}
+		}
+	}
+	add(OriginGlobal, global)
+	add(OriginProject, project)
+
+	for _, v := range merged {
+		var note string
+		switch e := byPath[v.Container]; {
+		case e == nil:
+			// Merge builds merged from the two files, so this is a caller
+			// that did not: write the entry without a note.
+		case e.written:
+			note = string(e.origin) + " (duplicate container path: a launch mounts " +
+				quote(v.Container) + " twice and the container fails to start)"
+		default:
+			e.written = true
+			note = string(e.origin)
+			if len(e.replaced) > 0 {
+				parts := make([]string, len(e.replaced))
+				for i, r := range e.replaced {
+					from := string(r.origin)
+					if r.origin == e.origin {
+						from = "earlier " + from
+					}
+					parts[i] = from + ": host = " + quote(r.v.Host)
+					if r.v.ReadOnly {
+						parts[i] += ", readonly"
+					}
+				}
+				note += " (overrides " + strings.Join(parts, "; ") + ")"
+			}
+		}
+		b.WriteString("\n")
+		writeLine(b, "", "[[volumes]]", note)
+		writeLine(b, "", "host = "+quote(v.Host), "")
+		writeLine(b, "", "container = "+quote(v.Container), "")
+		if v.ReadOnly {
+			writeLine(b, "", "readonly = true", "")
+		}
+	}
+}
+
+func writeEnvironment(b *strings.Builder, global map[string]string, merged *Config) {
+	if len(merged.Environment) == 0 {
+		return
+	}
+	b.WriteString("\n[environment]\n")
+	for _, key := range sortedKeys(merged.Environment) {
+		origin := merged.EnvironmentOrigin(key)
+		note := string(origin)
+		if origin == OriginProject {
+			gv, inGlobal := global[key]
+			note = overrideNote(origin, inGlobal, quote(gv))
+		}
+		writeLine(b, "", bareOrQuoted(key)+" = "+quote(merged.Environment[key]), note)
+	}
+}
+
+func writeSecrets(b *strings.Builder, global map[string]SecretRefs, merged *Config) {
+	if len(merged.Secrets) == 0 {
+		return
+	}
+	b.WriteString("\n[secrets]\n")
+	for _, provider := range sortedKeys(merged.Secrets) {
+		refs := merged.Secrets[provider]
+		key := bareOrQuoted(provider)
+		if len(refs) == 0 {
+			// Only a project file can leave an empty list here: see Merge.
+			note := string(OriginProject)
+			if len(global[provider]) > 0 {
+				note += " (turns off global refs: " + quoteList(global[provider]) + ")"
+			}
+			writeLine(b, "", key+" = []", note)
+			continue
+		}
+		b.WriteString(key + " = [\n")
+		for i, ref := range refs {
+			writeLine(b, "  ", quote(ref)+",", string(merged.SecretOrigin(provider, i)))
+		}
+		b.WriteString("]\n")
+	}
+}
+
+// overrideNote names origin, and the value it replaced when the other file
+// also set the key.
+func overrideNote(origin StepOrigin, replaced bool, prev string) string {
+	if !replaced {
+		return string(origin)
+	}
+	return fmt.Sprintf("%s (overrides global: %s)", origin, prev)
+}
+
+func writeLine(b *strings.Builder, indent, text, note string) {
+	b.WriteString(indent + text)
+	if note != "" {
+		b.WriteString("  # " + note)
+	}
+	b.WriteString("\n")
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+var bareKeyRegexp = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func bareOrQuoted(key string) string {
+	if bareKeyRegexp.MatchString(key) {
+		return key
+	}
+	return quote(key)
+}
+
+func quoteList(refs []string) string {
+	parts := make([]string, len(refs))
+	for i, r := range refs {
+		parts[i] = quote(r)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// quote returns s as a TOML basic string. strconv.Quote is close but not
+// right: it writes \x escapes, which TOML 1.0 does not have.
+func quote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}

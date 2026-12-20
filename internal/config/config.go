@@ -314,11 +314,7 @@ func GlobalCommonDir() (string, error) {
 // or parsed, or holds a key ccodolo does not know, is an error: skipping it
 // would drop every setting in the file without a word.
 func Load(projectPath string) (*Config, error) {
-	globalPath, err := GlobalConfigPath()
-	if err != nil {
-		return nil, err
-	}
-	global, err := loadFileIfExists(globalPath)
+	global, err := LoadGlobalOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -346,6 +342,16 @@ func Load(projectPath string) (*Config, error) {
 
 	merged := Merge(global, project)
 	return merged, nil
+}
+
+// LoadGlobalOnly loads only the global ~/.ccodolo/ccodolo.toml. Returns an
+// empty Config if it doesn't exist.
+func LoadGlobalOnly() (*Config, error) {
+	globalPath, err := GlobalConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	return loadFileIfExists(globalPath)
 }
 
 // LoadProjectOnly loads only the project-level config, without merging global.
