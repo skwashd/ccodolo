@@ -81,6 +81,7 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 		}
 	}
 
+	setTerminalTitle(project)
 	return execCLI(rt, args, secretEnv(secretVars))
 }
 
@@ -518,5 +519,6 @@ func Exec(rt Runtime, project, workdir string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "Attaching to container: %s\n", match.ID)
+	setTerminalTitle(project)
 	return execCLI(rt, []string{"exec", "-it", match.ID, "/bin/zsh"}, nil)
 }
