@@ -3,8 +3,8 @@
 package secrets
 
 /*
-#cgo LDFLAGS: -ldl
-
+// No -ldl: dlopen is part of libSystem on macOS, and the 1Password SDK
+// already passes -ldl, so a second one makes ld warn about a duplicate.
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
