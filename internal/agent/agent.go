@@ -75,7 +75,7 @@ var registry = map[Agent]Meta{
 		ConfigDir:  ".claude",
 		ExtraFiles: []string{".claude.json"},
 		ExtraDirs:  []string{".claude-plugin"},
-		InstallCmd: `RUN npm install -g @anthropic-ai/claude-code@v2.1.356 && node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs" && "$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" --version`,
+		InstallCmd: `RUN npm install -g @anthropic-ai/claude-code@v2.1.357 && node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs" && "$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" --version`,
 		Entrypoint: []string{"claude", "--dangerously-skip-permissions"},
 		DependsOn:  []string{"nodejs"},
 	},
@@ -85,7 +85,7 @@ var registry = map[Agent]Meta{
 		// at launch.
 		Name:       Codex,
 		ConfigDir:  ".codex",
-		InstallCmd: `RUN npm install -g @openai/codex@v0.179.0 && "$(npm prefix -g)/bin/codex" --version`,
+		InstallCmd: `RUN npm install -g @openai/codex@v0.180.0 && "$(npm prefix -g)/bin/codex" --version`,
 		Entrypoint: []string{"codex", "--dangerously-bypass-approvals-and-sandbox"},
 		DependsOn:  []string{"nodejs"},
 	},
