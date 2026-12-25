@@ -651,7 +651,9 @@ variable into an agent's config file or into its arguments. `env_vars`,
 `env_headers` and `bearer_token_env` hold names. The values reach the
 container through `passthrough_vars` or `[secrets]`, and the agent reads them
 there. For Claude Code, ccodolo writes `${GITHUB_TOKEN}` and Claude Code
-expands it. If a selected server reads a variable the container will not get,
+expands it. For Codex, ccodolo writes the variable name in
+`bearer_token_env_var`, `env_http_headers` or `env_vars`, which Codex reads
+when it starts the server. If a selected server reads a variable the container will not get,
 ccodolo warns before it starts. These are errors:
 
 - A `$` or `{env:` reference in `env` or `headers`. Use `env_vars` or
@@ -684,7 +686,16 @@ from both `[secrets]` and `passthrough_vars`.
 
 **Servers from the repository.** For Claude Code, `mcp` blocks the servers
 the repository defines in `.mcp.json`, as well as those in the agent's own
-config. ccodolo never edits a file in the repository.
+config. For Codex, `mcp` replaces `mcp_servers` in the project's
+`.codex/config.toml`, and blocks the servers the repository defines in its own
+`.codex/config.toml` with a `-c` override, whether or not Codex trusts the
+directory yet. ccodolo reads only `<workdir>/.codex/config.toml`: Codex reads
+that file and the ones in the directories above it up to the one with `.git`,
+but only the working directory is in the container, and Codex does not read
+`.codex/config.toml` files in subdirectories. If the repository defines a
+server with the name of one you list, the launch stops and names the server
+and the file, because the repository's definition would replace yours.
+ccodolo never edits a file in the repository.
 
 **Browser sign-in.** A server with a `url` and no credential fields can use
 the agent's own sign-in. ccodolo does not take part. This is untested in a
@@ -708,7 +719,7 @@ Limits:
 has installed and ignores the rest, so names for different agents can sit side
 by side. ccodolo prints the names the current agent does not have, so a typo
 shows. Names must match exactly, in the form the agent uses: `name@marketplace`
-for Claude Code.
+for Claude Code and Codex.
 
 | `plugins` | Result |
 |-----------|--------|
@@ -732,6 +743,19 @@ A plugin can bring its own MCP servers. Claude Code skips them when `mcp` is
 set and `account_connectors` is off. With `account_connectors = true` and
 `mcp` set, a listed plugin's servers also load.
 
+For Codex, `plugins = []` is `--disable plugins`. A list sets `enabled` for
+each plugin in the project's `.codex/config.toml` (true for a listed one,
+false for the others), and adds an entry for a listed plugin that is
+installed under `.codex/plugins/cache` but has none. The repository's
+`.codex/config.toml` can set plugins too, so ccodolo passes a `-c` override
+for each plugin it names: off for an unlisted one, on for a listed one that
+is installed. Codex 0.179.0 honours `enabled = false` for a single plugin,
+but a plugin without an entry in `config.toml` does not load anyway. Other
+keys of a plugin's entry stay as they were.
+
+For Codex, `mcp` does not stop the MCP servers of an enabled plugin. Set
+`plugins` as well. ccodolo prints a note when `mcp` is set, `plugins` is not
+and `config.toml` enables plugins.
 ### Account connectors
 
 Some agents load integrations from the account you sign in with. For
@@ -830,7 +854,7 @@ account connectors are off. Versions are the ones ccodolo pins.
 | Agent | `mcp` | `plugins` | `account_connectors` |
 |-------|-------|-----------|----------------------|
 | `claude` | Enforced (tested on 2.1.356) | Enforced (tested on 2.1.356) | Enforced for claude.ai connectors (settings written; untested with a real account) |
-| `codex` | Stops the launch | Stops the launch | `--disable apps` (flag accepted; untested with a real account) |
+| `codex` | Enforced (tested on 0.179.0). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested on 0.179.0) | `--disable apps` (flag accepted; untested with a real account) |
 | `copilot` | Stops the launch | Stops the launch | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
 | `antigravity`, `kiro`, `opencode` | Stops the launch | Stops the launch | No effect |
 
@@ -845,6 +869,8 @@ servers it removed.
 - ccodolo compares parsed values, not text. A file that already holds the
   right values, even if the agent reformatted it, is left alone and gets no
   backup. A new file gets no backup either.
+- In a TOML file (Codex's `config.toml`), comments and key order are lost when
+  the file is rewritten. The backup keeps them.
 - ccodolo replaces only its own keys, and keeps the others. Servers added by
   hand to `ccodolo-mcp.json` are removed at the next launch, because
   `ccodolo.toml` is the source of truth. The backup keeps them.
@@ -852,7 +878,8 @@ servers it removed.
 - ccodolo never deletes a backup. A backup is an exact copy, so it keeps any
   token that was in the original file.
 - If `mcp` is later deleted from `ccodolo.toml`, ccodolo stops managing
-  `ccodolo-mcp.json` and leaves its last contents.
+  the file (`ccodolo-mcp.json`, or the `mcp_servers` table of Codex's
+  `config.toml`) and leaves its last contents.
 
 ### What this does and does not protect
 
@@ -1202,8 +1229,8 @@ Code, ccodolo also creates `.claude.json`. If `.claude-plugin/` or
 into the container.
 
 When `mcp`, `plugins` or `account_connectors` apply, ccodolo also edits
-files in the agent's directory, for example `.claude/settings.json` and
-`.claude/ccodolo-mcp.json`, and leaves `<file>.bak.<time>` backups beside
+files in the agent's directory, for example `.claude/settings.json`,
+`.claude/ccodolo-mcp.json` and `.codex/config.toml`, and leaves `<file>.bak.<time>` backups beside
 them: see [Config backups](#config-backups).
 
 For OpenCode, ccodolo also creates `.local/share/opencode/` and mounts it at

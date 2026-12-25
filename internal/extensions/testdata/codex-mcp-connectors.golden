@@ -1,0 +1,9 @@
+args:
+file /.codex/config.toml (exists=false removed=[]):
+[mcp_servers]
+[mcp_servers.local]
+args = ["example-server"]
+command = "uvx"
+env_vars = ["AWS_PROFILE"]
+[mcp_servers.local.env]
+MODE = "ro"

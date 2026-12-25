@@ -12,11 +12,15 @@ import (
 	"github.com/skwashd/ccodolo/internal/config"
 )
 
+// enforcing lists the agents that render mcp and plugins. Each agent is added
+// when its renderer lands.
+var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true}
+
 // Agents with no renderer yet fail when mcp or plugins is set, naming the
 // agent and the key, and launch when neither is.
 func TestUnsupportedAgents(t *testing.T) {
 	for _, a := range agent.All() {
-		if a == agent.Claude {
+		if enforcing[a] {
 			continue
 		}
 		for _, tc := range []struct {
@@ -81,6 +85,8 @@ func comboFixture(t *testing.T) fixture {
 	f.write(t, "project", ".claude/plugins/installed_plugins.json", `{"plugins":{"p1@mk":[{}],"p2@mk":[{}]}}`)
 	f.write(t, "project", ".claude.json", `{"mcpServers":{"agent-server":{}}}`)
 	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"repo-server":{}}}`)
+	f.write(t, "project", ".codex/config.toml", "[mcp_servers.agent-server]\ncommand = \"x\"\n\n[plugins.\"p1@mk\"]\nenabled = true\n\n[plugins.\"p2@mk\"]\nenabled = true\n")
+	f.write(t, "repo", ".codex/config.toml", "[mcp_servers.repo-server]\ncommand = \"x\"\n\n[plugins.\"p2@mk\"]\nenabled = true\n\n[plugins.\"p9@mk\"]\nenabled = true\n")
 	return f
 }
 
@@ -96,7 +102,7 @@ func TestCombinations(t *testing.T) {
 				l, err := Plan(a, cfg, f.project, f.workdir)
 				on := c.conn != nil && *c.conn
 
-				if a != agent.Claude && (c.mcp != nil || c.plugins != nil) {
+				if !enforcing[a] && (c.mcp != nil || c.plugins != nil) {
 					if err == nil {
 						t.Fatal("want an error: this agent cannot enforce mcp or plugins yet")
 					}
@@ -110,9 +116,7 @@ func TestCombinations(t *testing.T) {
 				case agent.Claude:
 					checkClaude(t, l, c, on)
 				case agent.Codex:
-					if got := hasArg(l.Args, "--disable"); got == on {
-						t.Errorf("args = %v, connectors on = %v", l.Args, on)
-					}
+					checkCodex(t, l, c, on)
 				case agent.Copilot:
 					if got := hasArg(l.Args, "--disable-builtin-mcps"); got == on {
 						t.Errorf("args = %v, connectors on = %v", l.Args, on)
@@ -123,16 +127,17 @@ func TestCombinations(t *testing.T) {
 					}
 				}
 
-				// Run it twice: writing the changes leaves nothing to change,
-				// and a second write makes no backup.
+				// Run it twice: writing the changes leaves nothing to change, and a
+				// second write makes no backup (the first may: the fixture made some files).
 				apply(t, l)
+				first := len(backups(t, f.project))
 				again := f.plan(t, a, cfg)
 				if len(again.Changes) != 0 {
 					t.Errorf("second Plan still has changes: %v", again.Changes)
 				}
 				apply(t, again)
-				if b := backups(t, f.project); len(b) > 0 {
-					t.Errorf("backups %v after a first write and a no-op", b)
+				if b := backups(t, f.project); len(b) != first {
+					t.Errorf("backups %v after a no-op, had %d", b, first)
 				}
 			})
 		}
@@ -226,11 +231,11 @@ func TestMarkerSecretNeverWritten(t *testing.T) {
 			t.Setenv("AWS_PROFILE", markerValue)
 			f := comboFixture(t)
 			cfg := &config.Config{
-				Agent: string(a), AccountConnectors: boolp(a != agent.Claude),
+				Agent: string(a), AccountConnectors: boolp(!enforcing[a]),
 				PassthroughVars: []string{"GITHUB_TOKEN", "API_KEY", "AWS_PROFILE"},
 				MCPServers:      servers(),
 			}
-			if a == agent.Claude {
+			if enforcing[a] {
 				cfg.MCP, cfg.Plugins = []string{"local", "remote"}, []string{"p1@mk"}
 			}
 			l := f.plan(t, a, cfg)
@@ -453,5 +458,30 @@ func TestNeedVars(t *testing.T) {
 	}
 	if l := f.plan(t, agent.Claude, claudeCfg(nil, nil, nil)); len(l.NeedVars) != 0 {
 		t.Errorf("mcp unset: NeedVars = %v", l.NeedVars)
+	}
+}
+
+// checkCodex checks one cell of the combination table for Codex.
+func checkCodex(t *testing.T, l Launch, c combo, on bool) {
+	t.Helper()
+	joined := strings.Join(l.Args, " ")
+	if got := strings.Contains(joined, "--disable apps"); got == on {
+		t.Errorf("--disable apps present = %v, connectors on = %v", got, on)
+	}
+	if got := strings.Contains(joined, "--disable plugins"); got != (c.plugins != nil && len(c.plugins) == 0) {
+		t.Errorf("--disable plugins present = %v, plugins = %v", got, c.plugins)
+	}
+	// The repository defines repo-server, so mcp blocks it by name.
+	if got := strings.Contains(joined, `mcp_servers={"repo-server"={command="ccodolo-disabled",enabled=false}}`); got != (c.mcp != nil) {
+		t.Errorf("repo server blocked = %v, mcp = %v: %v", got, c.mcp, l.Args)
+	}
+	// The repository sets p2@mk and p9@mk: an unlisted one is turned off with
+	// -c. p2@mk is installed, p9@mk is not.
+	if len(c.plugins) > 0 {
+		if !strings.Contains(joined, `plugins={"p2@mk"={enabled=false},"p9@mk"={enabled=false}}`) {
+			t.Errorf("repository plugins not overridden: %v", l.Args)
+		}
+	} else if strings.Contains(joined, "plugins={") {
+		t.Errorf("plugins override with plugins = %v: %v", c.plugins, l.Args)
 	}
 }

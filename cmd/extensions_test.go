@@ -55,7 +55,7 @@ func TestExtensionErrorsComeBeforeBuild(t *testing.T) {
 		want    string
 	}{
 		{"undefined server", projectClaude + "mcp = [\"nope\"]\n", nil, `"nope"`},
-		{"agent cannot enforce mcp", "agent = \"codex\"\nmcp = []\n", nil, "codex cannot enforce"},
+		{"agent cannot enforce mcp", "agent = \"kiro\"\nmcp = []\n", nil, "kiro cannot enforce"},
 		{"agent cannot enforce plugins", "agent = \"opencode\"\nplugins = []\n", nil, "opencode cannot enforce"},
 		{"user --settings", projectClaude + "plugins = []\n", []string{"--settings", "x.json"}, "--settings"},
 		{"unparsable agent file", projectClaude + "mcp = []\n", nil, "settings.json"},
@@ -178,7 +178,7 @@ func TestExecAndBuildOnlyValidateButChangeNothing(t *testing.T) {
 			}
 			// Agents that cannot enforce the keys are not an error here:
 			// the keys have no effect.
-			setupLaunch(t, "", "agent = \"codex\"\nmcp = []\n")
+			setupLaunch(t, "", "agent = \"kiro\"\nmcp = []\n")
 			flagExec, flagBuildOnly = mode == "exec", mode == "build-only"
 			if err := runRoot(rootCmd, nil); err != nil {
 				t.Errorf("error = %v", err)

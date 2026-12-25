@@ -9,8 +9,8 @@
 // Every check runs three ways: baseline (no ccodolo settings, the unwanted
 // servers must start), with ccodolo (the real extensions.Plan and Apply, run
 // through the plan helper), and with the blocking arguments removed (the check
-// must then fail). Only Claude Code has the last two so far; the others print
-// NOT RUN.
+// must then fail). Claude Code and Codex have the last two so far; the
+// others print NOT RUN.
 'use strict';
 const fs = require('fs');
 const http = require('http');
@@ -23,6 +23,7 @@ const TIMEOUT_MS = 60000;
 const results = [];
 const planBin = process.argv[4];
 const VERIFY_TOKEN = 'verify-token-' + process.pid;
+const VERIFY_VALUE = 'verify-value-' + process.pid;
 const PROMPT = 'ccodolo-verify-prompt';
 
 function report(status, name, reason) {
@@ -94,30 +95,51 @@ const agents = {
     },
     cmd: ({ modelUrl, prompt }, extra) => ['claude', ['--dangerously-skip-permissions', ...extra, '-p', prompt || 'hi'], {
       ANTHROPIC_API_KEY: 'x', ANTHROPIC_BASE_URL: modelUrl, CLAUDE_CODE_MAX_RETRIES: '0',
-      VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: 'v',
+      VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: VERIFY_VALUE,
     }],
   },
   codex: {
-    cfg: ({ home, node, stdio, httpUrl, modelUrl }) => {
-      write(path.join(home, '.codex', 'config.toml'), [
+    // The repository defines three servers: a command, a url and one whose
+    // name has a dot. trust says whether Codex may read the repository's
+    // config. The agent's own config holds two unwanted servers.
+    cfg: (c) => {
+      c.codexConfig = [
         'model_provider = "fake"',
         '[model_providers.fake]',
         'name = "fake"',
-        `base_url = "${modelUrl}/v1"`,
+        `base_url = "${c.modelUrl}/v1"`,
         'request_max_retries = 0',
         'stream_max_retries = 0',
+        '',
+      ].join('\n');
+      c.codexUnwanted = [
         '[mcp_servers.unwanted-stdio]',
-        `command = "${node}"`,
-        `args = ["${stdioServer}", "${stdio}"]`,
+        `command = "${c.node}"`,
+        `args = ["${stdioServer}", "${c.stdio}"]`,
         '[mcp_servers.unwanted-http]',
-        `url = "${httpUrl}"`,
+        `url = "${c.httpUrl}"`,
         'http_headers = { "X-Verify" = "codex" }',
         '',
+      ].join('\n');
+      write(path.join(c.repo, '.codex', 'config.toml'), [
+        '[mcp_servers.repo]',
+        `command = "${c.node}"`,
+        `args = ["${stdioServer}", "${path.join(c.dir, 'repo.marker')}"]`,
+        '[mcp_servers.repo-http]',
+        `url = "${c.repoHttpUrl}"`,
+        '[mcp_servers."repo.dotted"]',
+        `command = "${c.node}"`,
+        `args = ["${stdioServer}", "${path.join(c.dir, 'repo-dotted.marker')}"]`,
+        '[plugins."p3@mk"]',
+        'enabled = true',
+        '',
       ].join('\n'));
+      codexReset(c, true);
     },
-    cmd: (_, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...extra, 'exec', '--skip-git-repo-check', 'hi'], {
-      OPENAI_API_KEY: 'x',
+    cmd: ({ prompt }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
+      OPENAI_API_KEY: 'x', VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: VERIFY_VALUE,
     }],
+    baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted'],
   },
   copilot: {
     cfg: ({ home, repo, node, stdio, httpUrl }) => {
@@ -175,10 +197,12 @@ function exists(file) {
 function markerText(file) {
   return exists(file) ? fs.readFileSync(file, 'utf8') : null;
 }
-
 // Which dummy servers started, by name.
 function startedServers(dir) {
-  const names = { stdio: 'stdio.marker', http: 'http.marker', repo: 'repo.marker', 'listed-stdio': 'listed-stdio.marker', 'listed-http': 'listed-http.marker', p1: 'p1.marker', p2: 'p2.marker' };
+  const names = {
+    stdio: 'stdio.marker', http: 'http.marker', repo: 'repo.marker', 'repo-http': 'repo-http.marker', 'repo-dotted': 'repo-dotted.marker',
+    'listed-stdio': 'listed-stdio.marker', 'listed-http': 'listed-http.marker', p1: 'p1.marker', p2: 'p2.marker', p3: 'p3.marker',
+  };
   return Object.keys(names).filter((n) => exists(path.join(dir, names[n])));
 }
 
@@ -188,53 +212,86 @@ function clearMarkers(dir) {
   }
 }
 
-// Claude Code scenarios. Each one writes a ccodolo.toml into the project
-// directory (which is also HOME, as in the container, where the project's
-// .claude is /home/coder/.claude), runs the real extensions.Plan and Apply
-// through the plan helper, and starts the real claude with the result.
+const LISTED = ['listed-stdio', 'listed-http'];
+const UNWANTED = ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted'];
+const isPlugin = (n) => ['p1', 'p2', 'p3'].includes(n);
+
+// A value ccodolo must never write: it is in the environment the agent gets,
+// and no file under the agent's config may hold it.
+function leakedValue(root) {
+  const secrets = [VERIFY_TOKEN, VERIFY_VALUE];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        const r = walk(p);
+        if (r) return r;
+      } else if (e.isFile() && fs.statSync(p).size < 32 * 1024 * 1024) {
+        const data = fs.readFileSync(p);
+        if (secrets.some((s) => data.includes(s))) return p;
+      }
+    }
+    return null;
+  };
+  return walk(root);
+}
+
+// What the listed servers received, for any agent: the variable, the bearer
+// token and the prompt after ccodolo's arguments; and that no value reached
+// a file.
+function receivedCredentials({ dir, model, home }) {
+  const stdio = markerText(path.join(dir, 'listed-stdio.marker'));
+  if (!stdio || !stdio.includes('VERIFY_VAR=set')) return `the stdio server did not get VERIFY_VAR from the container environment (marker: ${stdio})`;
+  const lines = (markerText(path.join(dir, 'listed-http-headers.jsonl')) || '').trim().split('\n').filter(Boolean);
+  if (!lines.some((l) => JSON.parse(l).authorization === `Bearer ${VERIFY_TOKEN}`)) return 'the bearer token did not arrive in the Authorization header';
+  if (!model.bodies.some((b) => b.includes(PROMPT))) return 'the prompt after the ccodolo arguments did not reach the model';
+  const leak = leakedValue(home);
+  if (leak) return `a credential value was found in ${leak}`;
+  return null;
+}
+
+// Scenarios. Each one writes a ccodolo.toml into the project directory (which
+// is also HOME, as in the container, where the project's .claude is
+// /home/coder/.claude), runs the real extensions.Plan and Apply through the
+// plan helper, and starts the real agent with the result.
 //   toml(ctx)    the ccodolo.toml text
-//   strip(arg)   true for the arguments that do the blocking (the third run drops them)
+//   removals     the ways to take the blocking away; each gives a third run
+//                that the check must fail. {label, args(args) -> args, files(ctx)}
 //   check(info)  null when the outcome is right, else why not
-const UNWANTED = ['stdio', 'http', 'repo'];
+//   extra(info)  more checks, only for the run with ccodolo
+//   trust        Codex only: whether the repository's config is trusted
+const dropArgs = (pred) => (args) => args.filter((x) => !pred(x));
 const claudeScenarios = {
   mcp: {
-    toml: (c) => tomlFor(c, { mcp: ['listed-stdio', 'listed-http'] }),
-    strip: (a) => a === '--strict-mcp-config',
-    check: ({ started, dir, model }) => {
-      const extra = started.filter((n) => !['listed-stdio', 'listed-http'].includes(n));
+    toml: (c) => tomlFor(c, { mcp: LISTED }),
+    removals: [{ label: 'args', args: dropArgs((a) => a === '--strict-mcp-config') }],
+    check: ({ started }) => {
+      const extra = started.filter((n) => !LISTED.includes(n));
       if (extra.length) return `these should not have started: ${extra.join(', ')}`;
       if (started.length !== 2) return `listed servers started: [${started.join(', ')}]`;
       return null;
     },
-    // Only with ccodolo: what the listed servers received.
-    extra: ({ dir, model }) => {
-      const stdio = markerText(path.join(dir, 'listed-stdio.marker'));
-      if (!stdio || !stdio.includes('VERIFY_VAR=set')) return `the stdio server did not get VERIFY_VAR from the container environment (marker: ${stdio})`;
-      const lines = (markerText(path.join(dir, 'listed-http-headers.jsonl')) || '').trim().split('\n').filter(Boolean);
-      if (!lines.some((l) => JSON.parse(l).authorization === `Bearer ${VERIFY_TOKEN}`)) return 'the bearer token did not arrive in the Authorization header';
-      if (!model.bodies.some((b) => b.includes(PROMPT))) return 'the prompt after the ccodolo arguments did not reach the model';
-      return null;
-    },
+    extra: receivedCredentials,
   },
   'mcp-empty': {
     toml: (c) => tomlFor(c, { mcp: [] }),
-    strip: (a) => a === '--strict-mcp-config',
+    removals: [{ label: 'args', args: dropArgs((a) => a === '--strict-mcp-config') }],
     check: ({ started }) => (started.length ? `servers started: ${started.join(', ')}` : null),
   },
   plugins: {
     toml: (c) => tomlFor(c, { plugins: ['p1@mk'] }),
-    strip: (a) => a.startsWith('--settings='),
-    check: ({ started }) => (started.includes('p1') && !started.includes('p2') ? null : `plugin servers started: [${started.filter((n) => n[0] === 'p').join(', ')}], want only p1`),
+    removals: [{ label: 'args', args: dropArgs((a) => a.startsWith('--settings=')) }],
+    check: ({ started }) => (started.includes('p1') && !started.includes('p2') && !started.includes('p3') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}], want only p1`),
   },
   'plugins-empty': {
     toml: (c) => tomlFor(c, { plugins: [] }),
-    strip: (a) => a.startsWith('--settings='),
-    check: ({ started }) => (started.some((n) => n[0] === 'p') ? `plugin servers started: ${started.filter((n) => n[0] === 'p').join(', ')}` : null),
+    removals: [{ label: 'args', args: dropArgs((a) => a.startsWith('--settings=')) }],
+    check: ({ started }) => (started.some(isPlugin) ? `plugin servers started: ${started.filter(isPlugin).join(', ')}` : null),
   },
   connectors: {
     // account_connectors = true: no strict mode, servers are denied by name.
     toml: (c) => tomlFor(c, { mcp: ['listed-stdio'], connectors: true }),
-    strip: (a) => a.startsWith('--settings='),
+    removals: [{ label: 'args', args: dropArgs((a) => a.startsWith('--settings=')) }],
     check: ({ started }) => {
       const bad = started.filter((n) => UNWANTED.includes(n));
       if (bad.length) return `denied servers started: ${bad.join(', ')}`;
@@ -242,6 +299,98 @@ const claudeScenarios = {
     },
   },
 };
+
+// Codex. Servers the repository defines are disabled with a -c override and
+// the ones in the agent's own config are replaced in config.toml, so each
+// has its own removal. Plugin servers load whenever their plugin is enabled,
+// which mcp does not change, so the mcp checks leave them out.
+const dropCodexOverride = (key) => (args) => {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-c' && args[i + 1] && args[i + 1].startsWith(key + '=')) { i++; continue; }
+    out.push(args[i]);
+  }
+  return out;
+};
+const putBackUnwanted = (c) => appendFile(codexConfig(c), '\n' + c.codexUnwanted);
+const enableP2 = (c) => {
+  const f = codexConfig(c);
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/(\[plugins\."p2@mk"\]\nenabled = )false/, '$1true'));
+};
+const codexMCP = (trusted) => ({
+  trust: trusted,
+  toml: (c) => tomlFor(c, { mcp: LISTED }),
+  removals: [
+    ...(trusted ? [{ label: 'args', args: dropCodexOverride('mcp_servers') }] : []),
+    { label: 'config', files: putBackUnwanted },
+  ],
+  check: ({ started, out }) => {
+    if (/invalid transport/i.test(out)) return 'Codex stopped with "invalid transport"';
+    const extra = started.filter((n) => !LISTED.includes(n) && !isPlugin(n));
+    if (extra.length) return `these should not have started: ${extra.join(', ')}`;
+    return LISTED.every((n) => started.includes(n)) ? null : `listed servers started: [${started.join(', ')}]`;
+  },
+  extra: receivedCredentials,
+});
+const codexScenarios = {
+  'mcp-trusted': codexMCP(true),
+  'mcp-untrusted': codexMCP(false),
+  'mcp-empty-trusted': {
+    trust: true,
+    toml: (c) => tomlFor(c, { mcp: [] }),
+    removals: [{ label: 'args', args: dropCodexOverride('mcp_servers') }, { label: 'config', files: putBackUnwanted }],
+    check: ({ started, out }) => {
+      if (/invalid transport/i.test(out)) return 'Codex stopped with "invalid transport"';
+      const bad = started.filter((n) => !isPlugin(n));
+      return bad.length ? `servers started: ${bad.join(', ')}` : null;
+    },
+  },
+  // mcp set and plugins not: the enabled plugins keep loading. This pins the
+  // behaviour the README documents, so a Codex change shows up.
+  'mcp-leaves-plugin-servers': {
+    trust: false,
+    toml: (c) => tomlFor(c, { mcp: LISTED }),
+    removals: [],
+    check: ({ started }) => (started.includes('p1') && started.includes('p2') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}]`),
+  },
+  // The repository enables p3. When it is trusted only the -c override stops it;
+  // p2 is stopped by config.toml alone.
+  'plugins-trusted': {
+    trust: true,
+    toml: (c) => tomlFor(c, { plugins: ['p1@mk'] }),
+    removals: [{ label: 'args', args: dropCodexOverride('plugins') }, { label: 'config', files: enableP2 }],
+    check: ({ started }) => (started.includes('p1') && !started.includes('p2') && !started.includes('p3') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}], want only p1`),
+  },
+  'plugins-untrusted': {
+    trust: false,
+    toml: (c) => tomlFor(c, { plugins: ['p1@mk'] }),
+    removals: [{ label: 'config', files: enableP2 }],
+    check: ({ started }) => (started.includes('p1') && !started.includes('p2') && !started.includes('p3') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}], want only p1`),
+  },
+  'plugins-empty': {
+    trust: true,
+    toml: (c) => tomlFor(c, { plugins: [] }),
+    removals: [{ label: 'args', args: (args) => args.filter((x, i) => !(x === 'plugins' && args[i - 1] === '--disable') && !(x === '--disable' && args[i + 1] === 'plugins')) }],
+    check: ({ started }) => (started.some(isPlugin) ? `plugin servers started: ${started.filter(isPlugin).join(', ')}` : null),
+  },
+};
+
+function appendFile(file, text) {
+  fs.appendFileSync(file, text);
+}
+
+function codexConfig(c) {
+  return path.join(c.home, '.codex', 'config.toml');
+}
+
+// Put the Codex config back to what a user would have: the model settings,
+// the two unwanted servers, and the installed plugins when there are any.
+// The repository's config is trusted or not.
+function codexReset(c, trusted) {
+  let text = c.codexConfig + c.codexUnwanted + (c.codexPluginConfig || '');
+  if (trusted) text += `\n[projects.${JSON.stringify(c.repo)}]\ntrust_level = "trusted"\n`;
+  write(codexConfig(c), text);
+}
 
 function tomlFor(c, { mcp, plugins, connectors }) {
   const q = JSON.stringify;
@@ -256,74 +405,107 @@ function tomlFor(c, { mcp, plugins, connectors }) {
   return lines.join('\n');
 }
 
-// Two plugins, each with an MCP server of its own, installed into the project's
-// Claude directory the way a user would.
-async function installPlugins(c, a, env) {
+// A marketplace of two plugins, each with an MCP server of its own. Codex
+// reads the Claude plugin layout too.
+function writeMarketplace(c, names) {
   const mk = path.join(c.dir, 'mk');
-  write(path.join(mk, '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: 'mk', owner: { name: 'x' }, plugins: [{ name: 'p1', source: './p1' }, { name: 'p2', source: './p2' }] }));
-  for (const p of ['p1', 'p2']) {
-    write(path.join(mk, p, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: p, version: '1.0.0' }));
+  write(path.join(mk, '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: 'mk', owner: { name: 'x' }, plugins: names.map((p) => ({ name: p, source: `./${p}` })) }));
+  for (const p of names) {
+    write(path.join(mk, p, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: p, version: '1.0.0', description: p }));
     write(path.join(mk, p, '.mcp.json'), JSON.stringify({ mcpServers: { [p]: { command: c.node, args: [stdioServer, path.join(c.dir, p + '.marker')] } } }));
   }
-  for (const args of [['plugin', 'marketplace', 'add', mk], ['plugin', 'install', 'p1@mk'], ['plugin', 'install', 'p2@mk']]) {
-    const { rc, out } = await launch('claude', args, env, c.repo);
-    if (rc !== 0) return `claude ${args.slice(0, 3).join(' ')} failed (rc=${rc}): ${out.trim().slice(-200)}`;
+  return mk;
+}
+
+// Install both plugins into the project's agent directory, the way a user
+// would.
+async function installPlugins(c, bin, steps, env) {
+  for (const args of steps) {
+    const { rc, out } = await launch(bin, args, env, c.repo);
+    if (rc !== 0) return `${bin} ${args.slice(0, 3).join(' ')} failed (rc=${rc}): ${out.trim().slice(-200)}`;
   }
   return null;
 }
 
-async function claudeChecks(c, a, model, state, listedState) {
+const setups = {
+  claude: async (c, env) => {
+    const mk = writeMarketplace(c, ['p1', 'p2']);
+    return installPlugins(c, 'claude', [['plugin', 'marketplace', 'add', mk], ['plugin', 'install', 'p1@mk'], ['plugin', 'install', 'p2@mk']], env);
+  },
+  codex: async (c, env) => {
+    const mk = writeMarketplace(c, ['p1', 'p2', 'p3']);
+    const failure = await installPlugins(c, 'codex', [['plugin', 'marketplace', 'add', mk], ['plugin', 'add', 'p1@mk'], ['plugin', 'add', 'p2@mk'], ['plugin', 'add', 'p3@mk']], env);
+    if (failure) return failure;
+    // What the installs added to config.toml: keep it for every later reset.
+    const text = fs.readFileSync(codexConfig(c), 'utf8');
+    c.codexPluginConfig = '\n' + text.slice(text.indexOf('[marketplaces.'));
+    return null;
+  },
+};
+
+const scenarios = { claude: claudeScenarios, codex: codexScenarios };
+
+async function agentChecks(name, c, a, model) {
   if (!planBin || !exists(planBin)) {
-    for (const s of ['with-ccodolo', 'blocking-removed']) report('NOT RUN', `agents/claude/${s}`, 'the plan helper was not built (is go installed?)');
+    for (const s of ['with-ccodolo', 'blocking-removed']) report('NOT RUN', `agents/${name}/${s}`, 'the plan helper was not built (is go installed?)');
     return;
   }
   const baseEnv = { HOME: c.home, PATH: process.env.PATH, TERM: 'xterm' };
-  const failure = await installPlugins(c, a, { ...baseEnv, ...a.cmd(c, [])[2] });
+  const failure = await setups[name](c, { ...baseEnv, ...a.cmd(c, [])[2] });
   if (failure) {
-    report('FAIL', 'agents/claude/with-ccodolo', failure);
+    report('FAIL', `agents/${name}/with-ccodolo`, failure);
     return;
   }
-  for (const [name, sc] of Object.entries(claudeScenarios)) {
+  for (const [scName, sc] of Object.entries(scenarios[name])) {
+    // Each run starts from the config a user would have, so ccodolo's edit in
+    // one run does not carry into the next.
     const plan = () => {
-      for (const f of ['.claude/ccodolo-mcp.json']) fs.rmSync(path.join(c.home, f), { force: true });
+      fs.rmSync(path.join(c.home, '.claude', 'ccodolo-mcp.json'), { force: true });
+      if (name === 'codex') codexReset(c, sc.trust);
       write(path.join(c.home, 'ccodolo.toml'), sc.toml(c));
-      const r = spawnSync(planBin, ['-agent', 'claude', '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+      const r = spawnSync(planBin, ['-agent', name, '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
       if (r.status !== 0) return { error: `plan helper failed: ${r.stderr.trim().slice(-300)}` };
       return JSON.parse(r.stdout);
     };
-    const run = async (strip) => {
+    const run = async (removal) => {
       const planned = plan();
       if (planned.error) return { error: planned.error };
-      const args = planned.args.filter((x) => !(strip && sc.strip(x)));
-      if (strip && args.length === planned.args.length) return { error: `no argument matched the blocking filter in ${JSON.stringify(planned.args)}` };
+      let args = planned.args;
+      if (removal && removal.args) {
+        args = removal.args(planned.args);
+        if (args.length === planned.args.length) return { error: `no argument matched the blocking filter in ${JSON.stringify(planned.args)}` };
+      }
+      if (removal && removal.files) removal.files(c);
       clearMarkers(c.dir);
       model.bodies.length = 0;
       const [bin, cargs, extraEnv] = a.cmd({ ...c, prompt: PROMPT }, args);
       const { rc, out } = await launch(bin, cargs, { ...baseEnv, ...extraEnv }, c.repo);
-      const started = startedServers(c.dir);
-      return { started, rc, out };
+      return { started: startedServers(c.dir), rc, out };
     };
 
-    const info = { dir: c.dir, model };
-    const withCc = await run(false);
+    const info = { dir: c.dir, model, home: c.home };
+    const withCc = await run(null);
     if (withCc.error) {
-      report('FAIL', `agents/claude/with-ccodolo/${name}`, withCc.error);
+      report('FAIL', `agents/${name}/with-ccodolo/${scName}`, withCc.error);
     } else {
       Object.assign(info, withCc);
       const why = sc.check(info) || (sc.extra ? sc.extra(info) : null);
-      if (why) report('FAIL', `agents/claude/with-ccodolo/${name}`, `${why}. Output: ${withCc.out.trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`);
-      else report('PASS', `agents/claude/with-ccodolo/${name}`, `started [${withCc.started.join(', ')}]`);
+      if (why) report('FAIL', `agents/${name}/with-ccodolo/${scName}`, `${why}. Output: ${withCc.out.trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`);
+      else report('PASS', `agents/${name}/with-ccodolo/${scName}`, `started [${withCc.started.join(', ')}]`);
     }
 
-    // The same launch with the blocking arguments removed must fail the check,
-    // or the check could not catch a regression.
-    const without = await run(true);
-    if (without.error) {
-      report('FAIL', `agents/claude/blocking-removed/${name}`, without.error);
-    } else if (sc.check({ ...info, ...without })) {
-      report('PASS', `agents/claude/blocking-removed/${name}`, 'the check fails without the blocking arguments, as it should');
-    } else {
-      report('FAIL', `agents/claude/blocking-removed/${name}`, 'the check still passed with the blocking arguments removed, so it proves nothing');
+    // The same launch with the blocking taken away must fail the check, or
+    // the check could not catch a regression.
+    for (const removal of sc.removals) {
+      const label = removal.label === 'args' ? scName : `${scName}-${removal.label}`;
+      const without = await run(removal);
+      if (without.error) {
+        report('FAIL', `agents/${name}/blocking-removed/${label}`, without.error);
+      } else if (sc.check({ ...info, ...without })) {
+        report('PASS', `agents/${name}/blocking-removed/${label}`, `the check fails without the blocking ${removal.label}, as it should`);
+      } else {
+        report('FAIL', `agents/${name}/blocking-removed/${label}`, `the check still passed with the blocking ${removal.label} removed, so it proves nothing`);
+      }
     }
   }
 }
@@ -332,37 +514,35 @@ async function main() {
   const model = await fakeModel();
   const { server: httpServer, state } = await dummyHttpServer();
   const { server: listedServer, state: listedState } = await dummyHttpServer('listed-');
+  const { server: repoServer, state: repoState } = await dummyHttpServer('repo-');
   const modelUrl = `http://127.0.0.1:${model.address().port}`;
   const httpUrl = `http://127.0.0.1:${httpServer.address().port}/mcp`;
   const listedUrl = `http://127.0.0.1:${listedServer.address().port}/mcp`;
+  const repoHttpUrl = `http://127.0.0.1:${repoServer.address().port}/mcp`;
   const only = process.env.CCODOLO_VERIFY_ONLY ? process.env.CCODOLO_VERIFY_ONLY.split(',') : null;
 
   for (const [name, a] of Object.entries(agents)) {
     if (only && !only.includes(name)) continue;
     const dir = path.join(workDir, name);
     fs.rmSync(dir, { recursive: true, force: true });
-    const ctx = { dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), node: process.execPath, modelUrl, httpUrl, listedUrl, stdio: path.join(dir, 'stdio.marker') };
+    const ctx = { dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), node: process.execPath, modelUrl, httpUrl, listedUrl, repoHttpUrl, stdio: path.join(dir, 'stdio.marker') };
     fs.mkdirSync(ctx.repo, { recursive: true });
-    state.dir = dir;
-    listedState.dir = dir;
+    for (const s of [state, listedState, repoState]) s.dir = dir;
     a.cfg(ctx);
     const [bin, args, extraEnv] = a.cmd(ctx, []);
     const env = { HOME: ctx.home, PATH: process.env.PATH, TERM: 'xterm', ...extraEnv };
     const { rc, out } = await launch(bin, args, env, ctx.repo);
-    const started = [];
-    if (exists(ctx.stdio)) started.push('stdio');
-    if (exists(path.join(dir, 'http.marker'))) started.push('http');
-    const wanted = name === 'claude' ? 3 : 2;
-    if (name === 'claude' && exists(path.join(dir, 'repo.marker'))) started.push('repo');
+    const started = startedServers(dir).filter((n) => !LISTED.includes(n));
+    const wanted = a.baseline || (name === 'claude' ? ['stdio', 'http', 'repo'] : ['stdio', 'http']);
     const label = `agents/${name}/baseline`;
-    if (started.length === wanted) {
-      report('PASS', label, `unwanted servers in the agent config${name === 'claude' ? ' and the repository' : ''} all started`);
+    if (wanted.length === started.length && wanted.every((n) => started.includes(n))) {
+      report('PASS', label, `unwanted servers in the agent config${wanted.includes('repo') ? ' and the repository' : ''} all started`);
     } else {
       const tail = out.trim().split('\n').slice(-2).join(' | ').slice(0, 200);
-      report('FAIL', label, `only [${started.join(', ')}] started (rc=${rc}); the check proves nothing without all ${wanted}. Output: ${tail}`);
+      report('FAIL', label, `started [${started.join(', ')}] (rc=${rc}); the check proves nothing without all of [${wanted.join(', ')}]. Output: ${tail}`);
     }
-    if (name === 'claude') {
-      await claudeChecks(ctx, a, model, state, listedState);
+    if (scenarios[name]) {
+      await agentChecks(name, ctx, a, model);
     } else {
       report('NOT RUN', `agents/${name}/with-ccodolo`, 'this agent is not implemented yet');
       report('NOT RUN', `agents/${name}/blocking-removed`, 'this agent is not implemented yet');
@@ -371,6 +551,7 @@ async function main() {
   model.close();
   httpServer.close();
   listedServer.close();
+  repoServer.close();
   process.exit(results.includes('FAIL') ? 1 : 0);
 }
 
