@@ -74,6 +74,9 @@ func readObject(path string, jsonc bool) (obj map[string]any, exists bool, err e
 	if err != nil {
 		return nil, false, err
 	}
+	// A leading byte order mark, which some editors write. The agents read
+	// such a file (checked with the pinned Claude Code).
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	if len(bytes.TrimSpace(data)) == 0 {
 		return map[string]any{}, true, nil
 	}

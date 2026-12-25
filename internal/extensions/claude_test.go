@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skwashd/ccodolo/internal/agent"
 	"github.com/skwashd/ccodolo/internal/config"
@@ -306,5 +307,25 @@ func TestClaudeServerRendering(t *testing.T) {
 	want = `{"args":["example-server"],"command":"uvx","env":{"AWS_PROFILE":"${AWS_PROFILE}","MODE":"ro"},"type":"stdio"}`
 	if string(b) != want {
 		t.Errorf("local = %s\nwant %s", b, want)
+	}
+}
+
+// A settings.json that starts with a byte order mark is read, as Claude Code
+// reads it, and its other keys stay.
+func TestClaudeSettingsWithAByteOrderMark(t *testing.T) {
+	f := newFixture(t)
+	path := f.write(t, "project", ".claude/settings.json", "\xef\xbb\xbf{\"model\": \"opus\"}\n")
+	l := f.plan(t, agent.Claude, &config.Config{Agent: "claude"})
+	if err := l.Apply(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"model": "opus"`, `"disableClaudeAiConnectors": true`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("settings.json lacks %s:\n%s", want, data)
+		}
 	}
 }
