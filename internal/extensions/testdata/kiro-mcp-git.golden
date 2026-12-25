@@ -1,0 +1,37 @@
+args:
+env: GIT_CONFIG_COUNT=4
+env: GIT_CONFIG_KEY_0=core.attributesFile
+env: GIT_CONFIG_KEY_1=filter.ccodolo-cover.clean
+env: GIT_CONFIG_KEY_2=filter.ccodolo-cover.smudge
+env: GIT_CONFIG_KEY_3=filter.ccodolo-cover.required
+env: GIT_CONFIG_VALUE_0=/etc/ccodolo/covers/attributes
+env: GIT_CONFIG_VALUE_1=if [ "$(pwd -P)" = '/workspace/<project>/<workdir>' ]; then cat >/dev/null; cat '/etc/ccodolo/covers/original/mcp.json'; else cat; fi
+env: GIT_CONFIG_VALUE_2=cat
+env: GIT_CONFIG_VALUE_3=true
+file /.kiro/settings/mcp.json (exists=false removed=[]):
+{
+  "mcpServers": {
+    "local": {
+      "args": [
+        "example-server"
+      ],
+      "command": "uvx",
+      "env": {
+        "AWS_PROFILE": "${AWS_PROFILE}",
+        "MODE": "ro"
+      }
+    }
+  }
+}
+mount: <project>/covers/kiro/empty.json -> /workspace/<project>/<workdir>/.kiro/settings/mcp.json (readonly=true)
+mount: <workdir>/.kiro/settings -> /etc/ccodolo/covers/original (readonly=true)
+mount: <project>/covers/kiro/attributes -> /etc/ccodolo/covers/attributes (readonly=true)
+static <project>/covers/kiro/empty.json:
+{
+  "mcpServers": {}
+}
+static <project>/covers/kiro/attributes:
+.kiro/settings/mcp.json filter=ccodolo-cover
+notice: .kiro/settings/mcp.json in the repository is covered by an empty server list, so its servers do not load; git in the container keeps recording the real file. If the host replaces the file (git pull does), the cover is gone until the next launch
+notice: kiro expands ${NAME} in a server only for approved variables ("Mcp Approved Env Vars" in its settings). If a server does not get its variable, approve the name there. This is documented, not tested
+notice: the repository has 1 file(s) in .kiro/agents. A custom agent can define its own MCP servers, which mcp does not limit if you switch to it

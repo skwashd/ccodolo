@@ -36,6 +36,9 @@ type Launch struct {
 	Changes []FileChange
 	// Mounts are extra bind mounts (a covered repository file).
 	Mounts []config.Volume
+	// Files are written by Apply with no backup: their content never changes
+	// (the empty server list and git attributes of a covered file).
+	Files []StaticFile
 
 	// Notices and Warnings are for the user; the launch continues. Notices
 	// are neutral facts, warnings call for attention.
@@ -53,6 +56,9 @@ type Launch struct {
 	// OwnFlags are flags the Args above set. A user passing one of them
 	// after -- would silently replace ccodolo's, so it is an error.
 	OwnFlags []string
+	// Appended are Env names whose value builds on the [environment] entry
+	// of the same name, so that entry is not a clash.
+	Appended []string
 
 	// Out receives the lines Apply prints. Nil means standard error.
 	Out io.Writer
@@ -86,6 +92,7 @@ var planners = map[agent.Agent]planner{
 	agent.Codex:    planCodex,
 	agent.Copilot:  planCopilot,
 	agent.OpenCode: planOpenCode,
+	agent.Kiro:     planKiro,
 }
 
 // Plan reads the config and the agent's files and returns the launch, or an
@@ -205,7 +212,7 @@ func (l Launch) CheckVars(cfg *config.Config, secretNames []string, hostSet func
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(cfg.Environment)) {
-		if ours[n] {
+		if ours[n] && !slices.Contains(l.Appended, n) {
 			problems = append(problems, fmt.Sprintf("[environment] key %q: ccodolo sets this variable itself for mcp, plugins or account_connectors", n))
 		}
 	}
@@ -253,6 +260,9 @@ func (l Launch) Apply(now time.Time) error {
 	out := l.Out
 	if out == nil {
 		out = os.Stderr
+	}
+	if err := writeStatic(l.Files); err != nil {
+		return err
 	}
 	for _, c := range l.Changes {
 		backup, err := fsutil.BackupAndReplace(c.Path, c.Data, 0o644, now)

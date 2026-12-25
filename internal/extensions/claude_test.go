@@ -31,10 +31,22 @@ func golden(t *testing.T, name string, f fixture, l Launch) {
 	for _, c := range l.Changes {
 		fmt.Fprintf(&b, "file %s (exists=%v removed=%v):\n%s", filepath.ToSlash(strings.TrimPrefix(c.Path, f.project)), c.Exists, c.Removed, c.Data)
 	}
+	for _, m := range l.Mounts {
+		fmt.Fprintf(&b, "mount: %s -> %s (readonly=%v)\n", filepath.ToSlash(m.Host), m.Container, m.ReadOnly)
+	}
+	for _, s := range l.Files {
+		fmt.Fprintf(&b, "static %s:\n%s", filepath.ToSlash(s.Path), s.Data)
+	}
 	for _, n := range l.Notices {
 		fmt.Fprintf(&b, "notice: %s\n", n)
 	}
-	got := strings.NewReplacer(f.project, "<project>", f.workdir, "<workdir>").Replace(b.String())
+	// Host paths are printed with forward slashes, so on Windows the
+	// directories are replaced in that form too.
+	got := strings.NewReplacer(
+		"/workspace/"+filepath.Base(f.project)+"/"+filepath.Base(f.workdir), "/workspace/<project>/<workdir>",
+		filepath.ToSlash(f.project), "<project>", filepath.ToSlash(f.workdir), "<workdir>",
+		f.project, "<project>", f.workdir, "<workdir>",
+	).Replace(b.String())
 	path := filepath.Join("testdata", name+".golden")
 	if *update {
 		if err := os.MkdirAll("testdata", 0o755); err != nil {

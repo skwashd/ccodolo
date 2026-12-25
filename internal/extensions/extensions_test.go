@@ -15,7 +15,7 @@ import (
 
 // enforcing lists the agents that render mcp and plugins. Each agent is added
 // when its renderer lands.
-var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true, agent.Copilot: true, agent.OpenCode: true}
+var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true, agent.Copilot: true, agent.OpenCode: true, agent.Kiro: true}
 
 // Agents with no renderer yet fail when mcp or plugins is set, naming the
 // agent and the key, and launch when neither is.
@@ -40,6 +40,17 @@ func TestUnsupportedAgents(t *testing.T) {
 		f := newFixture(t)
 		if _, err := Plan(a, &config.Config{}, f.project, f.workdir); err != nil {
 			t.Errorf("%s with neither set: %v", a, err)
+		}
+	}
+}
+
+// Kiro cannot limit powers, so plugins stops the launch with what to do.
+func TestKiroCannotEnforcePlugins(t *testing.T) {
+	for _, plugins := range [][]string{{}, {"p1"}} {
+		f := newFixture(t)
+		_, err := Plan(agent.Kiro, &config.Config{Plugins: plugins}, f.project, f.workdir)
+		if err == nil || !strings.Contains(err.Error(), "kiro") || !strings.Contains(err.Error(), "plugins") || !strings.Contains(err.Error(), "Remove plugins") {
+			t.Errorf("plugins %v: err = %v", plugins, err)
 		}
 	}
 }
@@ -108,6 +119,12 @@ func TestCombinations(t *testing.T) {
 				l, err := Plan(a, cfg, f.project, f.workdir)
 				on := c.conn != nil && *c.conn
 
+				if a == agent.Kiro && c.plugins != nil {
+					if err == nil || !strings.Contains(err.Error(), "plugins") {
+						t.Fatalf("err = %v, want one about plugins", err)
+					}
+					return
+				}
 				if !enforcing[a] && (c.mcp != nil || c.plugins != nil) {
 					if err == nil {
 						t.Fatal("want an error: this agent cannot enforce mcp or plugins yet")
@@ -127,6 +144,8 @@ func TestCombinations(t *testing.T) {
 					checkCopilot(t, l, c, on)
 				case agent.OpenCode:
 					checkOpenCode(t, l, c)
+				case agent.Kiro:
+					checkMCPFile(t, a, l, c)
 				default:
 					if len(l.Args) != 0 || len(l.Changes) != 0 {
 						t.Errorf("antigravity and kiro have no account connectors: %+v", l)
@@ -243,6 +262,9 @@ func TestMarkerSecretNeverWritten(t *testing.T) {
 			}
 			if enforcing[a] {
 				cfg.MCP, cfg.Plugins = []string{"local", "remote"}, []string{"p1@mk"}
+			}
+			if a == agent.Kiro {
+				cfg.Plugins = nil
 			}
 			l := f.plan(t, a, cfg)
 			var out bytes.Buffer

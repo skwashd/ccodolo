@@ -1,0 +1,32 @@
+args:
+file /.kiro/settings/mcp.json (exists=true removed=[hand-added]):
+{
+  "mcpServers": {
+    "local": {
+      "args": [
+        "example-server"
+      ],
+      "command": "uvx",
+      "env": {
+        "AWS_PROFILE": "${AWS_PROFILE}",
+        "MODE": "ro"
+      }
+    },
+    "remote": {
+      "headers": {
+        "Authorization": "Bearer ${GITHUB_TOKEN}",
+        "X-Api-Key": "${API_KEY}",
+        "X-Team": "core"
+      },
+      "url": "https://mcp.example.com/mcp"
+    }
+  },
+  "other": 1
+}
+mount: <project>/covers/kiro/empty.json -> /workspace/<project>/<workdir>/.kiro/settings/mcp.json (readonly=true)
+static <project>/covers/kiro/empty.json:
+{
+  "mcpServers": {}
+}
+notice: .kiro/settings/mcp.json in the repository is covered by an empty server list, so its servers do not load
+notice: kiro expands ${NAME} in a server only for approved variables ("Mcp Approved Env Vars" in its settings). If a server does not get its variable, approve the name there. This is documented, not tested

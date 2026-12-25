@@ -155,6 +155,7 @@ mode_agents() {
   if [ "$status" -ne 0 ] && ! printf '%s\n' "$out" | grep -q '^FAIL'; then
     fail "agents/helper" "scripts/verify/agents.js exited $status without a result"
   fi
+  not_run "agents/kiro" "Kiro is not pinned and needs a login: its mcp.json and the cover were checked against its docs and by the git tests, not against the agent. Steps: sign in, set mcp = [] in a project, put a server in the repository's .kiro/settings/mcp.json and in ~/.kiro/settings/mcp.json, run kiro-cli mcp list and /mcp in the session"
 }
 
 mode_container() {
@@ -195,7 +196,34 @@ mode_container() {
   check "container/~/.local/share owned by coder" limit 60 docker run --rm \
     --mount "type=bind,source=$tmp/data,target=/home/coder/.local/share/opencode" \
     --entrypoint sh "$image" -c 'test "$(stat -c %U /home/coder/.local/share)" = coder && touch /home/coder/.local/share/x'
-  not_run "container/launch with MCP and plugin limits" "the extensions package is not built yet"
+  # A covered repository file: an empty list mounted read-only over it, the
+  # real file mounted read-only elsewhere, and the git filter ccodolo sets
+  # (the values are pinned by TestCoverFilterEnvIsWhatPlanDocuments). This
+  # checks the mounts and git in the image, not an agent.
+  local repo=$tmp/repo cover=$tmp/cover
+  mkdir -p "$repo/.kiro/settings" "$cover"
+  printf '{"mcpServers":{"repo":{}}}\n' >"$repo/.kiro/settings/mcp.json"
+  printf '{"mcpServers":{}}\n' >"$cover/empty.json"
+  printf '.kiro/settings/mcp.json filter=ccodolo-cover\n' >"$cover/attributes"
+  (cd "$repo" && git init -q && git config user.email t@example.com && git config user.name t && git add -A && git commit -q -m first) >"$LOG" 2>&1
+  chmod -R a+rwX "$repo"
+  check "container/cover: the file is read-only and shows the empty list" limit 60 docker run --rm \
+    --mount "type=bind,source=$repo,target=/w" \
+    --mount "type=bind,source=$cover/empty.json,target=/w/.kiro/settings/mcp.json,readonly" \
+    --entrypoint sh "$image" -c 'grep -q "\"mcpServers\":{}" /w/.kiro/settings/mcp.json && ! sh -c "echo x >> /w/.kiro/settings/mcp.json" 2>/dev/null'
+  check "container/cover: a commit keeps the original file" limit 60 docker run --rm \
+    --mount "type=bind,source=$repo,target=/w" \
+    --mount "type=bind,source=$cover/empty.json,target=/w/.kiro/settings/mcp.json,readonly" \
+    --mount "type=bind,source=$repo/.kiro/settings/mcp.json,target=/etc/ccodolo/covers/original.json,readonly" \
+    --mount "type=bind,source=$cover/attributes,target=/etc/ccodolo/covers/attributes,readonly" \
+    -e GIT_CONFIG_COUNT=4 \
+    -e GIT_CONFIG_KEY_0=core.attributesFile -e GIT_CONFIG_VALUE_0=/etc/ccodolo/covers/attributes \
+    -e GIT_CONFIG_KEY_1=filter.ccodolo-cover.clean -e "GIT_CONFIG_VALUE_1=cat /etc/ccodolo/covers/original.json" \
+    -e GIT_CONFIG_KEY_2=filter.ccodolo-cover.smudge -e GIT_CONFIG_VALUE_2=cat \
+    -e GIT_CONFIG_KEY_3=filter.ccodolo-cover.required -e GIT_CONFIG_VALUE_3=true \
+    -e GIT_AUTHOR_NAME=t -e GIT_AUTHOR_EMAIL=t@example.com -e GIT_COMMITTER_NAME=t -e GIT_COMMITTER_EMAIL=t@example.com \
+    -w /w --entrypoint sh "$image" -c 'git config --global --add safe.directory /w; echo more >README; git add -A && git commit -q -m second && git show HEAD:.kiro/settings/mcp.json | grep -q "\"repo\""'
+  not_run "container/launch with MCP and plugin limits" "needs a login-free agent run in a container; do it by hand with the steps in the README"
 }
 
 case "${1:-}" in

@@ -19,6 +19,7 @@ components of the environment.
   - [Plugins](#plugins)
   - [Account connectors](#account-connectors)
   - [Agent support](#agent-support)
+  - [A covered repository file](#a-covered-repository-file)
   - [Config backups](#config-backups)
 - [Dev Tools](#dev-tools)
 - [Custom Tools](#custom-tools)
@@ -743,6 +744,35 @@ or line break, or an object key with either reference. With `plugins` set, a
 plugin entry with a reference stops the launch too. References inside string
 values, such as `"Bearer {env:TOKEN}"`, work as before.
 
+**Kiro** has no option to skip the repository's server file, so ccodolo
+covers it: see [A covered repository file](#a-covered-repository-file). Kiro
+reads servers from `mcpServers` in `.kiro/settings/mcp.json`. ccodolo manages
+that file in the project directory, and Kiro keeps its other settings.
+
+- Kiro: a local server is `command`, `args` and `env`. A remote one is `url`
+  and `headers`, with no `type`. A credential is written as `${NAME}`, the
+  form its docs show for `env` and `headers`. Kiro expands only variables you
+  approve (the "Mcp Approved Env Vars" setting), so you may have to approve
+  the names. ccodolo prints a note when a server reads a variable.
+
+Kiro can also get servers from places the cover does not reach, so `mcp` stops
+the launch when it finds them in the repository, and names the file:
+
+- Kiro: `.kiro/settings/cli.json` that sets `chat.defaultAgent`, in the
+  repository or in the project's own `.kiro` directory (that agent can define
+  servers, and Kiro would start it instead of the default one), and `.amazonq/mcp.json` with servers (Kiro still reads
+  a project's `.amazonq` folder). A repository with files in `.kiro/agents`
+  gets a note: if you switch to one of those agents, its servers load.
+
+Other repository files that could add servers to Kiro may exist. ccodolo
+checks the ones above, taken from its docs and from strings in its binary. Anything else is unchecked.
+
+**Kiro is documented, not tested.** It is not pinned: the image installs
+the latest release, so behaviour can change between builds. It cannot run
+without a login (`kiro-cli mcp list` stops with "not logged in"), so ccodolo's
+checks did not start it with these files. What was checked: the file format
+against the docs, and the git cover below with real git.
+
 **Browser sign-in.** A server with a `url` and no credential fields can use
 the agent's own sign-in. ccodolo does not take part. This is untested in a
 container.
@@ -831,6 +861,11 @@ then:
 - If every configured plugin is listed, nothing changes.
 - If only some are listed, the launch stops and names both groups. List all
   of them, or none, or remove the others from their files.
+
+Kiro (powers) stops the launch when `plugins` is set, including
+`plugins = []`. Kiro's documented switch for powers, `includePowers`, exists
+only in a custom agent, which would replace Kiro's default agent. Remove
+`plugins` from the config.
 
 A listed name that no file configures is reported and ignored. Plugin
 directories were checked by hand, not by `scripts/verify.sh agents`: OpenCode
@@ -939,7 +974,88 @@ account connectors are off. Versions are the ones ccodolo pins.
 | `codex` | Enforced (tested on 0.179.0). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested on 0.179.0) | `--disable apps` (flag accepted; untested with a real account) |
 | `copilot` | Enforced (tested on 1.0.129). Plugin servers still load unless `plugins` is set | Enforced (tested on 1.0.129) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
 | `opencode` | Enforced (tested on 1.19.6) | Only `[]`, none of the configured ones listed, or all listed (tested on 1.19.6); otherwise stops the launch | No effect |
-| `antigravity`, `kiro` | Stops the launch | Stops the launch | No effect |
+| `kiro` | Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover | Stops the launch | No effect |
+| `antigravity` | Stops the launch | Stops the launch | No effect |
+
+### A covered repository file
+
+Kiro reads `.kiro/settings/mcp.json` in the working directory, and has no
+option to ignore it. When `mcp` is set and the repository has that file, ccodolo
+mounts an empty server list over it, read-only. Only the project's own list
+counts: the repository's is not merged.
+
+Without a guard, `git add -A` in the container would commit the empty list.
+So when the working directory has a `.git`, ccodolo also sets a git clean
+filter for that one path, with `GIT_CONFIG_*` variables in the container. The
+filter prints the real file, so git records the real content, for a tracked
+file and for an untracked one. The file's directory is mounted read-only at
+`/etc/ccodolo/covers/original/`, and not the file itself: a mount of one file
+keeps the file it had at launch, and `git pull` on the host replaces the file.
+The filter acts only in the covered working tree. In a linked worktree, a
+submodule or another clone in the container, it passes its input through, so a
+commit there records what you changed (tested with real git, including
+commits from a subdirectory, `git commit -a` and `git -C`). The filter is `required`: if it
+fails, the commit fails and does not record the empty list. If you already set
+`GIT_CONFIG_COUNT` in `[environment]`, ccodolo adds its entries after yours. A
+count that is not a number is an error. A secret or `passthrough_vars` entry
+named `GIT_CONFIG_*` is an error while the cover is on.
+
+**If the host replaces the file during a session, the cover is lost.** A `git
+pull` or a branch switch on the host does this. The container then sees the
+new file at the covered path, with its servers, until you launch again. This
+cannot be prevented with a file mount. It was tested with a Linux bind
+mount, not in a container. The launch notice says so.
+
+Two small files, an empty list and a git attributes file, go in
+`covers/kiro/` in the project directory. ccodolo writes them just before
+the launch. They never change, so they get no backup.
+
+The launch stops, before the image build, when:
+
+- The file, or a directory on the way to it, is a symbolic link. Git does not
+  filter a symbolic link, and the mount would land on the file it points to.
+- The path is not a regular file.
+- The repository sets a git `filter` attribute for the path, in
+  `.gitattributes` or `.git/info/attributes`: `filter=x`, `-filter` or a bare
+  `filter`. Each would make git commit the empty list. The error names the
+  path. ccodolo asks git on the host, leaving out your own global and system
+  git config and attributes, since the container does not have them. The
+  question runs no program the repository configures (`core.fsmonitor` is
+  turned off on the command line: git ran it for `git check-attr`, tested on
+  git 2.47.3), and it names the working directory in `safe.directory`, so a
+  checkout that another user owns, such as a shared one, still launches. Git
+  honours `safe.directory` on the command line from 2.35.2, where it was
+  added. Untested with a real repository of another owner.
+- The working directory has a `.git`, and git cannot run on the host.
+
+A working directory without `.git` gets the cover only. Git in the container
+sees a repository only when `.git` is inside the working directory, so a
+working directory inside a bigger repository is treated as no repository.
+
+What git does, with real git and the exact values ccodolo sets (the
+read-only mount is stood in for by directory permissions, not a container):
+
+- **Commits** keep the original content. A commit made while the file is
+  covered records what is in your working copy on the host.
+- **`git status`** lists a tracked file as ` M` although its content is the
+  same, because git compares sizes first. `git add <file>` clears it. This
+  can show on the host too, after the session. `git diff` shows nothing.
+- **`git stash`** and `git stash pop` leave the file alone.
+- **Switching to a branch, or pulling a commit, that changes the file**
+  fails. While `git status` lists the file as modified, git refuses with
+  "Your local changes ... would be overwritten". After `git add` clears the
+  status line, git moves the branch, prints `unable to unlink old` and leaves
+  the covered file as it was. A later commit then records your host's copy of
+  the file, not the branch's.
+- If you change the file on the host during a session, the container sees
+  the change through the directory mount, and a commit records it, also when
+  the host replaces the file.
+
+To recover from a half-done switch, run on the host
+`git checkout HEAD -- <file>`, then check `git status`.
+
+The filter is set only while the mount is there. Otherwise real edits to the
+file would be ignored.
 
 ### Config backups
 
@@ -963,7 +1079,7 @@ servers it removed.
   token that was in the original file.
 - If `mcp` is later deleted from `ccodolo.toml`, ccodolo stops managing
   the file (`ccodolo-mcp.json`, the `mcp_servers` table of Codex's
-  `config.toml`, `mcp-config.json`, or the `mcp` key of OpenCode's `opencode.json`) and leaves its last contents.
+  `config.toml`, `mcp-config.json`, the `mcp` key of OpenCode's `opencode.json` or Kiro's `.kiro/settings/mcp.json`) and leaves its last contents.
 
 ### What this does and does not protect
 
@@ -1315,8 +1431,21 @@ into the container.
 When `mcp`, `plugins` or `account_connectors` apply, ccodolo also edits
 files in the agent's directory, for example `.claude/settings.json`,
 `.claude/ccodolo-mcp.json`, `.codex/config.toml`,
-`.copilot/mcp-config.json` and `.opencode/opencode.json`, and leaves `<file>.bak.<time>` backups beside
+`.copilot/mcp-config.json`, `.opencode/opencode.json`,
+`.kiro/settings/mcp.json`, and leaves `<file>.bak.<time>` backups beside
 them: see [Config backups](#config-backups).
+
+For Kiro, ccodolo also writes `covers/kiro/` (an empty server list and a git
+attributes file) and mounts them read-only when it covers a repository file: see
+[A covered repository file](#a-covered-repository-file). They never change
+and get no backup.
+
+```
+~/.ccodolo/projects/myapp/
+└── covers/kiro/             # Kiro, when a repository file is covered
+    ├── empty.json
+    └── attributes
+```
 
 For OpenCode, ccodolo also creates `.local/share/opencode/` and mounts it at
 `~/.local/share/opencode` in the container. OpenCode keeps its sign-ins
@@ -1472,6 +1601,7 @@ checks both before it builds the image.
 - **Config directory**: `.kiro/`
 - **Setup**: Uses device flow authentication on first launch (no browser required)
 - **Documentation**: https://kiro.dev/docs/cli/
+- **Version**: the image installs the latest release, so behaviour can change between builds
 
 ### OpenCode AI
 - **Config directory**: `.opencode/`
@@ -1575,7 +1705,9 @@ it. Reinstall the 1Password app.
 
 - **A claude.ai connector is gone after upgrading.** Account connectors are off by default. Set `account_connectors = true`: see [Account connectors](#account-connectors).
 - **`mcp names "x", which is not defined`.** Add `[mcp_servers.x]`, in the global or the project file. `ccodolo dump --project <name>` shows the merged result.
-- **`<agent> cannot enforce "mcp"`.** That agent has no support yet: see [Agent support](#agent-support).
+- **`kiro cannot limit powers`.** Kiro cannot limit powers. Remove `plugins` from the config: see [Agent support](#agent-support).
+- **A launch stops on a covered file** (a symbolic link, a git `filter` attribute, git that cannot run, or `.kiro/settings/cli.json` with `chat.defaultAgent`). The error names the file and what to remove: see [A covered repository file](#a-covered-repository-file).
+- **`git switch` fails or `git status` shows `.kiro/settings/mcp.json` as modified** in a Kiro project. See [A covered repository file](#a-covered-repository-file).
 - **A server does not load.** Run `/mcp` in Claude Code. Check that the variables the server reads reach the container: ccodolo warns when they do not.
 - **Restoring a config file.** Copy `<file>.bak.<time>` over the file: see [Config backups](#config-backups).
 
