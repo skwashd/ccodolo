@@ -29,6 +29,22 @@ type Config struct {
 	Environment     map[string]string `toml:"environment"`
 	PassthroughVars []string          `toml:"passthrough_vars"`
 
+	// MCP and Plugins name the servers and plugins the agent may load. Nil
+	// (key absent) leaves loading unchanged; an empty list allows none. They
+	// carry no omitempty, and nil stays distinct from empty through Merge,
+	// Save and Load: Save skips a nil slice and writes an empty one as "[]",
+	// and Load gives back the same. Dropping an empty list would turn "allow
+	// none" into "unrestricted".
+	MCP     []string `toml:"mcp"`
+	Plugins []string `toml:"plugins"`
+
+	// AccountConnectors turns on integrations that come from the agent's
+	// signed-in account. Nil means off.
+	AccountConnectors *bool `toml:"account_connectors,omitempty"`
+
+	// MCPServers is the catalogue of servers that MCP picks from.
+	MCPServers map[string]MCPServer `toml:"mcp_servers,omitempty"`
+
 	// Secrets names the secret sources to fetch at launch, keyed by
 	// provider name ("1password"). A map keeps a new provider to zero
 	// schema changes. A key that is present with an empty list is not the
@@ -46,6 +62,14 @@ type Config struct {
 	// global one of the same name. Populated by Merge; never serialised.
 	// Read it through SecretOrigin, for the same reason as CustomStepOrigin.
 	SecretOrigins map[string][]StepOrigin `toml:"-"`
+
+	// MCPOrigins and PluginOrigins run parallel to MCP and Plugins, and
+	// MCPServerOrigins records the origin of each server field. Populated by
+	// Merge; never serialised. Read them through MCPOrigin, PluginOrigin and
+	// MCPServerFieldOrigins, for the same reason as CustomStepOrigin.
+	MCPOrigins       []StepOrigin               `toml:"-"`
+	PluginOrigins    []StepOrigin               `toml:"-"`
+	MCPServerOrigins map[string]MCPFieldOrigins `toml:"-"`
 }
 
 // SecretProviderNames returns every secrets provider name that may appear
@@ -425,6 +449,9 @@ func Save(cfg *Config, path string) error {
 // - environment: merged (project keys override global)
 // - passthrough_vars: union (deduplicated, preserves order; global entries first)
 // - secrets: per provider, global refs then project refs (a ref in both kept once; an empty project list turns the provider off)
+// - mcp, plugins, account_connectors, mcp_servers: see mergeLists and mergeServer in mcp.go
+//
+// Merge copies what it keeps from its inputs and changes neither.
 func Merge(global, project *Config) *Config {
 	result := &Config{}
 
@@ -562,10 +589,26 @@ func Merge(global, project *Config) *Config {
 		}
 	}
 
+	result.MCP, result.MCPOrigins = mergeLists(global.MCP, project.MCP)
+	result.Plugins, result.PluginOrigins = mergeLists(global.Plugins, project.Plugins)
+
+	// AccountConnectors: project overrides global.
+	if ac := project.AccountConnectors; ac != nil {
+		result.AccountConnectors = new(*ac)
+	} else if ac := global.AccountConnectors; ac != nil {
+		result.AccountConnectors = new(*ac)
+	}
+
+	result.MCPServers, result.MCPServerOrigins = mergeServers(global.MCPServers, project.MCPServers)
+
 	return result
 }
 
-// Validate checks the config for errors.
+// Validate checks one config for errors. It is safe to run on a single file,
+// such as the project-only config that --reconfigure loads: it never needs
+// the other file. The checks that need the merged config, namely that every
+// `mcp` entry is defined and that every server has a command or a url, are in
+// ValidateMerged.
 func Validate(cfg *Config) error {
 	if cfg.Agent != "" && !agent.Valid(cfg.Agent) {
 		return fmt.Errorf("invalid agent %q, must be one of: %v", cfg.Agent, agent.AllNames())
@@ -635,7 +678,7 @@ func Validate(cfg *Config) error {
 		}
 	}
 
-	return nil
+	return validateMCP(cfg)
 }
 
 // validateCustomStep checks that a custom step starts with an allowed instruction.

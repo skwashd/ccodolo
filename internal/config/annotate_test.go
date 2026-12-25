@@ -13,6 +13,7 @@ import (
 func annotateFixture(t *testing.T) (global, project *Config) {
 	t.Helper()
 	tmuxOn, tmuxOff := true, false
+	acOn, acOff := true, false
 	global = &Config{
 		Agent:           "claude",
 		Runtime:         "docker",
@@ -24,6 +25,15 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		Environment:     map[string]string{"AWS_PROFILE": "dev", "REGION": "global"},
 		PassthroughVars: []string{"GITHUB_TOKEN"},
 		Secrets:         map[string]SecretRefs{"1password": {"global-ref", "shared-ref"}},
+
+		MCP:               []string{"github", "shared"},
+		Plugins:           []string{"global-plugin"},
+		AccountConnectors: &acOn,
+		MCPServers: map[string]MCPServer{
+			"github": {URL: "https://mcp.example.com/mcp", BearerTokenEnv: "GITHUB_TOKEN", Headers: map[string]string{"X-Org": "global"}},
+			"docs":   {Command: "uvx", Args: []string{"docs-server"}, Env: map[string]string{"LANG": "C"}, EnvVars: []string{"AWS_PROFILE"}},
+			"moved":  {URL: "https://old.example.com", BearerTokenEnv: "OLD_TOKEN"},
+		},
 	}
 	project = &Config{
 		Agent:           "codex",
@@ -35,6 +45,15 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		Environment:     map[string]string{"REGION": "project", "has.dot": "x"},
 		PassthroughVars: []string{"GITHUB_TOKEN", "NPM_TOKEN"},
 		Secrets:         map[string]SecretRefs{"1password": {"shared-ref", "project-ref"}},
+
+		MCP:               []string{"shared", "docs"},
+		Plugins:           []string{},
+		AccountConnectors: &acOff,
+		MCPServers: map[string]MCPServer{
+			"github": {BearerTokenEnv: "ACME_TOKEN", Headers: map[string]string{"x-org": "project"}},
+			"docs":   {Args: []string{}, Env: map[string]string{"HOME_DIR": "/tmp"}, EnvVars: []string{"AWS_PROFILE", "NPM_TOKEN"}},
+			"moved":  {URL: "https://new.example.com"},
+		},
 	}
 	return global, project
 }
@@ -87,6 +106,7 @@ func TestWriteAnnotatedRoundTrip(t *testing.T) {
 	want := *merged
 	want.Build.CustomStepOrigins, want.Build.RootStepOrigins = nil, nil
 	want.EnvironmentOrigins, want.SecretOrigins = nil, nil
+	want.MCPOrigins, want.PluginOrigins, want.MCPServerOrigins = nil, nil, nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("round trip differs\n got: %+v\nwant: %+v\noutput:\n%s", got, want, b.String())
 	}
@@ -196,5 +216,75 @@ func TestQuote(t *testing.T) {
 	}
 	if got.S != in {
 		t.Errorf("round trip = %q, want %q", got.S, in)
+	}
+}
+
+func TestWriteAnnotatedMCPNotes(t *testing.T) {
+	global, project := annotateFixture(t)
+	var b strings.Builder
+	if err := WriteAnnotated(&b, global, project, Merge(global, project)); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"  \"github\",  # global",
+		"  \"docs\",  # project",
+		`plugins = []  # project (turns off global entries: "global-plugin")`,
+		`account_connectors = false  # project (overrides global: true)`,
+		`bearer_token_env = "ACME_TOKEN"  # project (overrides global: "GITHUB_TOKEN")`,
+		`url = "https://mcp.example.com/mcp"  # global`,
+		`x-org = "project"  # project (overrides global: "global")`,
+		`args = []  # project (overrides global: ["docs-server"])`,
+		`  "NPM_TOKEN",  # project`,
+		`LANG = "C"  # global`,
+		`[mcp_servers.moved]  # project changes command or url: nothing inherited from the global entry`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+	// Top-level keys must come before any table, or TOML scopes them inside it.
+	table := strings.Index(out, "\n[")
+	for _, key := range []string{"mcp = ", "plugins = ", "account_connectors = "} {
+		if i := strings.Index(out, key); i < 0 || i > table {
+			t.Errorf("%q is missing or after the first table\n%s", key, out)
+		}
+	}
+}
+
+// Missing, empty and filled lists must each decode to what Merge built.
+func TestWriteAnnotatedListStates(t *testing.T) {
+	tests := []struct {
+		name            string
+		global, project []string
+		wantLine        string
+	}{
+		{"missing", nil, nil, ""},
+		{"empty from global", []string{}, nil, "mcp = []  # global"},
+		{"empty from project", nil, []string{}, "mcp = []  # project\n"},
+		{"project clears global", []string{"a"}, []string{}, `mcp = []  # project (turns off global entries: "a")`},
+		{"filled", []string{"a"}, []string{"b"}, "  \"b\",  # project"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			global, project := &Config{MCP: tt.global, Plugins: tt.global}, &Config{MCP: tt.project, Plugins: tt.project}
+			merged := Merge(global, project)
+			var b strings.Builder
+			if err := WriteAnnotated(&b, global, project, merged); err != nil {
+				t.Fatal(err)
+			}
+			var got Config
+			if _, err := toml.Decode(b.String(), &got); err != nil {
+				t.Fatalf("output is not valid TOML: %v\n%s", err, b.String())
+			}
+			for key, list := range map[string][]string{"mcp": got.MCP, "plugins": got.Plugins} {
+				if (list == nil) != (merged.MCP == nil) || !reflect.DeepEqual(list, merged.MCP) {
+					t.Errorf("%s decodes to %#v, merged has %#v\n%s", key, list, merged.MCP, b.String())
+				}
+			}
+			if tt.wantLine != "" && !strings.Contains(b.String(), tt.wantLine) {
+				t.Errorf("output lacks %q\n%s", tt.wantLine, b.String())
+			}
+		})
 	}
 }

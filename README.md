@@ -363,6 +363,11 @@ passthrough_vars = [
     "AWS_SECRET_ACCESS_KEY",
     "ANTHROPIC_API_KEY",
 ]
+# Which MCP servers and plugins the agent may load. Unset leaves loading
+# unchanged; [] allows none. Top-level keys: they must come before any [table].
+# mcp = ["github", "aws-docs"]
+# plugins = ["terraform@my-marketplace"]
+# account_connectors = true   # integrations from the agent's signed-in account; off unless set
 
 [tools]
 python = ""
@@ -392,6 +397,17 @@ AWS_PROFILE = "dev"
 # Needs the ccodolo-1password build. One ref, or a list of refs.
 [secrets]
 1password = "my.1password.com/<env-id>"
+
+# A catalogue of servers. `mcp` picks from it. A server has a command (local)
+# or a url (remote). Credential fields hold variable names, never values.
+[mcp_servers.github]
+url = "https://mcp.example.com/mcp"
+bearer_token_env = "GITHUB_TOKEN"
+
+[mcp_servers.aws-docs]
+command = "uvx"
+args = ["example-aws-docs-server"]
+env_vars = ["AWS_PROFILE"]
 ```
 
 If a config file does not parse, has a value of the wrong type, or has a key
@@ -412,6 +428,14 @@ and names the file.
 | `volumes` | Union (project overrides if same container path) |
 | `environment` | Merged (project keys override global) |
 | `passthrough_vars` | Union, deduplicated, order preserved. Global entries first. |
+| `mcp`, `plugins` | Union, deduplicated, global entries first. A project list that is present but empty (`mcp = []`) turns everything off, including global entries. An empty global list with no project list stays empty. |
+| `account_connectors` | Project overrides global |
+| `mcp_servers` | Union by name. A server defined in both files merges field by field, as the next rows say. |
+| `command`, `args`, `url`, `bearer_token_env` (in a server) | Project overrides global |
+| `env`, `headers`, `env_headers` (in a server) | Merged by key; project keys override global. Header names compare case-insensitively. |
+| `env_vars` (in a server) | Union |
+| Changing `command` or `url` | The project server starts afresh: nothing is inherited from the global entry, so a global credential is never sent to a different server. Restating the same `command` or `url` is not a change. |
+| A header or variable set in one field | Replaces the same name from any other global field of that server. For example, a project `env_headers` entry for `Authorization` replaces a global `bearer_token_env`, and a project `env` key replaces a global `env_vars` entry of the same name. |
 | `secrets` | Per provider key, global refs then project refs; a ref in both is fetched once. A project secret overrides a global secret of the same name. A project key with an empty list (`1password = []`) turns that provider off, including its global refs. |
 
 ### Passthrough env vars
