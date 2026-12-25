@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -111,4 +112,13 @@ func hasArg(args []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// jsonString quotes s as a JSON string.
+func jsonString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }

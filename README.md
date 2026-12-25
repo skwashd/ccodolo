@@ -650,8 +650,8 @@ reserved for Copilot's built-in server and needs no entry.
 variable into an agent's config file or into its arguments. `env_vars`,
 `env_headers` and `bearer_token_env` hold names. The values reach the
 container through `passthrough_vars` or `[secrets]`, and the agent reads them
-there. For Claude Code, ccodolo writes `${GITHUB_TOKEN}` and Claude Code
-expands it. For Codex, ccodolo writes the variable name in
+there. For Claude Code and Copilot, ccodolo writes `${GITHUB_TOKEN}` and the
+agent expands it. For Codex, ccodolo writes the variable name in
 `bearer_token_env_var`, `env_http_headers` or `env_vars`, which Codex reads
 when it starts the server. If a selected server reads a variable the container will not get,
 ccodolo warns before it starts. These are errors:
@@ -697,6 +697,20 @@ server with the name of one you list, the launch stops and names the server
 and the file, because the repository's definition would replace yours.
 ccodolo never edits a file in the repository.
 
+For Copilot, `mcp` replaces `mcpServers` in the project's
+`.copilot/mcp-config.json`, and turns off the servers the repository defines
+in `.mcp.json` and `.github/mcp.json` with one `--disable-mcp-server=<name>`
+argument each. Copilot reads those two files from the working directory (and,
+per `copilot help mcp`, the directories above it up to the repository root,
+which are not in the container), and ignores `.github/mcp.json` when `.mcp.json` is next to it;
+ccodolo reads both. Copilot also reads comments and trailing commas in them
+(documented, untested), and so does ccodolo. Copilot matches names case-insensitively but takes an
+exact match first, so a repository server whose name differs from a listed
+one only by case is turned off by its own name and the listed one stays
+(tested on 1.0.129). If the repository defines a server with the exact name
+of a listed one, or of a built-in server that stays on, the launch stops and
+names the server and the file.
+
 **Browser sign-in.** A server with a `url` and no credential fields can use
 the agent's own sign-in. ccodolo does not take part. This is untested in a
 container.
@@ -719,7 +733,8 @@ Limits:
 has installed and ignores the rest, so names for different agents can sit side
 by side. ccodolo prints the names the current agent does not have, so a typo
 shows. Names must match exactly, in the form the agent uses: `name@marketplace`
-for Claude Code and Codex.
+for Claude Code, Codex and Copilot, or the plain name for a Copilot
+plugin installed directly from a directory or URL.
 
 | `plugins` | Result |
 |-----------|--------|
@@ -756,7 +771,16 @@ keys of a plugin's entry stay as they were.
 For Codex, `mcp` does not stop the MCP servers of an enabled plugin. Set
 `plugins` as well. ccodolo prints a note when `mcp` is set, `plugins` is not
 and `config.toml` enables plugins.
-### Account connectors
+
+For Copilot, `plugins` sets `COPILOT_PLUGIN_DIR_ONLY=true`, which turns off
+automatic plugin discovery, and adds `--plugin-dir=<directory>` for each
+listed plugin. The directories come from `installedPlugins` in the project's
+`.copilot/config.json` (the `cache_path` Copilot recorded when the plugin was
+installed in the container). A listed plugin that is not there is reported and
+ignored. A plugin enabled through a directory marketplace has no such entry,
+so it is not loaded. For Copilot, `mcp` does not stop the MCP servers of an
+installed plugin either; set `plugins` as well. Whether a plugin's server can
+replace a listed server of the same name is untested.### Account connectors
 
 Some agents load integrations from the account you sign in with. For
 example, if you connect Gmail in Claude Desktop, Claude Code can use it too.
@@ -820,7 +844,6 @@ them off with `account_connectors = false`.
   service, leave this off and define that service in `[mcp_servers]`.
 - **Copilot and GitHub.** To turn on only the GitHub server, add
   `github-mcp-server` to `mcp`. You can also use the `gh` tool instead.
-  (Copilot's `mcp` is not enforced yet: see [Agent support](#agent-support).)
 - **Synced plugins.** To keep one claude.ai plugin while this is off, add it
   to `plugins` as `<name>@synced`.
 - **Claude Code settings.** With the key off, ccodolo sets
@@ -855,7 +878,7 @@ account connectors are off. Versions are the ones ccodolo pins.
 |-------|-------|-----------|----------------------|
 | `claude` | Enforced (tested on 2.1.356) | Enforced (tested on 2.1.356) | Enforced for claude.ai connectors (settings written; untested with a real account) |
 | `codex` | Enforced (tested on 0.179.0). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested on 0.179.0) | `--disable apps` (flag accepted; untested with a real account) |
-| `copilot` | Stops the launch | Stops the launch | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
+| `copilot` | Enforced (tested on 1.0.129). Plugin servers still load unless `plugins` is set | Enforced (tested on 1.0.129) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
 | `antigravity`, `kiro`, `opencode` | Stops the launch | Stops the launch | No effect |
 
 ### Config backups
@@ -869,8 +892,9 @@ servers it removed.
 - ccodolo compares parsed values, not text. A file that already holds the
   right values, even if the agent reformatted it, is left alone and gets no
   backup. A new file gets no backup either.
-- In a TOML file (Codex's `config.toml`), comments and key order are lost when
-  the file is rewritten. The backup keeps them.
+- In a TOML or JSONC file (Codex's `config.toml`, Copilot's
+  `mcp-config.json`), comments are lost when the file is rewritten. The
+  backup keeps them.
 - ccodolo replaces only its own keys, and keeps the others. Servers added by
   hand to `ccodolo-mcp.json` are removed at the next launch, because
   `ccodolo.toml` is the source of truth. The backup keeps them.
@@ -878,8 +902,8 @@ servers it removed.
 - ccodolo never deletes a backup. A backup is an exact copy, so it keeps any
   token that was in the original file.
 - If `mcp` is later deleted from `ccodolo.toml`, ccodolo stops managing
-  the file (`ccodolo-mcp.json`, or the `mcp_servers` table of Codex's
-  `config.toml`) and leaves its last contents.
+  the file (`ccodolo-mcp.json`, the `mcp_servers` table of Codex's
+  `config.toml`, or `mcp-config.json`) and leaves its last contents.
 
 ### What this does and does not protect
 
@@ -1230,7 +1254,8 @@ into the container.
 
 When `mcp`, `plugins` or `account_connectors` apply, ccodolo also edits
 files in the agent's directory, for example `.claude/settings.json`,
-`.claude/ccodolo-mcp.json` and `.codex/config.toml`, and leaves `<file>.bak.<time>` backups beside
+`.claude/ccodolo-mcp.json`, `.codex/config.toml` and
+`.copilot/mcp-config.json`, and leaves `<file>.bak.<time>` backups beside
 them: see [Config backups](#config-backups).
 
 For OpenCode, ccodolo also creates `.local/share/opencode/` and mounts it at

@@ -142,22 +142,24 @@ const agents = {
     baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted'],
   },
   copilot: {
-    cfg: ({ home, repo, node, stdio, httpUrl }) => {
-      write(path.join(home, '.copilot', 'mcp-config.json'), JSON.stringify({
-        mcpServers: {
-          'unwanted-stdio': { command: node, args: [stdioServer, stdio] },
-          'unwanted-http': { type: 'http', url: httpUrl, headers: { 'X-Verify': 'copilot' }, tools: ['*'] },
-        },
-      }));
+    // The repository defines a command server, a url server and a server whose
+    // name differs from a listed one only by case. The agent's own config
+    // holds two unwanted servers.
+    cfg: (c) => {
+      c.copilotUnwanted = {
+        'unwanted-stdio': { command: c.node, args: [stdioServer, c.stdio] },
+        'unwanted-http': { type: 'http', url: c.httpUrl, headers: { 'X-Verify': 'copilot' }, tools: ['*'] },
+      };
       // Trust the working directory so the launch does not stop to ask.
-      const trust = JSON.stringify({ trusted_folders: [repo], trustedFolders: [repo] });
-      write(path.join(home, '.copilot', 'config.json'), trust);
-      write(path.join(home, '.copilot', 'settings.json'), trust);
+      c.copilotConfig = { trusted_folders: [c.repo], trustedFolders: [c.repo] };
+      write(path.join(c.home, '.copilot', 'settings.json'), JSON.stringify(c.copilotConfig));
+      copilotReset(c, {});
     },
-    cmd: ({ modelUrl }, extra) => ['copilot', ['--allow-all', ...extra, '-p', 'hi'], {
+    cmd: ({ modelUrl, prompt }, extra) => ['copilot', ['--allow-all', ...extra, '-p', prompt || 'hi'], {
       COPILOT_AUTO_UPDATE: 'false', COPILOT_PROVIDER_BASE_URL: `${modelUrl}/v1`,
-      COPILOT_MODEL: 'x', COPILOT_PROVIDER_API_KEY: 'x',
+      COPILOT_MODEL: 'x', COPILOT_PROVIDER_API_KEY: 'x', VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: VERIFY_VALUE,
     }],
+    baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-case'],
   },
   opencode: {
     cfg: ({ home, node, stdio, httpUrl, modelUrl }) => {
@@ -200,7 +202,7 @@ function markerText(file) {
 // Which dummy servers started, by name.
 function startedServers(dir) {
   const names = {
-    stdio: 'stdio.marker', http: 'http.marker', repo: 'repo.marker', 'repo-http': 'repo-http.marker', 'repo-dotted': 'repo-dotted.marker',
+    stdio: 'stdio.marker', http: 'http.marker', repo: 'repo.marker', 'repo-http': 'repo-http.marker', 'repo-dotted': 'repo-dotted.marker', 'repo-case': 'repo-case.marker', 'repo-gh': 'repo-gh.marker',
     'listed-stdio': 'listed-stdio.marker', 'listed-http': 'listed-http.marker', p1: 'p1.marker', p2: 'p2.marker', p3: 'p3.marker',
   };
   return Object.keys(names).filter((n) => exists(path.join(dir, names[n])));
@@ -213,7 +215,7 @@ function clearMarkers(dir) {
 }
 
 const LISTED = ['listed-stdio', 'listed-http'];
-const UNWANTED = ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted'];
+const UNWANTED = ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted', 'repo-case', 'repo-gh'];
 const isPlugin = (n) => ['p1', 'p2', 'p3'].includes(n);
 
 // A value ccodolo must never write: it is in the environment the agent gets,
@@ -249,6 +251,9 @@ function receivedCredentials({ dir, model, home }) {
   if (leak) return `a credential value was found in ${leak}`;
   return null;
 }
+
+// The prompt after ccodolo's arguments reached the model.
+const promptReached = ({ model }) => (model.bodies.some((b) => b.includes(PROMPT)) ? null : 'the prompt after the ccodolo arguments did not reach the model');
 
 // Scenarios. Each one writes a ccodolo.toml into the project directory (which
 // is also HOME, as in the container, where the project's .claude is
@@ -359,6 +364,7 @@ const codexScenarios = {
     trust: true,
     toml: (c) => tomlFor(c, { plugins: ['p1@mk'] }),
     removals: [{ label: 'args', args: dropCodexOverride('plugins') }, { label: 'config', files: enableP2 }],
+    extra: promptReached,
     check: ({ started }) => (started.includes('p1') && !started.includes('p2') && !started.includes('p3') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}], want only p1`),
   },
   'plugins-untrusted': {
@@ -374,6 +380,96 @@ const codexScenarios = {
     check: ({ started }) => (started.some(isPlugin) ? `plugin servers started: ${started.filter(isPlugin).join(', ')}` : null),
   },
 };
+
+// Copilot. Servers the repository defines are turned off by name with
+// --disable-mcp-server, and the ones in the agent's own config are replaced in
+// mcp-config.json, so each has its own removal. Plugins are limited by
+// COPILOT_PLUGIN_DIR_ONLY plus --plugin-dir. The repository defines
+// LISTED-STDIO, which differs from the listed server only by case.
+const dropDisableFlags = dropArgs((a) => a.startsWith('--disable-mcp-server='));
+const dropPluginDirs = dropArgs((a) => a.startsWith('--plugin-dir='));
+const dropDirOnly = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'COPILOT_PLUGIN_DIR_ONLY'));
+const putBackCopilotUnwanted = (c) => {
+  const f = copilotUserConfig(c);
+  const doc = JSON.parse(fs.readFileSync(f, 'utf8'));
+  Object.assign(doc.mcpServers, c.copilotUnwanted);
+  fs.writeFileSync(f, JSON.stringify(doc));
+};
+const copilotMCPCheck = ({ started }) => {
+  const extra = started.filter((n) => !LISTED.includes(n) && !isPlugin(n));
+  if (extra.length) return `these should not have started: ${extra.join(', ')}`;
+  return LISTED.every((n) => started.includes(n)) ? null : `listed servers started: [${started.join(', ')}]`;
+};
+const copilotScenarios = {
+  mcp: {
+    toml: (c) => tomlFor(c, { mcp: ['listed-stdio', 'listed-http'] }),
+    removals: [{ label: 'args', args: dropDisableFlags }, { label: 'config', files: putBackCopilotUnwanted }],
+    check: copilotMCPCheck,
+    extra: receivedCredentials,
+  },
+  // Only .github/mcp.json defines a server: it is read when there is no
+  // .mcp.json next to it.
+  'mcp-github-dir': {
+    repo: 'github',
+    toml: (c) => tomlFor(c, { mcp: LISTED }),
+    removals: [{ label: 'args', args: dropDisableFlags }],
+    check: copilotMCPCheck,
+    extra: promptReached,
+  },
+  'mcp-empty': {
+    toml: (c) => tomlFor(c, { mcp: [] }),
+    removals: [{ label: 'args', args: dropDisableFlags }, { label: 'config', files: putBackCopilotUnwanted }],
+    check: ({ started }) => {
+      const bad = started.filter((n) => !isPlugin(n));
+      return bad.length ? `servers started: ${bad.join(', ')}` : null;
+    },
+  },
+  // mcp set and plugins not: installed plugins keep loading. This pins the
+  // behaviour the README documents, so a Copilot change shows up.
+  'mcp-leaves-plugin-servers': {
+    toml: (c) => tomlFor(c, { mcp: LISTED }),
+    removals: [],
+    check: ({ started }) => (started.includes('p1') && started.includes('p2') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}]`),
+  },
+  plugins: {
+    toml: (c) => tomlFor(c, { plugins: ['p1'] }),
+    removals: [{ label: 'args', args: dropPluginDirs }, { label: 'env', env: dropDirOnly }],
+    extra: promptReached,
+    check: ({ started }) => (started.includes('p1') && !started.includes('p2') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}], want only p1`),
+  },
+  'plugins-empty': {
+    toml: (c) => tomlFor(c, { plugins: [] }),
+    removals: [{ label: 'env', env: dropDirOnly }],
+    check: ({ started }) => (started.some(isPlugin) ? `plugin servers started: ${started.filter(isPlugin).join(', ')}` : null),
+  },
+};
+
+function copilotUserConfig(c) {
+  return path.join(c.home, '.copilot', 'mcp-config.json');
+}
+
+// Put the Copilot files back to what a user would have: the two unwanted
+// servers in mcp-config.json, the repository's servers, and config.json with
+// the trusted folder and any installed plugins.
+function copilotReset(c, sc) {
+  write(copilotUserConfig(c), JSON.stringify({ mcpServers: c.copilotUnwanted }));
+  write(path.join(c.home, '.copilot', 'config.json'), c.copilotConfigText || JSON.stringify(c.copilotConfig));
+  const repoFiles = { mcp: path.join(c.repo, '.mcp.json'), github: path.join(c.repo, '.github', 'mcp.json') };
+  fs.rmSync(repoFiles.mcp, { force: true });
+  fs.rmSync(repoFiles.github, { force: true });
+  const stdioAt = (name) => ({ command: c.node, args: [stdioServer, path.join(c.dir, name + '.marker')] });
+  if (sc.repo === 'github') {
+    write(repoFiles.github, JSON.stringify({ mcpServers: { 'repo-gh': stdioAt('repo-gh') } }));
+    return;
+  }
+  write(repoFiles.mcp, JSON.stringify({
+    mcpServers: {
+      repo: stdioAt('repo'),
+      'repo-http': { type: 'http', url: c.repoHttpUrl },
+      'LISTED-STDIO': stdioAt('repo-case'),
+    },
+  }));
+}
 
 function appendFile(file, text) {
   fs.appendFileSync(file, text);
@@ -428,6 +524,7 @@ async function installPlugins(c, bin, steps, env) {
 }
 
 const setups = {
+  copilot: (c, env) => installCopilotPlugins(c, env),
   claude: async (c, env) => {
     const mk = writeMarketplace(c, ['p1', 'p2']);
     return installPlugins(c, 'claude', [['plugin', 'marketplace', 'add', mk], ['plugin', 'install', 'p1@mk'], ['plugin', 'install', 'p2@mk']], env);
@@ -443,7 +540,22 @@ const setups = {
   },
 };
 
-const scenarios = { claude: claudeScenarios, codex: codexScenarios };
+// Two plugins installed directly from a directory (the layout of a marketplace
+// install is the same under installed-plugins; this form needs no network).
+async function installCopilotPlugins(c, env) {
+  for (const p of ['p1', 'p2']) {
+    const dir = path.join(c.dir, 'plugins', p);
+    write(path.join(dir, 'plugin.json'), JSON.stringify({ name: p, version: '1.0.0', description: p }));
+    write(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { [p]: { type: 'stdio', command: c.node, args: [stdioServer, path.join(c.dir, p + '.marker')], tools: ['*'] } } }));
+    const failure = await installPlugins(c, 'copilot', [['plugin', 'install', dir]], env);
+    if (failure) return failure;
+  }
+  c.copilotConfigText = fs.readFileSync(path.join(c.home, '.copilot', 'config.json'), 'utf8');
+  return null;
+}
+
+const scenarios = { claude: claudeScenarios, codex: codexScenarios, copilot: copilotScenarios };
+const resets = { codex: (c, sc) => codexReset(c, sc.trust), copilot: copilotReset };
 
 async function agentChecks(name, c, a, model) {
   if (!planBin || !exists(planBin)) {
@@ -461,7 +573,7 @@ async function agentChecks(name, c, a, model) {
     // one run does not carry into the next.
     const plan = () => {
       fs.rmSync(path.join(c.home, '.claude', 'ccodolo-mcp.json'), { force: true });
-      if (name === 'codex') codexReset(c, sc.trust);
+      if (resets[name]) resets[name](c, sc);
       write(path.join(c.home, 'ccodolo.toml'), sc.toml(c));
       const r = spawnSync(planBin, ['-agent', name, '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
       if (r.status !== 0) return { error: `plan helper failed: ${r.stderr.trim().slice(-300)}` };
@@ -471,15 +583,21 @@ async function agentChecks(name, c, a, model) {
       const planned = plan();
       if (planned.error) return { error: planned.error };
       let args = planned.args;
+      let env = planned.env || {};
       if (removal && removal.args) {
         args = removal.args(planned.args);
         if (args.length === planned.args.length) return { error: `no argument matched the blocking filter in ${JSON.stringify(planned.args)}` };
+      }
+      if (removal && removal.env) {
+        const before = Object.keys(env).length;
+        env = removal.env(env);
+        if (Object.keys(env).length === before) return { error: `no variable matched the blocking filter in ${JSON.stringify(planned.env)}` };
       }
       if (removal && removal.files) removal.files(c);
       clearMarkers(c.dir);
       model.bodies.length = 0;
       const [bin, cargs, extraEnv] = a.cmd({ ...c, prompt: PROMPT }, args);
-      const { rc, out } = await launch(bin, cargs, { ...baseEnv, ...extraEnv }, c.repo);
+      const { rc, out } = await launch(bin, cargs, { ...baseEnv, ...extraEnv, ...env }, c.repo);
       return { started: startedServers(c.dir), rc, out };
     };
 

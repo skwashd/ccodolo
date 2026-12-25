@@ -14,7 +14,7 @@ import (
 
 // enforcing lists the agents that render mcp and plugins. Each agent is added
 // when its renderer lands.
-var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true}
+var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true, agent.Copilot: true}
 
 // Agents with no renderer yet fail when mcp or plugins is set, naming the
 // agent and the key, and launch when neither is.
@@ -87,6 +87,8 @@ func comboFixture(t *testing.T) fixture {
 	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"repo-server":{}}}`)
 	f.write(t, "project", ".codex/config.toml", "[mcp_servers.agent-server]\ncommand = \"x\"\n\n[plugins.\"p1@mk\"]\nenabled = true\n\n[plugins.\"p2@mk\"]\nenabled = true\n")
 	f.write(t, "repo", ".codex/config.toml", "[mcp_servers.repo-server]\ncommand = \"x\"\n\n[plugins.\"p2@mk\"]\nenabled = true\n\n[plugins.\"p9@mk\"]\nenabled = true\n")
+	f.write(t, "project", ".copilot/mcp-config.json", `{"mcpServers":{"agent-server":{"type":"local","command":"x"}}}`)
+	f.write(t, "project", ".copilot/config.json", `{"installedPlugins":[{"name":"p1","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p1"},{"name":"p2","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p2"}]}`)
 	return f
 }
 
@@ -118,9 +120,7 @@ func TestCombinations(t *testing.T) {
 				case agent.Codex:
 					checkCodex(t, l, c, on)
 				case agent.Copilot:
-					if got := hasArg(l.Args, "--disable-builtin-mcps"); got == on {
-						t.Errorf("args = %v, connectors on = %v", l.Args, on)
-					}
+					checkCopilot(t, l, c, on)
 				default:
 					if len(l.Args) != 0 || len(l.Changes) != 0 {
 						t.Errorf("antigravity, kiro and opencode have no account connectors: %+v", l)
@@ -483,5 +483,26 @@ func checkCodex(t *testing.T, l Launch, c combo, on bool) {
 		}
 	} else if strings.Contains(joined, "plugins={") {
 		t.Errorf("plugins override with plugins = %v: %v", c.plugins, l.Args)
+	}
+}
+
+// checkCopilot checks one cell of the combination table for Copilot.
+func checkCopilot(t *testing.T, l Launch, c combo, on bool) {
+	t.Helper()
+	if got := hasArg(l.Args, "--disable-builtin-mcps"); got == on {
+		t.Errorf("--disable-builtin-mcps present = %v, connectors on = %v", got, on)
+	}
+	// The repository defines repo-server in .mcp.json.
+	if got := hasArg(l.Args, "--disable-mcp-server=repo-server"); got != (c.mcp != nil) {
+		t.Errorf("repo server turned off = %v, mcp = %v: %v", got, c.mcp, l.Args)
+	}
+	if got := l.Env["COPILOT_PLUGIN_DIR_ONLY"] == "true"; got != (c.plugins != nil) {
+		t.Errorf("COPILOT_PLUGIN_DIR_ONLY set = %v, plugins = %v", got, c.plugins)
+	}
+	if got := hasArg(l.Args, "--plugin-dir=/home/coder/.copilot/installed-plugins/mk/p1"); got != (len(c.plugins) > 0) {
+		t.Errorf("--plugin-dir for p1 present = %v, plugins = %v", got, c.plugins)
+	}
+	if hasArg(l.Args, "--plugin-dir=/home/coder/.copilot/installed-plugins/mk/p2") {
+		t.Errorf("p2 is not listed but is loaded: %v", l.Args)
 	}
 }

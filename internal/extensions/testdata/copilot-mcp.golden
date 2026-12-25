@@ -1,0 +1,30 @@
+args:
+  --disable-builtin-mcps
+  --disable-mcp-server=repo-a
+  --disable-mcp-server=repo-b
+file /.copilot/mcp-config.json (exists=true removed=[hand-added]):
+{
+  "mcpServers": {
+    "local": {
+      "args": [
+        "example-server"
+      ],
+      "command": "uvx",
+      "env": {
+        "AWS_PROFILE": "${AWS_PROFILE}",
+        "MODE": "ro"
+      },
+      "type": "local"
+    },
+    "remote": {
+      "headers": {
+        "Authorization": "Bearer ${GITHUB_TOKEN}",
+        "X-Api-Key": "${API_KEY}",
+        "X-Team": "core"
+      },
+      "type": "http",
+      "url": "https://mcp.example.com/mcp"
+    }
+  },
+  "other": 1
+}

@@ -1,0 +1,6 @@
+args:
+  --disable-builtin-mcps
+  --plugin-dir=/home/coder/.copilot/installed-plugins/mk/p2
+  --plugin-dir=/home/coder/.copilot/installed-plugins/_direct/direct-1a2b
+env: COPILOT_PLUGIN_DIR_ONLY=true
+notice: plugin "gone@mk" is listed in plugins but is not installed for copilot; it is ignored

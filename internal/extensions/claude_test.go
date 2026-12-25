@@ -3,8 +3,10 @@ package extensions
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +24,9 @@ func golden(t *testing.T, name string, f fixture, l Launch) {
 	b.WriteString("args:\n")
 	for _, a := range l.Args {
 		fmt.Fprintf(&b, "  %s\n", a)
+	}
+	for _, k := range slices.Sorted(maps.Keys(l.Env)) {
+		fmt.Fprintf(&b, "env: %s=%s\n", k, l.Env[k])
 	}
 	for _, c := range l.Changes {
 		fmt.Fprintf(&b, "file %s (exists=%v removed=%v):\n%s", filepath.ToSlash(strings.TrimPrefix(c.Path, f.project)), c.Exists, c.Removed, c.Data)

@@ -1,0 +1,3 @@
+args:
+  --disable-builtin-mcps
+  --disable-mcp-server=repo-a

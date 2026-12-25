@@ -56,6 +56,16 @@ func normalize(v any) (any, error) {
 // empty object; exists says whether the file is there. A parse error names
 // the file, and quotes nothing from it.
 func readJSONObject(path string) (obj map[string]any, exists bool, err error) {
+	return readObject(path, false)
+}
+
+// readJSONCObject is readJSONObject for a file that may hold comments and
+// trailing commas.
+func readJSONCObject(path string) (obj map[string]any, exists bool, err error) {
+	return readObject(path, true)
+}
+
+func readObject(path string, jsonc bool) (obj map[string]any, exists bool, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]any{}, false, nil
@@ -66,9 +76,16 @@ func readJSONObject(path string) (obj map[string]any, exists bool, err error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return map[string]any{}, true, nil
 	}
+	if jsonc {
+		data = stripJSONC(data)
+	}
 	v, err := decodeJSON(data)
 	if err != nil {
-		return nil, true, fmt.Errorf("%s is not valid JSON: %w", path, err)
+		var syn *json.SyntaxError
+		if errors.As(err, &syn) {
+			return nil, true, fmt.Errorf("%s is not valid JSON (near byte %d)", path, syn.Offset)
+		}
+		return nil, true, fmt.Errorf("%s is not valid JSON", path)
 	}
 	obj, ok := v.(map[string]any)
 	if !ok {
@@ -83,7 +100,17 @@ func readJSONObject(path string) (obj map[string]any, exists bool, err error) {
 // a change. Every key edit leaves alone is written back as it was. edit
 // returns the servers it removed, if any. A nil change means leave the file.
 func editJSON(path string, edit func(doc map[string]any) (removed []string, err error)) (*FileChange, error) {
-	doc, exists, err := readJSONObject(path)
+	return editObject(path, false, edit)
+}
+
+// editJSONC is editJSON for a file that may hold comments and trailing
+// commas. They are lost when the file is rewritten; the backup keeps them.
+func editJSONC(path string, edit func(doc map[string]any) (removed []string, err error)) (*FileChange, error) {
+	return editObject(path, true, edit)
+}
+
+func editObject(path string, jsonc bool, edit func(doc map[string]any) (removed []string, err error)) (*FileChange, error) {
+	doc, exists, err := readObject(path, jsonc)
 	if err != nil {
 		return nil, err
 	}
@@ -139,5 +166,11 @@ func removedKeys(old any, replacement map[string]any) []string {
 // missing file is an empty object.
 func readOptionalObject(path string) (map[string]any, error) {
 	obj, _, err := readJSONObject(path)
+	return obj, err
+}
+
+// readOptionalJSONC is readOptionalObject for a file that may hold comments.
+func readOptionalJSONC(path string) (map[string]any, error) {
+	obj, _, err := readJSONCObject(path)
 	return obj, err
 }

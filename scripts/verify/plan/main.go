@@ -3,8 +3,9 @@
 // arguments and environment as JSON, so the real agents can be started with
 // exactly what ccodolo would hand them.
 //
-// Container paths such as /home/coder/.claude are mapped to the -home
-// directory here, in the helper: the product code keeps its container paths.
+// Container paths under an agent's config directory, such as
+// /home/coder/.claude, are mapped to the -home directory here, in the helper:
+// the product code keeps its container paths.
 package main
 
 import (
@@ -59,9 +60,19 @@ func run() error {
 	for _, n := range l.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", n)
 	}
+	// Only the agents' config directories are mapped: a path the agent wrote
+	// itself (a plugin's cache_path) already holds the throwaway HOME, which
+	// may also start with /home/coder.
+	mapPaths := strings.NewReplacer(
+		"/home/coder/.claude/", *home+"/.claude/",
+		"/home/coder/.codex/", *home+"/.codex/",
+		"/home/coder/.copilot/", *home+"/.copilot/",
+		"/home/coder/.opencode/", *home+"/.opencode/",
+		"/home/coder/.local/share/opencode/", *home+"/.local/share/opencode/",
+	)
 	args := make([]string, len(l.Args))
 	for i, s := range l.Args {
-		args[i] = strings.ReplaceAll(s, "/home/coder", *home)
+		args[i] = mapPaths.Replace(s)
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"args": args, "env": l.Env})
 }
