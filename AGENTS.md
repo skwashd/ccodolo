@@ -116,6 +116,9 @@ ccodolo/
 │   └── terminfo/                    # Terminfo sources Debian lacks (xterm-ghostty), compiled into the image with tic
 ├── docs/
 │   └── custom-tools.md              # Custom tool catalog reference (custom-tools.json)
+├── scripts/
+│   ├── verify.sh                    # Self-verification: quick, agents, container modes (see Go Code Validation)
+│   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes
 ├── release/
 │   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build
 │   └── macos-frameworks/            # Link-time CoreFoundation stub for the darwin/arm64 ccodolo-1password cross-compile
@@ -142,6 +145,14 @@ go vet -tags=secrets_1password ./...
 go test -tags=secrets_1password ./...
 golangci-lint run --build-tags=secrets_1password ./...
 ```
+
+`scripts/verify.sh` wraps these checks and prints PASS, FAIL or NOT RUN with a reason for each. It exits non-zero on any FAIL, and NOT RUN is never a pass:
+
+- `scripts/verify.sh quick` runs the block above (vet, tests and lint, with and without the tag, and the Windows build). Run it after each change.
+- `scripts/verify.sh agents` installs the pinned agents from `internal/agent/agent.go` into `~/.cache/ccodolo-verify/agents` (override with `CCODOLO_VERIFY_AGENTS_DIR`) and launches the real Claude Code, Codex, Copilot and OpenCode against dummy MCP servers and a fake model endpoint. It needs no Docker and no credentials. So far it runs the baseline only: an unwanted server in the agent's own config must start.
+- `scripts/verify.sh container` builds an image and runs basic checks inside it. It prints NOT RUN when Docker is missing.
+
+It installs with `npm install --global=false --location=project --prefix <dir>`, because a user npm config with `global=true` would otherwise install into their home directory.
 
 ### Architecture Notes
 
