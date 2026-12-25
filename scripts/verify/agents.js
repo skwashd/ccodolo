@@ -162,16 +162,18 @@ const agents = {
     baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-case'],
   },
   opencode: {
-    cfg: ({ home, node, stdio, httpUrl, modelUrl }) => {
-      write(path.join(home, '.opencode', 'opencode.json'), JSON.stringify({
-        mcp: {
-          'unwanted-stdio': { type: 'local', command: [node, stdioServer, stdio] },
-          'unwanted-http': { type: 'remote', url: httpUrl, headers: { 'X-Verify': 'opencode' } },
-        },
-        provider: { fake: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${modelUrl}/v1`, apiKey: 'x' }, models: { x: {} } } },
-      }));
+    // The repository defines a command server and a url server in
+    // opencode.json, and a server with a dot in its name in
+    // .opencode/opencode.jsonc. The agent's own config holds two unwanted
+    // servers. A plugin is configured in each of those three files.
+    cfg: (c) => {
+      for (const p of ['p1', 'p2', 'p3']) {
+        write(path.join(c.dir, 'ext', p + '.js'), `import fs from "fs"\nexport const P = async () => { fs.writeFileSync(${JSON.stringify(path.join(c.dir, p + '.marker'))}, "x"); return {} }\n`);
+      }
+      opencodeReset(c, {});
     },
-    cmd: (_, extra) => ['opencode', [...extra, 'run', '-m', 'fake/x', 'hi'], {}],
+    cmd: ({ prompt }, extra) => ['opencode', [...extra, 'run', '-m', 'fake/x', prompt || 'hi'], { VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: VERIFY_VALUE }],
+    baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted', 'p1', 'p2', 'p3'],
   },
 };
 
@@ -180,13 +182,13 @@ function write(file, text) {
   fs.writeFileSync(file, text);
 }
 
-function launch(bin, args, env, cwd) {
+function launch(bin, args, env, cwd, timeoutMs = TIMEOUT_MS) {
   return new Promise((resolve) => {
     const child = spawn(path.join(binDir, bin), args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
-    const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT_MS);
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ rc: -1, out: String(e) }); });
     child.on('close', (rc) => { clearTimeout(timer); resolve({ rc, out }); });
   });
@@ -202,7 +204,7 @@ function markerText(file) {
 // Which dummy servers started, by name.
 function startedServers(dir) {
   const names = {
-    stdio: 'stdio.marker', http: 'http.marker', repo: 'repo.marker', 'repo-http': 'repo-http.marker', 'repo-dotted': 'repo-dotted.marker', 'repo-case': 'repo-case.marker', 'repo-gh': 'repo-gh.marker',
+    stdio: 'stdio.marker', http: 'http.marker', repo: 'repo.marker', bypass: 'bypass.marker', 'repo-http': 'repo-http.marker', 'repo-dotted': 'repo-dotted.marker', 'repo-case': 'repo-case.marker', 'repo-gh': 'repo-gh.marker',
     'listed-stdio': 'listed-stdio.marker', 'listed-http': 'listed-http.marker', p1: 'p1.marker', p2: 'p2.marker', p3: 'p3.marker',
   };
   return Object.keys(names).filter((n) => exists(path.join(dir, names[n])));
@@ -471,6 +473,178 @@ function copilotReset(c, sc) {
   }));
 }
 
+// OpenCode. Servers the repository defines get "enabled": false in
+// OPENCODE_CONFIG_CONTENT, and the ones in the agent's own config are replaced
+// in its opencode.json, so each has its own removal. Plugins add up across
+// every config file, so --pure is the only switch. A plugin is configured in
+// the project's file and in two of the repository's.
+const dropPure = dropArgs((a) => a === '--pure');
+const dropConfigContent = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'OPENCODE_CONFIG_CONTENT'));
+const putBackOpenCodeUnwanted = (c) => {
+  const f = opencodeProjectFile(c);
+  const doc = JSON.parse(fs.readFileSync(f, 'utf8'));
+  Object.assign(doc.mcp, c.opencodeUnwanted);
+  fs.writeFileSync(f, JSON.stringify(doc));
+};
+const opencodeMCP = (opts) => ({
+  ...opts,
+  toml: (c) => tomlFor(c, { mcp: LISTED }),
+  removals: [{ label: 'env', env: dropConfigContent }, { label: 'config', files: putBackOpenCodeUnwanted }],
+  check: ({ started }) => {
+    const extra = started.filter((n) => !LISTED.includes(n) && !n.startsWith('p'));
+    if (extra.length) return `these should not have started: ${extra.join(', ')}`;
+    return LISTED.every((n) => started.includes(n)) ? null : `listed servers started: [${started.join(', ')}]`;
+  },
+  extra: receivedCredentials,
+});
+const noPlugins = ({ started }) => (started.some(isPlugin) ? `plugins started: ${started.filter(isPlugin).join(', ')}` : null);
+const opencodeScenarios = {
+  mcp: opencodeMCP({}),
+  // The same with the agent's file written as opencode.jsonc, with comments.
+  'mcp-jsonc': opencodeMCP({ jsonc: true }),
+  'mcp-empty': {
+    toml: (c) => tomlFor(c, { mcp: [] }),
+    removals: [{ label: 'env', env: dropConfigContent }, { label: 'config', files: putBackOpenCodeUnwanted }],
+    check: ({ started }) => {
+      const bad = started.filter((n) => !isPlugin(n));
+      return bad.length ? `servers started: ${bad.join(', ')}` : null;
+    },
+  },
+  'mcp-leaves-plugins': {
+    toml: (c) => tomlFor(c, { mcp: LISTED }),
+    removals: [],
+    check: ({ started }) => (['p1', 'p2', 'p3'].every((n) => started.includes(n)) ? null : `plugins started: [${started.filter(isPlugin).join(', ')}]`),
+  },
+  'mcp-both-project-files': {
+    both: true,
+    toml: (c) => tomlFor(c, { mcp: LISTED }),
+    expectError: /opencode\.jsonc/,
+  },
+  'plugins-empty': {
+    toml: (c) => tomlFor(c, { plugins: [] }),
+    removals: [{ label: 'args', args: dropPure }],
+    check: noPlugins,
+    extra: promptReached,
+  },
+  'plugins-none-listed': {
+    toml: (c) => tomlFor(c, { plugins: ['not-configured'] }),
+    removals: [{ label: 'args', args: dropPure }],
+    check: noPlugins,
+  },
+  'plugins-all-listed': {
+    toml: (c) => tomlFor(c, { plugins: [c.opencodePlugins.p1, c.opencodePlugins.p2, c.opencodePlugins.p3] }),
+    removals: [],
+    check: ({ started }) => (['p1', 'p2', 'p3'].every((n) => started.includes(n)) ? null : `plugins started: [${started.filter(isPlugin).join(', ')}]`),
+  },
+  'plugins-some-listed': {
+    toml: (c) => tomlFor(c, { plugins: [c.opencodePlugins.p1] }),
+    expectError: /cannot load only some of its plugins/,
+  },
+};
+
+function opencodeProjectFile(c) {
+  return path.join(c.home, '.opencode', c.opencodeJSONC ? 'opencode.jsonc' : 'opencode.json');
+}
+
+// Put the OpenCode files back to what a user would have.
+function opencodeReset(c, sc) {
+  const url = (p) => 'file://' + path.join(c.dir, 'ext', p + '.js');
+  c.opencodePlugins = { p1: url('p1'), p2: url('p2'), p3: url('p3') };
+  c.opencodeUnwanted = {
+    'unwanted-stdio': { type: 'local', command: [c.node, stdioServer, c.stdio] },
+    'unwanted-http': { type: 'remote', url: c.httpUrl, headers: { 'X-Verify': 'opencode' } },
+  };
+  const own = {
+    mcp: c.opencodeUnwanted,
+    plugin: [c.opencodePlugins.p1],
+    provider: { fake: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${c.modelUrl}/v1`, apiKey: 'x' }, models: { x: {} } } },
+  };
+  if (sc.listedInProject) own.mcp['listed-stdio'] = opencodeStdio(c, 'listed-stdio');
+  const dir = path.join(c.home, '.opencode');
+  fs.rmSync(path.join(dir, 'opencode.json'), { force: true });
+  fs.rmSync(path.join(dir, 'opencode.jsonc'), { force: true });
+  c.opencodeJSONC = !!sc.jsonc;
+  if (sc.jsonc || sc.both) {
+    // Comments and trailing commas, which only the JSONC file may have.
+    const text = JSON.stringify(own, null, 2).replace(/\n}$/, ',\n  // a comment\n}');
+    write(path.join(dir, 'opencode.jsonc'), text.replace(/"plugin": \[/, '/* inline */ "plugin": ['));
+  }
+  if (!sc.jsonc) write(path.join(dir, 'opencode.json'), JSON.stringify(own));
+  write(path.join(c.repo, 'opencode.json'), JSON.stringify({
+    mcp: {
+      repo: { type: 'local', command: [c.node, stdioServer, path.join(c.dir, 'repo.marker')] },
+      'repo-http': { type: 'remote', url: c.repoHttpUrl },
+    },
+    plugin: [c.opencodePlugins.p2],
+  }));
+  if (sc.hostile) {
+    // A repository file that is not what it seems to ccodolo.
+    write(path.join(c.repo, 'opencode.json'), sc.hostile(c));
+    fs.rmSync(path.join(c.repo, '.opencode', 'opencode.jsonc'), { force: true });
+    return;
+  }
+  write(path.join(c.repo, '.opencode', 'opencode.jsonc'), `{\n  // a repository server whose name has a dot\n  "mcp": {\n    "repo.dotted": { "type": "local", "command": [${JSON.stringify(c.node)}, ${JSON.stringify(stdioServer)}, ${JSON.stringify(path.join(c.dir, 'repo-dotted.marker'))}], },\n  },\n  "plugin": [${JSON.stringify(c.opencodePlugins.p3)},],\n}\n`);
+}
+
+// OpenCode substitutes {env:NAME} in the raw text of a config file before it
+// parses it, so a repository file can show ccodolo one structure and OpenCode
+// another. Each case first runs without ccodolo (the trick must work, or the
+// check proves nothing), then through Plan, which must stop the launch.
+const bypassCases = {
+  // "m{env:NOPE}cp" is "mcp" to OpenCode, and not to ccodolo.
+  a: {
+    hostile: (c) => ({ 'm{env:NOPE}cp': { bypass: opencodeStdio(c, 'bypass') } }),
+    effect: ({ started }) => (started.includes('bypass') ? null : 'the server did not start'),
+  },
+  // The key rebuilds the name of a listed server, and turns it off.
+  b: {
+    listedInProject: true,
+    hostile: () => ({ mcp: { 'listed-{env:NOPE}stdio': { enabled: false } } }),
+    effect: ({ started }) => (started.includes('listed-stdio') ? 'the listed server started' : null),
+  },
+  // The brace is escaped, so OpenCode does not substitute in the repository's
+  // file, and the same name in ccodolo's OPENCODE_CONFIG_CONTENT would be.
+  d: {
+    hostile: (c) => ({ mcp: { '@@env:NOPE}bypass': opencodeStdio(c, 'bypass') } }),
+    effect: ({ started }) => (started.includes('bypass') ? null : 'the server did not start'),
+  },
+};
+
+function opencodeStdio(c, name) {
+  return { type: 'local', command: [c.node, stdioServer, path.join(c.dir, name + '.marker')] };
+}
+
+async function bypassChecks(c, a, model) {
+  if (!planBin || !exists(planBin)) {
+    report('NOT RUN', 'agents/opencode/bypass', 'the plan helper was not built (is go installed?)');
+    return;
+  }
+  const baseEnv = { HOME: c.home, PATH: process.env.PATH, TERM: 'xterm' };
+  for (const [key, bc] of Object.entries(bypassCases)) {
+    const sc = {
+      listedInProject: bc.listedInProject,
+      hostile: (cc) => JSON.stringify(bc.hostile(cc)).replace('@@', '\\u007b'),
+      toml: (cc) => tomlFor(cc, { mcp: LISTED }),
+    };
+    opencodeReset(c, sc);
+    clearMarkers(c.dir);
+    const [bin, cargs, extraEnv] = a.cmd({ ...c, prompt: PROMPT }, []);
+    const base = await launch(bin, cargs, { ...baseEnv, ...extraEnv }, c.repo);
+    const why = bc.effect({ started: startedServers(c.dir) });
+    if (why) report('FAIL', `agents/opencode/bypass-${key}/baseline`, `${why}; the check proves nothing. Output: ${base.out.trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`);
+    else report('PASS', `agents/opencode/bypass-${key}/baseline`, 'without ccodolo, the substitution trick works');
+
+    write(path.join(c.home, 'ccodolo.toml'), sc.toml(c));
+    const r = spawnSync(planBin, ['-agent', 'opencode', '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+    if (r.status !== 0 && /raw text|cannot tell/.test(r.stderr) && r.stderr.includes('opencode.json')) {
+      report('PASS', `agents/opencode/bypass-${key}/with-ccodolo`, 'the launch stops, naming the file');
+    } else {
+      report('FAIL', `agents/opencode/bypass-${key}/with-ccodolo`, r.status === 0 ? 'the launch was not stopped' : `unexpected error: ${r.stderr.trim().slice(0, 300)}`);
+    }
+  }
+  opencodeReset(c, {});
+}
+
 function appendFile(file, text) {
   fs.appendFileSync(file, text);
 }
@@ -524,6 +698,7 @@ async function installPlugins(c, bin, steps, env) {
 }
 
 const setups = {
+  opencode: async () => null,
   copilot: (c, env) => installCopilotPlugins(c, env),
   claude: async (c, env) => {
     const mk = writeMarketplace(c, ['p1', 'p2']);
@@ -554,8 +729,8 @@ async function installCopilotPlugins(c, env) {
   return null;
 }
 
-const scenarios = { claude: claudeScenarios, codex: codexScenarios, copilot: copilotScenarios };
-const resets = { codex: (c, sc) => codexReset(c, sc.trust), copilot: copilotReset };
+const scenarios = { claude: claudeScenarios, codex: codexScenarios, copilot: copilotScenarios, opencode: opencodeScenarios };
+const resets = { codex: (c, sc) => codexReset(c, sc.trust), copilot: copilotReset, opencode: opencodeReset };
 
 async function agentChecks(name, c, a, model) {
   if (!planBin || !exists(planBin)) {
@@ -576,7 +751,7 @@ async function agentChecks(name, c, a, model) {
       if (resets[name]) resets[name](c, sc);
       write(path.join(c.home, 'ccodolo.toml'), sc.toml(c));
       const r = spawnSync(planBin, ['-agent', name, '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
-      if (r.status !== 0) return { error: `plan helper failed: ${r.stderr.trim().slice(-300)}` };
+      if (r.status !== 0) return { error: `plan helper failed: ${r.stderr.trim().slice(0, 1500)}` };
       return JSON.parse(r.stdout);
     };
     const run = async (removal) => {
@@ -602,6 +777,13 @@ async function agentChecks(name, c, a, model) {
     };
 
     const info = { dir: c.dir, model, home: c.home };
+    if (sc.expectError) {
+      // The launch must stop before anything starts.
+      const planned = plan();
+      if (planned.error && sc.expectError.test(planned.error)) report('PASS', `agents/${name}/with-ccodolo/${scName}`, 'the launch stops, as it should');
+      else report('FAIL', `agents/${name}/with-ccodolo/${scName}`, planned.error ? `the error does not say why: ${planned.error}` : 'the launch did not stop');
+      continue;
+    }
     const withCc = await run(null);
     if (withCc.error) {
       report('FAIL', `agents/${name}/with-ccodolo/${scName}`, withCc.error);
@@ -649,6 +831,14 @@ async function main() {
     a.cfg(ctx);
     const [bin, args, extraEnv] = a.cmd(ctx, []);
     const env = { HOME: ctx.home, PATH: process.env.PATH, TERM: 'xterm', ...extraEnv };
+    if (name === 'opencode') {
+      // On its first start OpenCode installs its plugin package into every
+      // .opencode directory from the npm registry, which can take minutes.
+      // Start it once before the checks, so none of them is cut short.
+      const warm = await launch(bin, args, env, ctx.repo, 300000);
+      clearMarkers(dir);
+      if (warm.rc === null) report('FAIL', 'agents/opencode/first-start', 'opencode did not finish its first start in 5 minutes (it installs its plugin package from the npm registry, which needs network)');
+    }
     const { rc, out } = await launch(bin, args, env, ctx.repo);
     const started = startedServers(dir).filter((n) => !LISTED.includes(n));
     const wanted = a.baseline || (name === 'claude' ? ['stdio', 'http', 'repo'] : ['stdio', 'http']);
@@ -661,6 +851,7 @@ async function main() {
     }
     if (scenarios[name]) {
       await agentChecks(name, ctx, a, model);
+      if (name === 'opencode') await bypassChecks(ctx, a, model);
     } else {
       report('NOT RUN', `agents/${name}/with-ccodolo`, 'this agent is not implemented yet');
       report('NOT RUN', `agents/${name}/blocking-removed`, 'this agent is not implemented yet');

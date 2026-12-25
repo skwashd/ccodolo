@@ -651,9 +651,10 @@ variable into an agent's config file or into its arguments. `env_vars`,
 `env_headers` and `bearer_token_env` hold names. The values reach the
 container through `passthrough_vars` or `[secrets]`, and the agent reads them
 there. For Claude Code and Copilot, ccodolo writes `${GITHUB_TOKEN}` and the
-agent expands it. For Codex, ccodolo writes the variable name in
-`bearer_token_env_var`, `env_http_headers` or `env_vars`, which Codex reads
-when it starts the server. If a selected server reads a variable the container will not get,
+agent expands it. For OpenCode it writes `{env:GITHUB_TOKEN}`. For Codex,
+ccodolo writes the variable name in `bearer_token_env_var`,
+`env_http_headers` or `env_vars`, which Codex reads when it starts the
+server. If a selected server reads a variable the container will not get,
 ccodolo warns before it starts. These are errors:
 
 - A `$` or `{env:` reference in `env` or `headers`. Use `env_vars` or
@@ -702,14 +703,45 @@ For Copilot, `mcp` replaces `mcpServers` in the project's
 in `.mcp.json` and `.github/mcp.json` with one `--disable-mcp-server=<name>`
 argument each. Copilot reads those two files from the working directory (and,
 per `copilot help mcp`, the directories above it up to the repository root,
-which are not in the container), and ignores `.github/mcp.json` when `.mcp.json` is next to it;
-ccodolo reads both. Copilot also reads comments and trailing commas in them
-(documented, untested), and so does ccodolo. Copilot matches names case-insensitively but takes an
-exact match first, so a repository server whose name differs from a listed
-one only by case is turned off by its own name and the listed one stays
-(tested on 1.0.129). If the repository defines a server with the exact name
+which are not in the container), and ignores `.github/mcp.json` when
+`.mcp.json` is next to it; ccodolo reads both. Copilot also reads comments and
+trailing commas in them (documented, untested), and so does ccodolo. Copilot
+matches names case-insensitively but takes an exact match first, so a
+repository server whose name differs from a listed one only by case is turned
+off by its own name and the listed one stays (tested on 1.0.129). If the repository defines a server with the exact name
 of a listed one, or of a built-in server that stays on, the launch stops and
 names the server and the file.
+Copilot expands `${VAR}` in values, not in keys or in the raw text of the
+file (tested on 1.0.129: a key such as `mcpS${NOPE}ervers` or `ev${NOPE}il`
+is not read as `mcpServers` or `evil`), so what ccodolo reads from
+`.mcp.json` is what Copilot reads.
+
+For OpenCode, `mcp` replaces `mcp` in the project's `.opencode/opencode.json`
+(or `.opencode/opencode.jsonc`, which is read with comments and trailing
+commas; if both exist the launch stops and asks for one to be removed). The
+servers the repository defines in `opencode.json` or `opencode.jsonc`, in its
+root and in `.opencode/`, get `"enabled": false` in the container variable
+`OPENCODE_CONFIG_CONTENT`, which OpenCode merges after the config files of the repository and
+the project. That variable holds server names only. When `mcp` is set, a secret, a
+`passthrough_vars` entry or an `[environment]` key named
+`OPENCODE_CONFIG_CONTENT` is an error, because it could bring servers in. As
+for the other agents, a repository server with the name of a listed one stops
+the launch. OpenCode also reads `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`;
+ccodolo does not check them (untested).
+
+Servers from an OpenCode organisation account (its config is merged after
+`OPENCODE_CONFIG_CONTENT`) or from a managed config directory are not limited
+by `mcp`. This is untested: it needs a real account.
+
+OpenCode replaces `{env:NAME}` and `{file:PATH}` in the raw text of a config
+file before it parses it, so a file can mean something else than it shows
+ccodolo (a key `"m{env:NOPE}cp"` is `mcp` to OpenCode). When `mcp` or
+`plugins` is set, the launch stops, naming the file and never quoting it, if a
+config file of the repository or the project has an `{env:...}` whose text is
+not a plain variable name, a `{file:...}` whose path holds a quote, backslash
+or line break, or an object key with either reference. With `plugins` set, a
+plugin entry with a reference stops the launch too. References inside string
+values, such as `"Bearer {env:TOKEN}"`, work as before.
 
 **Browser sign-in.** A server with a `url` and no credential fields can use
 the agent's own sign-in. ccodolo does not take part. This is untested in a
@@ -734,7 +766,10 @@ has installed and ignores the rest, so names for different agents can sit side
 by side. ccodolo prints the names the current agent does not have, so a typo
 shows. Names must match exactly, in the form the agent uses: `name@marketplace`
 for Claude Code, Codex and Copilot, or the plain name for a Copilot
-plugin installed directly from a directory or URL.
+plugin installed directly from a directory or URL. For OpenCode it is the npm
+package name without a version (`pkg`, `@scope/pkg`), the text of a file
+entry (`file:///x/plugin.js`), or the file name without the extension for a
+plugin in a `.opencode/plugin` or `.opencode/plugins` directory.
 
 | `plugins` | Result |
 |-----------|--------|
@@ -780,7 +815,31 @@ installed in the container). A listed plugin that is not there is reported and
 ignored. A plugin enabled through a directory marketplace has no such entry,
 so it is not loaded. For Copilot, `mcp` does not stop the MCP servers of an
 installed plugin either; set `plugins` as well. Whether a plugin's server can
-replace a listed server of the same name is untested.### Account connectors
+replace a listed server of the same name is untested.
+
+OpenCode adds up the plugins from every config file and plugin directory, so
+no list can remove one, and the only switch is `--pure`, which turns off all
+external plugins. Tested on 1.19.6, `--pure` stops a plugin named in the
+`plugin` array of the project's `.opencode/opencode.json`, of the
+repository's `opencode.json` and of its `.opencode/opencode.jsonc`, and one
+in a `.opencode/plugin` or `.opencode/plugins` directory of the project or the
+repository. MCP servers are not affected. ccodolo reads those places, and
+then:
+
+- `plugins = []` is `--pure`.
+- If none of the configured plugins is listed, it is `--pure`.
+- If every configured plugin is listed, nothing changes.
+- If only some are listed, the launch stops and names both groups. List all
+  of them, or none, or remove the others from their files.
+
+A listed name that no file configures is reported and ignored. Plugin
+directories were checked by hand, not by `scripts/verify.sh agents`: OpenCode
+starts an npm install when one exists, which the script avoids. OpenCode also
+writes a `package.json` and `node_modules` into each `.opencode` directory it
+finds, the repository's included. ccodolo does not cause that and cannot stop
+it.
+
+### Account connectors
 
 Some agents load integrations from the account you sign in with. For
 example, if you connect Gmail in Claude Desktop, Claude Code can use it too.
@@ -879,7 +938,8 @@ account connectors are off. Versions are the ones ccodolo pins.
 | `claude` | Enforced (tested on 2.1.356) | Enforced (tested on 2.1.356) | Enforced for claude.ai connectors (settings written; untested with a real account) |
 | `codex` | Enforced (tested on 0.179.0). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested on 0.179.0) | `--disable apps` (flag accepted; untested with a real account) |
 | `copilot` | Enforced (tested on 1.0.129). Plugin servers still load unless `plugins` is set | Enforced (tested on 1.0.129) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
-| `antigravity`, `kiro`, `opencode` | Stops the launch | Stops the launch | No effect |
+| `opencode` | Enforced (tested on 1.19.6) | Only `[]`, none of the configured ones listed, or all listed (tested on 1.19.6); otherwise stops the launch | No effect |
+| `antigravity`, `kiro` | Stops the launch | Stops the launch | No effect |
 
 ### Config backups
 
@@ -903,7 +963,7 @@ servers it removed.
   token that was in the original file.
 - If `mcp` is later deleted from `ccodolo.toml`, ccodolo stops managing
   the file (`ccodolo-mcp.json`, the `mcp_servers` table of Codex's
-  `config.toml`, or `mcp-config.json`) and leaves its last contents.
+  `config.toml`, `mcp-config.json`, or the `mcp` key of OpenCode's `opencode.json`) and leaves its last contents.
 
 ### What this does and does not protect
 
@@ -1254,8 +1314,8 @@ into the container.
 
 When `mcp`, `plugins` or `account_connectors` apply, ccodolo also edits
 files in the agent's directory, for example `.claude/settings.json`,
-`.claude/ccodolo-mcp.json`, `.codex/config.toml` and
-`.copilot/mcp-config.json`, and leaves `<file>.bak.<time>` backups beside
+`.claude/ccodolo-mcp.json`, `.codex/config.toml`,
+`.copilot/mcp-config.json` and `.opencode/opencode.json`, and leaves `<file>.bak.<time>` backups beside
 them: see [Config backups](#config-backups).
 
 For OpenCode, ccodolo also creates `.local/share/opencode/` and mounts it at

@@ -1,0 +1,2 @@
+args:
+env: OPENCODE_CONFIG_CONTENT={"mcp":{"repo-a":{"enabled":false}}}

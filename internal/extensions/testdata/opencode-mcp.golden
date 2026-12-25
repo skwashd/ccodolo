@@ -1,0 +1,28 @@
+args:
+env: OPENCODE_CONFIG_CONTENT={"mcp":{"repo-a":{"enabled":false},"repo-b":{"enabled":false},"repo-c":{"enabled":false}}}
+file /.opencode/opencode.jsonc (exists=true removed=[hand-added]):
+{
+  "mcp": {
+    "local": {
+      "command": [
+        "uvx",
+        "example-server"
+      ],
+      "environment": {
+        "AWS_PROFILE": "{env:AWS_PROFILE}",
+        "MODE": "ro"
+      },
+      "type": "local"
+    },
+    "remote": {
+      "headers": {
+        "Authorization": "Bearer {env:GITHUB_TOKEN}",
+        "X-Api-Key": "{env:API_KEY}",
+        "X-Team": "core"
+      },
+      "type": "remote",
+      "url": "https://mcp.example.com/mcp"
+    }
+  },
+  "model": "fake/x"
+}

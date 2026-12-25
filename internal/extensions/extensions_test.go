@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 
 // enforcing lists the agents that render mcp and plugins. Each agent is added
 // when its renderer lands.
-var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true, agent.Copilot: true}
+var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true, agent.Copilot: true, agent.OpenCode: true}
 
 // Agents with no renderer yet fail when mcp or plugins is set, naming the
 // agent and the key, and launch when neither is.
@@ -89,6 +90,9 @@ func comboFixture(t *testing.T) fixture {
 	f.write(t, "repo", ".codex/config.toml", "[mcp_servers.repo-server]\ncommand = \"x\"\n\n[plugins.\"p2@mk\"]\nenabled = true\n\n[plugins.\"p9@mk\"]\nenabled = true\n")
 	f.write(t, "project", ".copilot/mcp-config.json", `{"mcpServers":{"agent-server":{"type":"local","command":"x"}}}`)
 	f.write(t, "project", ".copilot/config.json", `{"installedPlugins":[{"name":"p1","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p1"},{"name":"p2","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p2"}]}`)
+	f.write(t, "project", ".opencode/opencode.json", `{"mcp":{"agent-server":{"type":"local","command":["x"]}},"plugin":["pkg-a@1.0.0"]}`)
+	f.write(t, "repo", "opencode.jsonc", `{// repo
+  "mcp":{"repo-server":{"type":"local","command":["x"]}},"plugin":["pkg-b"],}`)
 	return f
 }
 
@@ -121,9 +125,11 @@ func TestCombinations(t *testing.T) {
 					checkCodex(t, l, c, on)
 				case agent.Copilot:
 					checkCopilot(t, l, c, on)
+				case agent.OpenCode:
+					checkOpenCode(t, l, c)
 				default:
 					if len(l.Args) != 0 || len(l.Changes) != 0 {
-						t.Errorf("antigravity, kiro and opencode have no account connectors: %+v", l)
+						t.Errorf("antigravity and kiro have no account connectors: %+v", l)
 					}
 				}
 
@@ -504,5 +510,25 @@ func checkCopilot(t *testing.T, l Launch, c combo, on bool) {
 	}
 	if hasArg(l.Args, "--plugin-dir=/home/coder/.copilot/installed-plugins/mk/p2") {
 		t.Errorf("p2 is not listed but is loaded: %v", l.Args)
+	}
+}
+
+// checkOpenCode checks one cell of the combination table for OpenCode, which
+// has no account connectors. The fixture configures plugins pkg-a (project)
+// and pkg-b (repository), and the repository defines repo-server.
+func checkOpenCode(t *testing.T, l Launch, c combo) {
+	t.Helper()
+	if got := hasArg(l.Args, "--pure"); got != (c.plugins != nil) {
+		t.Errorf("--pure present = %v, plugins = %v", got, c.plugins)
+	}
+	content, set := l.Env["OPENCODE_CONFIG_CONTENT"]
+	if set != (c.mcp != nil) {
+		t.Errorf("OPENCODE_CONFIG_CONTENT set = %v, mcp = %v", set, c.mcp)
+	}
+	if set && content != `{"mcp":{"repo-server":{"enabled":false}}}` {
+		t.Errorf("OPENCODE_CONFIG_CONTENT = %s", content)
+	}
+	if got := slices.Contains(l.Reserved, "OPENCODE_CONFIG_CONTENT"); got != (c.mcp != nil) {
+		t.Errorf("OPENCODE_CONFIG_CONTENT reserved = %v, mcp = %v", got, c.mcp)
 	}
 }

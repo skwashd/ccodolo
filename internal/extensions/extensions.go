@@ -82,9 +82,10 @@ type input struct {
 // planners lists the agents that can enforce mcp and plugins. Agents not in
 // it launch only when neither key is set: see unsupported.
 var planners = map[agent.Agent]planner{
-	agent.Claude:  planClaude,
-	agent.Codex:   planCodex,
-	agent.Copilot: planCopilot,
+	agent.Claude:   planClaude,
+	agent.Codex:    planCodex,
+	agent.Copilot:  planCopilot,
+	agent.OpenCode: planOpenCode,
 }
 
 // Plan reads the config and the agent's files and returns the launch, or an

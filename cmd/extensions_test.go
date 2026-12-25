@@ -56,7 +56,7 @@ func TestExtensionErrorsComeBeforeBuild(t *testing.T) {
 	}{
 		{"undefined server", projectClaude + "mcp = [\"nope\"]\n", nil, `"nope"`},
 		{"agent cannot enforce mcp", "agent = \"kiro\"\nmcp = []\n", nil, "kiro cannot enforce"},
-		{"agent cannot enforce plugins", "agent = \"opencode\"\nplugins = []\n", nil, "opencode cannot enforce"},
+		{"agent cannot enforce plugins", "agent = \"antigravity\"\nplugins = []\n", nil, "antigravity cannot enforce"},
 		{"user --settings", projectClaude + "plugins = []\n", []string{"--settings", "x.json"}, "--settings"},
 		{"unparsable agent file", projectClaude + "mcp = []\n", nil, "settings.json"},
 	} {
