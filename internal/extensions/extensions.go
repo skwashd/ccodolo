@@ -1,0 +1,275 @@
+// Package extensions turns the mcp, plugins and account_connectors settings
+// into what each agent understands: edits to the agent's own config file in
+// the project directory, launch arguments and environment variables.
+//
+// Plan works out all of it and changes nothing. Apply writes the files, after
+// the image has been built. Neither is given a variable's value: names only,
+// so no value can reach a file, an argument or an error message. CCoDoLo
+// never edits a file in the repository.
+package extensions
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/skwashd/ccodolo/internal/agent"
+	"github.com/skwashd/ccodolo/internal/config"
+	"github.com/skwashd/ccodolo/internal/fsutil"
+)
+
+// Launch is everything one launch needs beyond the project's own config.
+type Launch struct {
+	// Args go to the front of the user's arguments after the agent's
+	// entrypoint.
+	Args []string
+	// Env is added to the container's environment. Values are literals
+	// ccodolo chose; they never come from the host or from a secret.
+	Env map[string]string
+	// Changes are the files whose parsed content differs from what the
+	// config asks for. Apply writes them.
+	Changes []FileChange
+	// Mounts are extra bind mounts (a covered repository file).
+	Mounts []config.Volume
+
+	// Notices and Warnings are for the user; the launch continues. Notices
+	// are neutral facts, warnings call for attention.
+	Notices  []string
+	Warnings []string
+
+	// NeedVars are the container variables the selected servers read: the
+	// names in env_vars, env_headers and bearer_token_env.
+	NeedVars []string
+	// Reserved are variable names, and ReservedPrefixes name prefixes, that
+	// ccodolo itself sets in the container beyond Env. A secret or
+	// passthrough_vars entry with one of them is an error.
+	Reserved         []string
+	ReservedPrefixes []string
+	// OwnFlags are flags the Args above set. A user passing one of them
+	// after -- would silently replace ccodolo's, so it is an error.
+	OwnFlags []string
+
+	// Out receives the lines Apply prints. Nil means standard error.
+	Out io.Writer
+}
+
+// FileChange is one file Apply will write.
+type FileChange struct {
+	Path string
+	Data []byte
+	// Exists is true when Path exists now, so Apply makes a backup first.
+	Exists bool
+	// Removed are the servers in the managed section of the old file that the
+	// new one drops.
+	Removed []string
+}
+
+// planner builds the Launch for one agent.
+type planner func(in *input) (Launch, error)
+
+// input is what every planner reads.
+type input struct {
+	cfg         *config.Config
+	projectPath string
+	workdir     string
+}
+
+// planners lists the agents that can enforce mcp and plugins. Agents not in
+// it launch only when neither key is set: see unsupported.
+var planners = map[agent.Agent]planner{
+	agent.Claude:  planClaude,
+	agent.Codex:   planCodex,
+	agent.Copilot: planCopilot,
+}
+
+// Plan reads the config and the agent's files and returns the launch, or an
+// error that stops it. It changes nothing on disk, reads no environment
+// variable and sees variable names only. Call it after the last config.Save:
+// the Env and Mounts it returns must never reach ccodolo.toml.
+func Plan(a agent.Agent, cfg *config.Config, projectPath, workdir string) (Launch, error) {
+	if err := config.ValidateMerged(cfg); err != nil {
+		return Launch{}, err
+	}
+	in := &input{cfg: cfg, projectPath: projectPath, workdir: workdir}
+	p, ok := planners[a]
+	if !ok {
+		return Launch{}, unsupported(a, cfg)
+	}
+	l, err := p(in)
+	if err != nil {
+		return Launch{}, err
+	}
+	l.NeedVars = neededVars(cfg)
+	return l, nil
+}
+
+// unsupported returns the error for an agent that has no renderer yet and is
+// asked for mcp or plugins, and nil when neither is set.
+func unsupported(a agent.Agent, cfg *config.Config) error {
+	for _, k := range []struct {
+		key string
+		set bool
+	}{{"mcp", cfg.MCP != nil}, {"plugins", cfg.Plugins != nil}} {
+		if k.set {
+			return fmt.Errorf("%s cannot enforce %q yet: remove it from the config, or use an agent that supports it", a, k.key)
+		}
+	}
+	return nil
+}
+
+// connectorsOn reports whether account_connectors = true.
+func connectorsOn(cfg *config.Config) bool {
+	return cfg.AccountConnectors != nil && *cfg.AccountConnectors
+}
+
+// selectedServers returns the servers `mcp` picks, in order, skipping the
+// reserved github-mcp-server, which has no definition.
+func selectedServers(cfg *config.Config) []string {
+	var names []string
+	for _, n := range cfg.MCP {
+		if n != config.GitHubMCPServer {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// neededVars returns the variable names the selected servers read, sorted.
+func neededVars(cfg *config.Config) []string {
+	set := make(map[string]bool)
+	for _, n := range selectedServers(cfg) {
+		s := cfg.MCPServers[n]
+		for _, v := range s.EnvVars {
+			set[v] = true
+		}
+		for _, v := range s.EnvHeaders {
+			set[v] = true
+		}
+		if s.BearerTokenEnv != "" {
+			set[s.BearerTokenEnv] = true
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// CheckUserArgs errors when the user's arguments after -- contain a flag the
+// launch sets itself and that takes one value, since the last one would
+// silently replace ccodolo's.
+func (l Launch) CheckUserArgs(userArgs []string) error {
+	for _, a := range userArgs {
+		for _, f := range l.OwnFlags {
+			if a == f || strings.HasPrefix(a, f+"=") {
+				return fmt.Errorf("%s after -- would replace the one ccodolo sets for mcp, plugins or account_connectors; remove it from the arguments, or change those settings in ccodolo.toml", f)
+			}
+		}
+	}
+	return nil
+}
+
+// CheckVars runs once secrets are fetched, and compares names only. It errors
+// when a secret, a passthrough_vars entry or an [environment] key has a name
+// ccodolo itself sets for this launch. It returns a warning for each variable
+// the selected servers read that the container will not get: not in
+// [environment], not set on the host for passthrough_vars, and not fetched.
+// hostSet reports whether the host has a non-empty value for a name.
+func (l Launch) CheckVars(cfg *config.Config, secretNames []string, hostSet func(string) bool) ([]string, error) {
+	ours := make(map[string]bool)
+	for k := range l.Env {
+		ours[k] = true
+	}
+	for _, k := range l.Reserved {
+		ours[k] = true
+	}
+	clash := func(name string) bool {
+		return ours[name] || slices.ContainsFunc(l.ReservedPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
+	}
+
+	var problems []string
+	for _, n := range secretNames {
+		if clash(n) {
+			problems = append(problems, fmt.Sprintf("secret %q: ccodolo sets this variable itself for mcp, plugins or account_connectors", n))
+		}
+	}
+	for _, n := range cfg.PassthroughVars {
+		if clash(n) {
+			problems = append(problems, fmt.Sprintf("passthrough_vars entry %q: ccodolo sets this variable itself for mcp, plugins or account_connectors", n))
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(cfg.Environment)) {
+		if ours[n] {
+			problems = append(problems, fmt.Sprintf("[environment] key %q: ccodolo sets this variable itself for mcp, plugins or account_connectors", n))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, errors.New(strings.Join(problems, "\n"))
+	}
+
+	var warnings []string
+	for _, n := range l.NeedVars {
+		if v, ok := cfg.Environment[n]; ok && v != "" {
+			continue
+		}
+		if slices.Contains(cfg.PassthroughVars, n) && hostSet(n) {
+			continue
+		}
+		if slices.Contains(secretNames, n) {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("an MCP server reads %s, which will not reach the container: add it to passthrough_vars, [secrets] or [environment]", n))
+	}
+	return warnings, nil
+}
+
+// Configure returns a copy of cfg with the launch's Env and Mounts added, for
+// the container run. cfg itself is left alone so they are never saved.
+func (l Launch) Configure(cfg *config.Config) *config.Config {
+	c := *cfg
+	if len(l.Env) > 0 {
+		c.Environment = maps.Clone(cfg.Environment)
+		if c.Environment == nil {
+			c.Environment = make(map[string]string)
+		}
+		maps.Copy(c.Environment, l.Env)
+	}
+	if len(l.Mounts) > 0 {
+		c.Volumes = append(slices.Clone(cfg.Volumes), l.Mounts...)
+	}
+	return &c
+}
+
+// Apply writes each change, backing up an existing file first (see
+// fsutil.BackupAndReplace), and prints one line per file. Call it as late as
+// possible: after the image build and the secrets fetch.
+func (l Launch) Apply(now time.Time) error {
+	out := l.Out
+	if out == nil {
+		out = os.Stderr
+	}
+	for _, c := range l.Changes {
+		backup, err := fsutil.BackupAndReplace(c.Path, c.Data, 0o644, now)
+		if err != nil {
+			return fmt.Errorf("updating %s: %w", c.Path, err)
+		}
+		verb := "created"
+		if backup != "" {
+			verb = "updated"
+		}
+		line := fmt.Sprintf("ccodolo: %s %s", verb, c.Path)
+		if backup != "" {
+			line += " (backup: " + backup + ")"
+		}
+		if len(c.Removed) > 0 {
+			line += "; removed servers: " + strings.Join(c.Removed, ", ")
+		}
+		_, _ = fmt.Fprintln(out, line)
+	}
+	return nil
+}

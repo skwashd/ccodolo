@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/dashboard"
 	"github.com/skwashd/ccodolo/internal/docker"
+	"github.com/skwashd/ccodolo/internal/extensions"
 	"github.com/skwashd/ccodolo/internal/project"
 	"github.com/skwashd/ccodolo/internal/secrets"
 	"github.com/skwashd/ccodolo/internal/tool"
@@ -52,7 +55,13 @@ var (
 	dockerRun      = docker.Run
 	secretsLookup  = secrets.Lookup
 	secretsResolve = secrets.Resolve
+	listSessions   = func(ctx context.Context, rt docker.Runtime) ([]docker.Session, error) {
+		return docker.NewLister(rt).List(ctx)
+	}
 )
+
+// sessionListTimeout bounds the look for a running session of the project.
+const sessionListTimeout = 5 * time.Second
 
 // secretsFetchTimeout bounds the whole fetch. It is long enough to answer
 // an approval prompt (Touch ID, a password) from the provider's app.
@@ -310,8 +319,9 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--workdir doesn't exist: %s", workdir)
 	}
 
-	// Validate config.
-	if err := config.Validate(cfg); err != nil {
+	// Validate config. ValidateMerged also checks that mcp names defined
+	// servers, so --exec and --build-only validate mcp and plugins too.
+	if err := config.ValidateMerged(cfg); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 
@@ -330,6 +340,25 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	// container already has the values it was started with.
 	if flagExec {
 		return dockerExec(rt, flagProject, workdir)
+	}
+
+	// Work out the mcp, plugins and account_connectors launch before the
+	// slow image build, so every error it can raise comes first. This is
+	// after the last config.Save: what it adds (variables, mounts) goes to a
+	// copy of cfg and is never written to ccodolo.toml. Plan changes no
+	// file; Apply does, just before the container starts. --build-only
+	// neither plans nor changes anything.
+	var ext extensions.Launch
+	if !flagBuildOnly {
+		ext, err = extensions.Plan(a, cfg, projectPath, workdir)
+		if err != nil {
+			return err
+		}
+		if err := ext.CheckUserArgs(args); err != nil {
+			return err
+		}
+		reportLaunch(os.Stderr, ext)
+		warnRunningSessions(os.Stderr, rt, flagProject, ext)
 	}
 
 	// A bad mount should fail before the slow image build, not after it.
@@ -356,8 +385,57 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Run container.
-	return dockerRun(rt, cfg, flagProject, workdir, imageTag, args, secretVars)
+	// Secrets and passthrough_vars are known now, so names can be compared:
+	// a clash with a variable ccodolo sets is an error, and a variable a
+	// server needs but will not get is a warning. Files change only after
+	// this, so an error leaves them as they were.
+	warnings, err := ext.CheckVars(cfg, secrets.Names(secretVars), func(name string) bool {
+		return os.Getenv(name) != ""
+	})
+	if err != nil {
+		return fmt.Errorf("mcp, plugins or account_connectors: %w", err)
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "Warning:", w)
+	}
+	if err := ext.Apply(time.Now()); err != nil {
+		return err
+	}
+
+	// Run container. The launch arguments go in front of the user's.
+	runArgs := append(slices.Clone(ext.Args), args...)
+	return dockerRun(rt, ext.Configure(cfg), flagProject, workdir, imageTag, runArgs, secretVars)
+}
+
+// reportLaunch prints the notices and warnings Plan returned.
+func reportLaunch(w io.Writer, l extensions.Launch) {
+	for _, n := range l.Notices {
+		_, _ = fmt.Fprintln(w, "Note:", n)
+	}
+	for _, n := range l.Warnings {
+		_, _ = fmt.Fprintln(w, "Warning:", n)
+	}
+}
+
+// warnRunningSessions warns when another session of the project is running
+// and a file it reads is about to change. A failure to list sessions is not
+// worth stopping a launch for.
+func warnRunningSessions(w io.Writer, rt docker.Runtime, project string, l extensions.Launch) {
+	if len(l.Changes) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionListTimeout)
+	defer cancel()
+	sessions, err := listSessions(ctx, rt)
+	if err != nil {
+		return
+	}
+	for _, s := range sessions {
+		if s.Running && s.Project == project {
+			_, _ = fmt.Fprintf(w, "Warning: another session of project %q is running and may read %s, which this launch will change. It can pick up the change before it ends\n", project, l.Changes[0].Path)
+			return
+		}
+	}
 }
 
 // newProjectConfig returns the config to save for a new project: the agent,

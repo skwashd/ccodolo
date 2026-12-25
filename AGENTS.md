@@ -41,6 +41,7 @@ ccodolo/
 │   ├── config/
 │   │   ├── config.go                # TOML struct, Load/Save, merge, validate
 │   │   ├── config_test.go
+│   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
 │   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
 │   │   └── migrate_test.go
 │   ├── dashboard/                   # `ccodolo dashboard` TUI (bubbletea)
@@ -70,9 +71,15 @@ ccodolo/
 │   │   ├── sessions_test.go
 │   │   ├── stats.go                 # docker stats stream, apple stats poll, size parsing
 │   │   └── stats_test.go
+│   ├── extensions/                  # mcp, plugins and account_connectors → per-agent files, args, env
+│   │   ├── extensions.go            # Launch, Plan, Apply, CheckVars, CheckUserArgs, Configure
+│   │   ├── jsonfile.go              # Parsed-value compare, one-section edit, JSON number fidelity
+│   │   ├── claude.go                # one file per agent; codex.go and copilot.go hold the account connector default only
+│   │   └── testdata/                # Golden files: args and file contents per case
 │   ├── fsutil/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
-│   │   └── copy_test.go
+│   │   ├── copy_test.go
+│   │   └── replace.go               # BackupAndReplace: .bak.<UTC time> beside the file, atomic write
 │   ├── project/
 │   │   ├── project.go               # Dir creation, template copying
 │   │   ├── project_test.go
@@ -119,6 +126,7 @@ ccodolo/
 ├── scripts/
 │   ├── verify.sh                    # Self-verification: quick, agents, container modes (see Go Code Validation)
 │   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes
+│       └── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 ├── release/
 │   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build
 │   └── macos-frameworks/            # Link-time CoreFoundation stub for the darwin/arm64 ccodolo-1password cross-compile
@@ -149,7 +157,7 @@ golangci-lint run --build-tags=secrets_1password ./...
 `scripts/verify.sh` wraps these checks and prints PASS, FAIL or NOT RUN with a reason for each. It exits non-zero on any FAIL, and NOT RUN is never a pass:
 
 - `scripts/verify.sh quick` runs the block above (vet, tests and lint, with and without the tag, and the Windows build). Run it after each change.
-- `scripts/verify.sh agents` installs the pinned agents from `internal/agent/agent.go` into `~/.cache/ccodolo-verify/agents` (override with `CCODOLO_VERIFY_AGENTS_DIR`) and launches the real Claude Code, Codex, Copilot and OpenCode against dummy MCP servers and a fake model endpoint. It needs no Docker and no credentials. So far it runs the baseline only: an unwanted server in the agent's own config must start.
+- `scripts/verify.sh agents` installs the pinned agents from `internal/agent/agent.go` into `~/.cache/ccodolo-verify/agents` (override with `CCODOLO_VERIFY_AGENTS_DIR`) and launches the real Claude Code, Codex, Copilot and OpenCode against dummy MCP servers and a fake model endpoint. It needs no Docker and no credentials. Each check runs three ways: baseline (the unwanted servers must start), with ccodolo (the real `extensions.Plan` and `Apply`, through `scripts/verify/plan`), and with the blocking arguments removed (the check must then fail). Only Claude Code has the last two so far; the other agents print NOT RUN for them. The helper maps container paths such as `/home/coder/.claude` to the throwaway HOME, which is also the project directory
 - `scripts/verify.sh container` builds an image and runs basic checks inside it. It prints NOT RUN when Docker is missing.
 
 It installs with `npm install --global=false --location=project --prefix <dir>`, because a user npm config with `global=true` would otherwise install into their home directory.
@@ -165,6 +173,8 @@ It installs with `npm install --global=false --location=project --prefix <dir>`,
 - The macOS `ccodolo-1password` builds link with `-linkmode=internal`. They are cross-compiled on Linux with `zig cc`, and zig has no macOS SDK stubs, so external linking fails on `-lresolv`, CoreFoundation and Security; Go's internal linker only records those system library paths. Do not remove the flag without a macOS SDK on the runner. darwin/arm64 also needs `release/macos-frameworks`: Go's `runtime/cgo` links `-framework CoreFoundation` there, and if go build cannot link it, it marks `runtime/cgo` as needing external linking and refuses `-linkmode=internal`
 - The signed macOS `ccodolo-1password` build has exactly one entitlement, `com.apple.security.cs.disable-library-validation` (`release/macos-entitlements/`, its own `notarize.macos` entry). Without it the hardened runtime refuses the app's AgileBits-signed `libop_sdk_ipc_client.dylib`. Because it turns library validation off for the whole process, `internal/secrets/onepassword_library_darwin.go` restores the Team ID check for that one library before the SDK loads it, and fails closed. Do not add other entitlements (above all not `allow-dyld-environment-variables`), do not drop the hardened runtime, do not give the default build the entitlement, and do not add a switch that skips the check. The SDK picks the library path itself (`find1PasswordLibPath`), so the candidate list mirrors it: recheck it when the SDK is upgraded
 - Secret values travel in one way only: `docker.Run` adds them to the environment handed to the runtime CLI (`execCLI`'s `extraEnv`, merged by `mergeEnv`) and `runArgs` emits a bare `-e NAME`. `runArgs` is given names, never values, so a value cannot reach argv. Do not `os.Setenv` them, write them to a file, or print them in an error. `passthrough_vars` uses the same bare `-e NAME` on both runtimes
+- `internal/extensions` turns `mcp`, `plugins` and `account_connectors` into per-agent launches. `Plan` runs after the last `config.Save` and before `dockerBuild`, reads files and changes none; `Apply` runs after the build and the secrets fetch, just before `dockerRun`. Both get names, never values: do not read the environment in `Plan`, and keep literals that may hold secrets out of error and notice text. A launch adds `Env` and `Mounts` to a copy of the config (`Launch.Configure`), never to the saved one, and its `Args` go in front of the user's. Anything a file edit does goes through `editJSON`-style helpers: compare parsed values, replace one section, keep the other keys, back up through `fsutil.BackupAndReplace`. Repository files are only read, never edited, and what they define goes in arguments, so a second `--workdir` rewrites nothing. An agent with no planner in `planners` launches only when neither `mcp` nor `plugins` is set. Golden files in `testdata/` change with `-update`; explain a changed one in the commit message. See [README → MCP servers](README.md#mcp-servers)
+- `CheckVars` compares names after the secrets fetch: a secret, `passthrough_vars` or `[environment]` name that ccodolo sets itself (`Launch.Env`, `Reserved`, `ReservedPrefixes`) is an error; a variable a selected server reads that the container will not get is a warning
 - Each image contains exactly one agent — no start-agent dispatch script
 - `embedded/scripts/session.sh` is PID 1 (the startup runner execs it) and runs the agent in the `agent` tmux session; user-facing behaviour: see [README → Sessions and Dashboard](README.md#sessions-and-dashboard). Its trap/background-`wait` shape is load-bearing: PID 1 has no default SIGTERM action, and sh defers traps until a foreground child exits, so a foreground wait would make `docker stop` hang until SIGKILL. `validate.yml` smoke-tests the exit status and stop latency, the only coverage of the tmux path
 - Every tmux call from the host passes `-f /etc/ccodolo/tmux.conf`: whichever call starts the server decides its config, and Ctrl+] detaching depends on it
@@ -215,7 +225,7 @@ exit
 
 ## Common Modifications
 
-**Adding a new agent**: Update `internal/agent/agent.go` (add to registry with install cmd, entrypoint, config dir, dependencies). Add agent-specific setup in `internal/project/setup.go` and wire it in `cmd/root.go`. Document in README.md.
+**Adding a new agent**: Update `internal/agent/agent.go` (add to registry with install cmd, entrypoint, config dir, dependencies). Add agent-specific setup in `internal/project/setup.go` and wire it in `cmd/root.go`. Document in README.md. Add a planner file in `internal/extensions/` and register it in `planners`, with a row in the combination table test, a golden file, and a `scripts/verify` scenario.
 
 **Adding a new tool**: Update `internal/tool/tool.go` (add to catalog with source image, default tag, COPY instructions, dependencies). Add a row to the Dev Tools table in README.md — `TestREADMEMatchesCatalog` (`internal/tool/readme_test.go`) fails without it. Do not put a version number in the row; versions live in `tool.go` only. If the tool needs to authenticate or otherwise run something once at container start, set `StartupHook` (literal shell, not template-rendered) and `StartupHookVars` (env vars gating it — see README → [Startup hooks](README.md#startup-hooks)) instead of cramming setup into `Instructions`.
 

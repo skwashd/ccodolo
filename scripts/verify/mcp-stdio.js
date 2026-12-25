@@ -1,7 +1,9 @@
 // Dummy stdio MCP server. argv[2] is a marker file written on start, so a
-// check can tell whether an agent launched the server.
+// check can tell whether an agent launched the server. An optional argv[3] is
+// a variable name: the marker then says whether it was set (never its value).
 const fs = require('fs');
-fs.writeFileSync(process.argv[2], 'started');
+const v = process.argv[3];
+fs.writeFileSync(process.argv[2], 'started' + (v ? ` ${v}=${process.env[v] ? 'set' : 'unset'}` : ''));
 let buf = '';
 process.stdin.on('data', (d) => {
   buf += d;

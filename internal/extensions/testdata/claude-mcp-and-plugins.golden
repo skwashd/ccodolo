@@ -1,0 +1,28 @@
+args:
+  --mcp-config=/home/coder/.claude/ccodolo-mcp.json
+  --strict-mcp-config
+  --settings={"enabledPlugins":{"p1@mk":true,"p2@mk":false,"p3@mk":false,"repo1@mk":false,"repo2@mk":false},"syncClaudeAiPlugins":false}
+file /.claude/settings.json (exists=true removed=[]):
+{
+  "disableClaudeAiConnectors": true,
+  "enabledPlugins": {
+    "p3@mk": true
+  },
+  "syncClaudeAiPlugins": false
+}
+file /.claude/ccodolo-mcp.json (exists=false removed=[]):
+{
+  "mcpServers": {
+    "local": {
+      "args": [
+        "example-server"
+      ],
+      "command": "uvx",
+      "env": {
+        "AWS_PROFILE": "${AWS_PROFILE}",
+        "MODE": "ro"
+      },
+      "type": "stdio"
+    }
+  }
+}

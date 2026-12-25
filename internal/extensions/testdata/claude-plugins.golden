@@ -1,0 +1,11 @@
+args:
+  --settings={"enabledPlugins":{"p1@mk":true,"p2@mk":false,"p3@mk":false,"repo1@mk":true,"repo2@mk":false},"syncClaudeAiPlugins":false}
+file /.claude/settings.json (exists=true removed=[]):
+{
+  "disableClaudeAiConnectors": true,
+  "enabledPlugins": {
+    "p3@mk": true
+  },
+  "syncClaudeAiPlugins": false
+}
+notice: plugin "typo@mk" is listed in plugins but is not installed for claude; it is ignored

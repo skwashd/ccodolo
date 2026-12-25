@@ -86,7 +86,7 @@ func dumpConfig(w io.Writer, name string) error {
 		return fmt.Errorf("writing config: %w", err)
 	}
 
-	if err := config.Validate(cfg); err != nil {
+	if err := config.ValidateMerged(cfg); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	return nil

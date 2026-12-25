@@ -15,6 +15,11 @@ components of the environment.
 - [Command](#command)
 - [Sessions and Dashboard](#sessions-and-dashboard)
 - [Configuration](#configuration)
+  - [MCP servers](#mcp-servers)
+  - [Plugins](#plugins)
+  - [Account connectors](#account-connectors)
+  - [Agent support](#agent-support)
+  - [Config backups](#config-backups)
 - [Dev Tools](#dev-tools)
 - [Custom Tools](#custom-tools)
 - [Custom Build Steps](#custom-build-steps)
@@ -599,6 +604,256 @@ ccodolo under the `bws` CLI, for example
 `bws run --project-id <project-id> -- ccodolo --project my-app`, and list
 the variable names in `passthrough_vars`.
 
+### MCP servers
+
+`mcp` lists the servers the agent may load. `[mcp_servers]` defines them.
+Define a server once, in the global file if every project needs it, and each
+project picks the ones it wants. Defining a server does not load it.
+
+```toml
+# Top-level keys: they must come before any [table].
+mcp = ["github", "aws-docs"]
+
+[mcp_servers.github]
+url = "https://mcp.example.com/mcp"
+bearer_token_env = "GITHUB_TOKEN"
+
+[mcp_servers.aws-docs]
+command = "uvx"
+args = ["example-aws-docs-server"]
+env_vars = ["AWS_PROFILE"]
+```
+
+| `mcp` | Result |
+|-------|--------|
+| Not set | MCP loading is unchanged |
+| `[]` | No servers |
+| `["a", "b"]` | Only these servers |
+
+A server has either `command` (it runs in the container) or `url` (a
+streamable HTTP address). These fields exist:
+
+| Field | Applies to | Meaning |
+|-------|-----------|---------|
+| `command`, `args` | Local | Program to run in the container |
+| `env` | Local | Literal, non-secret values |
+| `env_vars` | Local | Names of container variables to pass on |
+| `url` | Remote | Streamable HTTP address |
+| `headers` | Remote | Literal, non-secret values |
+| `env_headers` | Remote | Header name to variable name |
+| `bearer_token_env` | Remote | Variable holding a bearer token |
+
+Server names use letters, digits, `-` and `_`. `github-mcp-server` is
+reserved for Copilot's built-in server and needs no entry.
+
+**Credentials are variable names.** ccodolo never copies the value of a
+variable into an agent's config file or into its arguments. `env_vars`,
+`env_headers` and `bearer_token_env` hold names. The values reach the
+container through `passthrough_vars` or `[secrets]`, and the agent reads them
+there. For Claude Code, ccodolo writes `${GITHUB_TOKEN}` and Claude Code
+expands it. If a selected server reads a variable the container will not get,
+ccodolo warns before it starts. These are errors:
+
+- A `$` or `{env:` reference in `env` or `headers`. Use `env_vars` or
+  `env_headers`.
+- A literal `Authorization` header, which is almost always a pasted token.
+  Use `bearer_token_env`.
+
+Other literals in `env` and `headers` are copied as written, so they must not
+hold secrets. To use a different token in one project, either set the same
+variable from the project's `[secrets]`, or override only the credential
+field in the project file and keep the global `url`:
+
+```toml
+# ~/.ccodolo/ccodolo.toml
+[mcp_servers.github]
+url = "https://mcp.example.com/mcp"
+bearer_token_env = "GITHUB_TOKEN"
+
+# ~/.ccodolo/projects/acme/ccodolo.toml
+mcp = ["github"]
+passthrough_vars = ["ACME_GITHUB_TOKEN"]
+
+[mcp_servers.github]
+bearer_token_env = "ACME_GITHUB_TOKEN"
+```
+
+Changing `command` or `url` in the project starts the server afresh, so a
+global credential is never sent to a different server. A name cannot come
+from both `[secrets]` and `passthrough_vars`.
+
+**Servers from the repository.** For Claude Code, `mcp` blocks the servers
+the repository defines in `.mcp.json`, as well as those in the agent's own
+config. ccodolo never edits a file in the repository.
+
+**Browser sign-in.** A server with a `url` and no credential fields can use
+the agent's own sign-in. ccodolo does not take part. This is untested in a
+container.
+
+Limits:
+
+- An agent started by hand from an `--exec` or dashboard shell has none of
+  these limits.
+- A server or plugin added during a session may load until that session ends.
+- Sessions of one project share the config files, so a running session may
+  pick up a change a later launch makes. ccodolo warns if one is running.
+- `localhost` in a server's `url` means the container.
+- This is not a security boundary: see
+  [What this does and does not protect](#what-this-does-and-does-not-protect).
+- `--exec` and `--build-only` check `mcp` and `plugins` but change no file.
+
+### Plugins
+
+`plugins` is one list for every agent. Each agent loads the listed plugins it
+has installed and ignores the rest, so names for different agents can sit side
+by side. ccodolo prints the names the current agent does not have, so a typo
+shows. Names must match exactly, in the form the agent uses: `name@marketplace`
+for Claude Code.
+
+| `plugins` | Result |
+|-----------|--------|
+| Not set | Plugin loading is unchanged |
+| `[]` | No plugins |
+| `["a@m"]` | Only these plugins |
+
+`mcp` and `plugins` merge like the other lists: see
+[Merge semantics](#merge-semantics-global--project). ccodolo never installs
+plugins.
+
+For Claude Code, the plugins ccodolo knows about are those under the
+project's `.claude` (`settings.json` and `plugins/installed_plugins.json`) and
+those the repository's `.claude/settings.json` and `settings.local.json`
+enable. Each listed one is switched on and every other known one is switched
+off, for this launch only. A plugin synced from your claude.ai account is
+listed as `<name>@synced`. Whether a synced plugin loads with
+`account_connectors` off is untested.
+
+A plugin can bring its own MCP servers. Claude Code skips them when `mcp` is
+set and `account_connectors` is off. With `account_connectors = true` and
+`mcp` set, a listed plugin's servers also load.
+
+### Account connectors
+
+Some agents load integrations from the account you sign in with. For
+example, if you connect Gmail in Claude Desktop, Claude Code can use it too.
+
+**ccodolo turns these off by default.** To turn them on, set this top-level
+key in the global or the project `ccodolo.toml`:
+
+```toml
+account_connectors = true
+```
+
+| Agent | What the key controls |
+|-------|-----------------------|
+| `claude` | claude.ai connectors, and plugins synced from your claude.ai account |
+| `codex` | Apps |
+| `copilot` | The built-in GitHub MCP servers |
+| `antigravity`, `kiro`, `opencode` | No effect |
+
+#### Using it with `mcp`
+
+`account_connectors` and `mcp` are separate. `mcp` never turns an account
+connector on or off, with one exception for Copilot (see below).
+
+| `mcp` | `account_connectors` not set, or `false` | `account_connectors = true` |
+|-------|------------------------------------------|-----------------------------|
+| Not set | All configured servers | All configured servers, and account connectors |
+| `[]` | Nothing | Account connectors only |
+| `["github"]` | `github` only | `github`, and account connectors |
+
+"Configured servers" are the ones in the agent's own config and in your
+repository, for example `.mcp.json`.
+
+#### Examples
+
+No integrations at all:
+
+```toml
+mcp = []
+```
+
+Only your account connectors, ignoring any servers the repository defines:
+
+```toml
+mcp = []
+account_connectors = true
+```
+
+Off everywhere, but on for one project:
+
+```toml
+# ~/.ccodolo/projects/personal/ccodolo.toml
+account_connectors = true
+```
+
+The project value overrides the global value, so a project can also turn
+them off with `account_connectors = false`.
+
+#### Things to know
+
+- **It is all or nothing.** You cannot choose single connectors. To use one
+  service, leave this off and define that service in `[mcp_servers]`.
+- **Copilot and GitHub.** To turn on only the GitHub server, add
+  `github-mcp-server` to `mcp`. You can also use the `gh` tool instead.
+  (Copilot's `mcp` is not enforced yet: see [Agent support](#agent-support).)
+- **Synced plugins.** To keep one claude.ai plugin while this is off, add it
+  to `plugins` as `<name>@synced`.
+- **Claude Code settings.** With the key off, ccodolo sets
+  `disableClaudeAiConnectors: true` and `syncClaudeAiPlugins: false` in the
+  project's `.claude/settings.json`, so a second `claude` started inside the
+  container follows them too. Setting the key to `true` undoes this, but
+  only if those settings are in the file. If the repository's own settings
+  turn connectors off, they stay off.
+- **Strict mode.** With `mcp` set and the key off, Claude Code runs in strict
+  mode, which also blocks connectors. With the key on, ccodolo cannot use
+  strict mode, so it denies by name every server from `.claude.json` and the
+  repository's `.mcp.json` that `mcp` does not list.
+- **It is not a security boundary.** The agent can change its own settings.
+  To make sure Claude Code cannot reach your connectors, sign in with a token
+  from `claude setup-token`, which cannot fetch them. See
+  [Authentication](#authentication). ccodolo warns when it finds a saved
+  Claude Code login in the project.
+- **It applies only inside ccodolo.** For Claude Code on your own machine, set
+  `"disableClaudeAiConnectors": true` in `~/.claude/settings.json`.
+
+To check what a session loaded, run `/mcp` in Claude Code. To see the
+merged setting and which file it came from, run
+`ccodolo dump --project <name>`.
+
+### Agent support
+
+ccodolo stops the launch when an agent cannot enforce a key you set. A
+project that sets neither `mcp` nor `plugins` launches as before, except that
+account connectors are off. Versions are the ones ccodolo pins.
+
+| Agent | `mcp` | `plugins` | `account_connectors` |
+|-------|-------|-----------|----------------------|
+| `claude` | Enforced (tested on 2.1.356) | Enforced (tested on 2.1.356) | Enforced for claude.ai connectors (settings written; untested with a real account) |
+| `codex` | Stops the launch | Stops the launch | `--disable apps` (flag accepted; untested with a real account) |
+| `copilot` | Stops the launch | Stops the launch | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
+| `antigravity`, `kiro`, `opencode` | Stops the launch | Stops the launch | No effect |
+
+### Config backups
+
+When `mcp`, `plugins` or `account_connectors` makes ccodolo change an agent
+config file that already exists, it first copies it to
+`<file>.bak.YYYYMMDDhhmmss` beside it (UTC), for example
+`settings.json.bak.20261224050900`. It prints the file, the backup and any
+servers it removed.
+
+- ccodolo compares parsed values, not text. A file that already holds the
+  right values, even if the agent reformatted it, is left alone and gets no
+  backup. A new file gets no backup either.
+- ccodolo replaces only its own keys, and keeps the others. Servers added by
+  hand to `ccodolo-mcp.json` are removed at the next launch, because
+  `ccodolo.toml` is the source of truth. The backup keeps them.
+- To restore one, copy the backup over the file.
+- ccodolo never deletes a backup. A backup is an exact copy, so it keeps any
+  token that was in the original file.
+- If `mcp` is later deleted from `ccodolo.toml`, ccodolo stops managing
+  `ccodolo-mcp.json` and leaves its last contents.
+
 ### What this does and does not protect
 
 This applies to `[environment]`, `passthrough_vars` and `[secrets]` alike.
@@ -624,6 +879,11 @@ What differs is where else the value appears on the host:
 
 A value from `passthrough_vars` or `[secrets]` is passed to the runtime CLI
 in its environment, not in its arguments, and is never written to a file.
+
+The `mcp`, `plugins` and `account_connectors` settings are not a security
+boundary either. The agent runs with a shell, so it can start another copy of
+itself without the limits. Access control belongs in the credentials and
+volumes you give the container.
 
 ### Container memory
 
@@ -941,6 +1201,11 @@ Code, ccodolo also creates `.claude.json`. If `.claude-plugin/` or
 `.claude.json` already exist in the project directory, ccodolo mounts them
 into the container.
 
+When `mcp`, `plugins` or `account_connectors` apply, ccodolo also edits
+files in the agent's directory, for example `.claude/settings.json` and
+`.claude/ccodolo-mcp.json`, and leaves `<file>.bak.<time>` backups beside
+them: see [Config backups](#config-backups).
+
 For OpenCode, ccodolo also creates `.local/share/opencode/` and mounts it at
 `~/.local/share/opencode` in the container. OpenCode keeps its sign-ins
 (`auth.json`) and session data there, so they survive the container.
@@ -1071,6 +1336,7 @@ checks both before it builds the image.
 ### Claude Code
 - **Config directory**: `.claude/`
 - **Setup**: Automatically prompted on first run
+- **Token (recommended)**: run `claude setup-token` and pass `CLAUDE_CODE_OAUTH_TOKEN` with `passthrough_vars` or `[secrets]`. It uses your subscription and cannot fetch claude.ai connectors, so it is the surest way to keep them out. A browser login saved in the project can reach them, and ccodolo warns when it finds one.
 - **Documentation**: https://claude.ai
 
 ### GitHub Copilot
@@ -1192,6 +1458,14 @@ If instead the error starts with "refusing to load the 1Password app's SDK
 library", the library failed ccodolo's own check: it is not signed by
 AgileBits, it is not inside the 1Password app, or other users can write to
 it. Reinstall the 1Password app.
+
+### A connector or server is missing, or a launch stops on `mcp`
+
+- **A claude.ai connector is gone after upgrading.** Account connectors are off by default. Set `account_connectors = true`: see [Account connectors](#account-connectors).
+- **`mcp names "x", which is not defined`.** Add `[mcp_servers.x]`, in the global or the project file. `ccodolo dump --project <name>` shows the merged result.
+- **`<agent> cannot enforce "mcp"`.** That agent has no support yet: see [Agent support](#agent-support).
+- **A server does not load.** Run `/mcp` in Claude Code. Check that the variables the server reads reach the container: ccodolo warns when they do not.
+- **Restoring a config file.** Copy `<file>.bak.<time>` over the file: see [Config backups](#config-backups).
 
 ### Git worktree looks broken on the host
 

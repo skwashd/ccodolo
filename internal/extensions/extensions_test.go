@@ -1,0 +1,457 @@
+package extensions
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/skwashd/ccodolo/internal/agent"
+	"github.com/skwashd/ccodolo/internal/config"
+)
+
+// Agents with no renderer yet fail when mcp or plugins is set, naming the
+// agent and the key, and launch when neither is.
+func TestUnsupportedAgents(t *testing.T) {
+	for _, a := range agent.All() {
+		if a == agent.Claude {
+			continue
+		}
+		for _, tc := range []struct {
+			key string
+			cfg *config.Config
+		}{
+			{"mcp", &config.Config{MCP: []string{}}},
+			{"plugins", &config.Config{Plugins: []string{}}},
+		} {
+			f := newFixture(t)
+			_, err := Plan(a, tc.cfg, f.project, f.workdir)
+			if err == nil || !strings.Contains(err.Error(), string(a)) || !strings.Contains(err.Error(), `"`+tc.key+`"`) {
+				t.Errorf("%s with %s: err = %v", a, tc.key, err)
+			}
+		}
+		f := newFixture(t)
+		if _, err := Plan(a, &config.Config{}, f.project, f.workdir); err != nil {
+			t.Errorf("%s with neither set: %v", a, err)
+		}
+	}
+}
+
+func TestPlanRejectsUndefinedServer(t *testing.T) {
+	f := newFixture(t)
+	_, err := Plan(agent.Claude, &config.Config{MCP: []string{"nope"}}, f.project, f.workdir)
+	if err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// combos is the table of mcp, plugins and account_connectors values.
+type combo struct {
+	name    string
+	mcp     []string
+	plugins []string
+	conn    *bool
+}
+
+func combos() []combo {
+	var out []combo
+	lists := []struct {
+		name string
+		mcp  []string
+		plug []string
+	}{{"missing", nil, nil}, {"empty", []string{}, []string{}}, {"filled", []string{"local", "remote"}, []string{"p1@mk"}}}
+	conns := []struct {
+		name string
+		v    *bool
+	}{{"unset", nil}, {"off", boolp(false)}, {"on", boolp(true)}}
+	for _, m := range lists {
+		for _, p := range lists {
+			for _, c := range conns {
+				out = append(out, combo{fmt.Sprintf("mcp-%s/plugins-%s/connectors-%s", m.name, p.name, c.name), m.mcp, p.plug, c.v})
+			}
+		}
+	}
+	return out
+}
+
+func comboFixture(t *testing.T) fixture {
+	f := newFixture(t)
+	f.write(t, "project", ".claude/plugins/installed_plugins.json", `{"plugins":{"p1@mk":[{}],"p2@mk":[{}]}}`)
+	f.write(t, "project", ".claude.json", `{"mcpServers":{"agent-server":{}}}`)
+	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"repo-server":{}}}`)
+	return f
+}
+
+// Every agent, with mcp and plugins missing, empty and filled, and
+// connectors unset, off and on, gives the specified launch or the specified
+// error.
+func TestCombinations(t *testing.T) {
+	for _, a := range agent.All() {
+		for _, c := range combos() {
+			t.Run(string(a)+"/"+c.name, func(t *testing.T) {
+				f := comboFixture(t)
+				cfg := &config.Config{Agent: string(a), MCP: c.mcp, Plugins: c.plugins, AccountConnectors: c.conn, MCPServers: servers()}
+				l, err := Plan(a, cfg, f.project, f.workdir)
+				on := c.conn != nil && *c.conn
+
+				if a != agent.Claude && (c.mcp != nil || c.plugins != nil) {
+					if err == nil {
+						t.Fatal("want an error: this agent cannot enforce mcp or plugins yet")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				switch a {
+				case agent.Claude:
+					checkClaude(t, l, c, on)
+				case agent.Codex:
+					if got := hasArg(l.Args, "--disable"); got == on {
+						t.Errorf("args = %v, connectors on = %v", l.Args, on)
+					}
+				case agent.Copilot:
+					if got := hasArg(l.Args, "--disable-builtin-mcps"); got == on {
+						t.Errorf("args = %v, connectors on = %v", l.Args, on)
+					}
+				default:
+					if len(l.Args) != 0 || len(l.Changes) != 0 {
+						t.Errorf("antigravity, kiro and opencode have no account connectors: %+v", l)
+					}
+				}
+
+				// Run it twice: writing the changes leaves nothing to change,
+				// and a second write makes no backup.
+				apply(t, l)
+				again := f.plan(t, a, cfg)
+				if len(again.Changes) != 0 {
+					t.Errorf("second Plan still has changes: %v", again.Changes)
+				}
+				apply(t, again)
+				if b := backups(t, f.project); len(b) > 0 {
+					t.Errorf("backups %v after a first write and a no-op", b)
+				}
+			})
+		}
+	}
+}
+
+func checkClaude(t *testing.T, l Launch, c combo, on bool) {
+	t.Helper()
+	strict := hasArg(l.Args, "--strict-mcp-config")
+	hasMCPConfig := hasArg(l.Args, "--mcp-config=/home/coder/.claude/ccodolo-mcp.json")
+	if hasMCPConfig != (c.mcp != nil) {
+		t.Errorf("--mcp-config present = %v with mcp = %v", hasMCPConfig, c.mcp)
+	}
+	if strict != (c.mcp != nil && !on) {
+		t.Errorf("--strict-mcp-config present = %v, mcp = %v, connectors on = %v", strict, c.mcp, on)
+	}
+	s := settingsArg(t, l)
+	_, denied := s["deniedMcpServers"]
+	if denied != (c.mcp != nil && on) {
+		t.Errorf("deniedMcpServers present = %v, mcp = %v, connectors on = %v", denied, c.mcp, on)
+	}
+	enabled, hasEnabled := s["enabledPlugins"].(map[string]any)
+	if hasEnabled != (c.plugins != nil) {
+		t.Errorf("enabledPlugins present = %v with plugins = %v", hasEnabled, c.plugins)
+	}
+	if c.plugins != nil && len(c.plugins) == 0 {
+		for n, v := range enabled {
+			if v != false {
+				t.Errorf("plugins = []: %s = %v", n, v)
+			}
+		}
+	}
+	if len(c.plugins) > 0 && (enabled["p1@mk"] != true || enabled["p2@mk"] != false) {
+		t.Errorf("enabledPlugins = %v", enabled)
+	}
+	// The default settings change is present when connectors are off.
+	var settings *FileChange
+	for i, ch := range l.Changes {
+		if strings.HasSuffix(ch.Path, filepath.Join(".claude", "settings.json")) {
+			settings = &l.Changes[i]
+		}
+	}
+	if (settings != nil) != !on {
+		t.Errorf("settings.json change present = %v, connectors on = %v", settings != nil, on)
+	}
+}
+
+// A project that sets nothing differs from today only in the account
+// connector settings.
+func TestNothingSetOnlyTurnsConnectorsOff(t *testing.T) {
+	for _, a := range agent.All() {
+		f := newFixture(t)
+		l := f.plan(t, a, &config.Config{})
+		if len(l.Mounts) != 0 || len(l.Env) != 0 || len(l.Notices) != 0 || len(l.NeedVars) != 0 {
+			t.Errorf("%s: %+v", a, l)
+		}
+		for _, c := range l.Changes {
+			if a != agent.Claude || !strings.HasSuffix(c.Path, "settings.json") {
+				t.Errorf("%s: unexpected change %s", a, c.Path)
+			}
+		}
+	}
+}
+
+func TestCopilotConnectorArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  *config.Config
+		want string
+	}{
+		{"default", &config.Config{}, "--disable-builtin-mcps"},
+		{"mcp empty", &config.Config{MCP: []string{}}, "--disable-builtin-mcps"},
+		{"github alone", &config.Config{MCP: []string{config.GitHubMCPServer}}, "--disable-mcp-server githubiq"},
+		{"on", &config.Config{AccountConnectors: boolp(true)}, ""},
+		{"on with github", &config.Config{AccountConnectors: boolp(true), MCP: []string{config.GitHubMCPServer}}, ""},
+	} {
+		if got := strings.Join(copilotConnectorArgs(tc.cfg), " "); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A value in the environment, in passthrough_vars and in a secrets source
+// reaches no file, backup, argument or message: Plan and Apply are given
+// names only.
+func TestMarkerSecretNeverWritten(t *testing.T) {
+	for _, a := range agent.All() {
+		t.Run(string(a), func(t *testing.T) {
+			t.Setenv("GITHUB_TOKEN", markerValue)
+			t.Setenv("API_KEY", markerValue)
+			t.Setenv("AWS_PROFILE", markerValue)
+			f := comboFixture(t)
+			cfg := &config.Config{
+				Agent: string(a), AccountConnectors: boolp(a != agent.Claude),
+				PassthroughVars: []string{"GITHUB_TOKEN", "API_KEY", "AWS_PROFILE"},
+				MCPServers:      servers(),
+			}
+			if a == agent.Claude {
+				cfg.MCP, cfg.Plugins = []string{"local", "remote"}, []string{"p1@mk"}
+			}
+			l := f.plan(t, a, cfg)
+			var out bytes.Buffer
+			l.Out = &out
+			if err := l.Apply(testNow); err != nil {
+				t.Fatal(err)
+			}
+			// A second round with changed content makes a backup too.
+			f.write(t, "project", ".claude/settings.json", `{"other": 1}`)
+			l2 := f.plan(t, a, cfg)
+			l2.Out = &out
+			if err := l2.Apply(testNow); err != nil {
+				t.Fatal(err)
+			}
+
+			vars, err := l.CheckVars(cfg, nil, func(string) bool { return true })
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := strings.Join(l.Args, "\n") + out.String() + strings.Join(vars, "\n") + fmt.Sprint(l.Env)
+			err = filepath.WalkDir(f.project, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				data, err := os.ReadFile(p)
+				if bytes.Contains(data, []byte(markerValue)) {
+					t.Errorf("%s holds the marker value", p)
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(text, markerValue) {
+				t.Errorf("an argument or message holds the marker value:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestChangeMakesOneIdenticalBackupAndKeepsOtherKeys(t *testing.T) {
+	f := newFixture(t)
+	orig := `{"model":"opus","big":12345678901234567890,"ratio":1.10,"nested":{"a":[1,2,{"b":null}]},"mcpServers":{"hand-added":{"command":"x"}}}`
+	path := f.write(t, "project", ".claude/ccodolo-mcp.json", orig)
+	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, boolp(true)))
+	var out bytes.Buffer
+	l.Out = &out
+	if err := l.Apply(testNow); err != nil {
+		t.Fatal(err)
+	}
+
+	bs := backups(t, filepath.Join(f.project, ".claude"))
+	if len(bs) != 1 || filepath.Base(bs[0]) != "ccodolo-mcp.json.bak.20261224050900" {
+		t.Fatalf("backups = %v", bs)
+	}
+	if got, _ := os.ReadFile(bs[0]); string(got) != orig {
+		t.Errorf("backup = %s, want an exact copy of the original", got)
+	}
+	now := f.read(t, ".claude/ccodolo-mcp.json")
+	for _, want := range []string{`"model": "opus"`, `12345678901234567890`, `1.10`, `"b": null`, `"local"`} {
+		if !strings.Contains(now, want) {
+			t.Errorf("rewritten file lacks %s:\n%s", want, now)
+		}
+	}
+	if strings.Contains(now, "hand-added") {
+		t.Errorf("a hand-added server survived:\n%s", now)
+	}
+	if !strings.Contains(out.String(), path) || !strings.Contains(out.String(), "removed servers: hand-added") || !strings.Contains(out.String(), bs[0]) {
+		t.Errorf("Apply printed %q", out.String())
+	}
+}
+
+func TestNewFileHasNoBackup(t *testing.T) {
+	f := newFixture(t)
+	apply(t, f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, nil)))
+	if b := backups(t, f.project); len(b) != 0 {
+		t.Errorf("backups = %v", b)
+	}
+}
+
+// A file the agent reformatted or reordered holds the same values, so it is
+// left alone.
+func TestReformattedFileIsNotAChange(t *testing.T) {
+	f := newFixture(t)
+	cfg := claudeCfg([]string{"remote"}, nil, nil)
+	apply(t, f.plan(t, agent.Claude, cfg))
+	for _, rel := range []string{".claude/ccodolo-mcp.json", ".claude/settings.json"} {
+		var doc map[string]any
+		data := f.read(t, rel)
+		doc, _, err := readJSONObject(f.write(t, "project", rel, data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		compact, _ := normalize(doc)
+		b, _ := encodeJSON(compact)
+		f.write(t, "project", rel, "\n\n"+strings.ReplaceAll(string(b), "  ", "\t"))
+	}
+	if l := f.plan(t, agent.Claude, cfg); len(l.Changes) != 0 {
+		t.Errorf("changes = %v", l.Changes)
+	}
+}
+
+// Repository servers go in arguments, never in a file, so launching the
+// same project from two repositories rewrites nothing.
+func TestAlternatingWorkdirsMakesNoBackup(t *testing.T) {
+	f := newFixture(t)
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, ".mcp.json"), []byte(`{"mcpServers":{"other-repo":{}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := claudeCfg([]string{"local"}, []string{"p1@mk"}, boolp(true))
+	for _, wd := range []string{f.workdir, other, f.workdir, other} {
+		l, err := Plan(agent.Claude, cfg, f.project, wd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(t, l)
+	}
+	if b := backups(t, f.project); len(b) != 0 {
+		t.Errorf("backups = %v", b)
+	}
+}
+
+func TestApplyFailureLeavesOriginal(t *testing.T) {
+	f := newFixture(t)
+	path := f.write(t, "project", ".claude/settings.json", `{"a":1}`)
+	l := f.plan(t, agent.Claude, &config.Config{})
+	// A directory where the backup must go makes the backup impossible.
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o755) })
+	l.Out = &bytes.Buffer{}
+	if err := l.Apply(testNow); err == nil {
+		if os.Geteuid() == 0 {
+			t.Skip("root can write anywhere")
+		}
+		t.Skip("directory permissions are not enforced here")
+	}
+	if got := f.read(t, ".claude/settings.json"); got != `{"a":1}` {
+		t.Errorf("settings.json = %s", got)
+	}
+}
+
+func TestCheckUserArgs(t *testing.T) {
+	f := claudePluginFixture(t)
+	l := f.plan(t, agent.Claude, claudeCfg(nil, []string{"p1@mk"}, nil))
+	for _, a := range []string{"--settings", "--settings=x"} {
+		if err := l.CheckUserArgs([]string{"-p", a}); err == nil || !strings.Contains(err.Error(), "--settings") {
+			t.Errorf("%s: err = %v", a, err)
+		}
+	}
+	// Without a flag of ccodolo's own, a user --settings is fine.
+	plain := f.plan(t, agent.Claude, &config.Config{})
+	if err := plain.CheckUserArgs([]string{"--settings", "x"}); err != nil {
+		t.Errorf("err = %v", err)
+	}
+	// --mcp-config after -- adds to the list for this run.
+	if err := l.CheckUserArgs([]string{"--mcp-config", "x.json", "--plugin-dir", "d"}); err != nil {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCheckVars(t *testing.T) {
+	l := Launch{
+		Env:              map[string]string{"OPENCODE_CONFIG_CONTENT": "{}"},
+		Reserved:         []string{"OTHER"},
+		ReservedPrefixes: []string{"GIT_CONFIG_"},
+		NeedVars:         []string{"A_TOKEN", "B_TOKEN", "C_TOKEN", "D_TOKEN"},
+	}
+	cfg := &config.Config{
+		Environment:     map[string]string{"A_TOKEN": "literal"},
+		PassthroughVars: []string{"B_TOKEN", "C_TOKEN"},
+	}
+	warnings, err := l.CheckVars(cfg, []string{"D_TOKEN"}, func(n string) bool { return n == "B_TOKEN" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "C_TOKEN") {
+		t.Errorf("warnings = %v, want one for C_TOKEN (passthrough, unset on the host)", warnings)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		cfg     *config.Config
+		secrets []string
+		want    string
+	}{
+		{"secret clashes with Env", cfg, []string{"OPENCODE_CONFIG_CONTENT"}, "OPENCODE_CONFIG_CONTENT"},
+		{"secret clashes with Reserved", cfg, []string{"OTHER"}, "OTHER"},
+		{"secret clashes with prefix", cfg, []string{"GIT_CONFIG_COUNT"}, "GIT_CONFIG_COUNT"},
+		{"passthrough clashes", &config.Config{PassthroughVars: []string{"OPENCODE_CONFIG_CONTENT"}}, nil, "passthrough_vars"},
+		{"environment clashes", &config.Config{Environment: map[string]string{"OPENCODE_CONFIG_CONTENT": "x"}}, nil, "[environment]"},
+	} {
+		_, err := l.CheckVars(tc.cfg, tc.secrets, func(string) bool { return true })
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v", tc.name, err)
+		}
+	}
+}
+
+func TestConfigureCopiesInsteadOfChangingCfg(t *testing.T) {
+	cfg := &config.Config{Environment: map[string]string{"A": "1"}, Volumes: []config.Volume{{Host: "/h", Container: "/c"}}}
+	l := Launch{Env: map[string]string{"B": "2"}, Mounts: []config.Volume{{Host: "/x", Container: "/y", ReadOnly: true}}}
+	got := l.Configure(cfg)
+	if got.Environment["B"] != "2" || len(got.Volumes) != 2 {
+		t.Errorf("got %+v", got)
+	}
+	if _, ok := cfg.Environment["B"]; ok || len(cfg.Volumes) != 1 {
+		t.Errorf("cfg changed: %+v", cfg)
+	}
+}
+
+func TestNeedVars(t *testing.T) {
+	f := newFixture(t)
+	l := f.plan(t, agent.Claude, claudeCfg([]string{"local", "remote"}, nil, nil))
+	if got := strings.Join(l.NeedVars, ","); got != "API_KEY,AWS_PROFILE,GITHUB_TOKEN" {
+		t.Errorf("NeedVars = %s", got)
+	}
+	if l := f.plan(t, agent.Claude, claudeCfg(nil, nil, nil)); len(l.NeedVars) != 0 {
+		t.Errorf("mcp unset: NeedVars = %v", l.NeedVars)
+	}
+}

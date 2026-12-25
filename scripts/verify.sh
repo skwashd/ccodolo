@@ -138,8 +138,15 @@ mode_agents() {
   done
 
   mkdir -p "$work"
+  # The helper runs the real extensions.Plan and Apply for the agents.
+  local planbin=""
+  if command -v go >/dev/null 2>&1 && (cd "$ROOT" && go build -o "$work/ccodolo-plan" ./scripts/verify/plan) >"$LOG" 2>&1; then
+    planbin="$work/ccodolo-plan"
+  else
+    tail -n 10 "$LOG" | sed 's/^/        /'
+  fi
   local out status=0
-  out=$(node "$ROOT/scripts/verify/agents.js" "$dir/node_modules/.bin" "$work") || status=$?
+  out=$(node "$ROOT/scripts/verify/agents.js" "$dir/node_modules/.bin" "$work" "$planbin") || status=$?
   printf '%s\n' "$out"
   # Fold the helper's results into the totals.
   passes=$((passes + $(printf '%s\n' "$out" | grep -c '^PASS')))
