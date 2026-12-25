@@ -264,7 +264,13 @@ func claudeDeniedServers(in *input) ([]string, error) {
 		add(n, repoFile)
 	}
 
-	for _, n := range in.cfg.MCP {
+	// Only a server ccodolo defines is spared. Another file may define the
+	// same name: Claude Code then starts the --mcp-config definition, not
+	// the repository's or the one in .claude.json (tested, and checked on
+	// each version by scripts/verify.sh agents, connectors-same-name). The
+	// reserved github-mcp-server has no definition for Claude Code, so a
+	// repository server of that name stays denied.
+	for _, n := range selectedServers(in.cfg) {
 		delete(names, n)
 	}
 	for _, n := range slices.Sorted(maps.Keys(names)) {

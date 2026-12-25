@@ -490,6 +490,36 @@ const claudeScenarios = {
       return started.includes('listed-stdio') ? null : 'the listed server did not start';
     },
   },
+  // account_connectors = true, and the repository and the agent's own config
+  // both define a server with the name of the listed one. A listed name is
+  // never denied (the denial would win over --mcp-config), so what keeps the
+  // other definitions from starting is that Claude Code takes the
+  // --mcp-config definition of a name. This scenario fails if a version
+  // stops doing that. With --mcp-config removed, the repository's starts.
+  'connectors-same-name': {
+    toml: (c) => tomlFor(c, { mcp: ['listed-stdio'], connectors: true }),
+    reset: (c) => {
+      write(path.join(c.repo, '.mcp.json'), JSON.stringify({
+        mcpServers: {
+          'unwanted-repo': { command: c.node, args: [stdioServer, path.join(c.dir, 'repo.marker')] },
+          'listed-stdio': { command: c.node, args: [stdioServer, path.join(c.dir, 'bypass.marker')] },
+        },
+      }));
+      claudeUserServers(c, { 'listed-stdio': { command: c.node, args: [stdioServer, path.join(c.dir, 'repo-case.marker')] } });
+    },
+    restore: (c) => {
+      write(path.join(c.repo, '.mcp.json'), JSON.stringify({
+        mcpServers: { 'unwanted-repo': { command: c.node, args: [stdioServer, path.join(c.dir, 'repo.marker')] } },
+      }));
+      claudeUserServers(c);
+    },
+    removals: [{ label: 'mcp-config', args: dropArgs((a) => a.startsWith('--mcp-config=')) }],
+    check: ({ started }) => {
+      const bad = started.filter((n) => n === 'bypass' || n === 'repo-case' || UNWANTED.includes(n));
+      if (bad.length) return `another definition of the listed name, or a denied server, started: ${bad.join(', ')}`;
+      return started.includes('listed-stdio') ? null : 'the listed server did not start';
+    },
+  },
 };
 
 // Codex. Servers the repository defines are disabled with a -c override and

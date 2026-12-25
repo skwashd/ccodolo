@@ -331,3 +331,16 @@ func TestClaudeListKeepsCommandsThatPrintAlike(t *testing.T) {
 		t.Errorf("serverCommand entries = %d, want 2:\n%s", got, managedFile(l).Data)
 	}
 }
+
+// github-mcp-server in mcp is Copilot's built-in server and has no definition
+// for Claude Code, so a repository server of that name is still denied when
+// connectors are on.
+func TestClaudeDeniesRepositoryServerNamedLikeTheReservedOne(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"github-mcp-server":{"command":"x"},"local":{"command":"y"}}}`)
+	l := f.plan(t, agent.Claude, claudeCfg([]string{"local", config.GitHubMCPServer}, nil, connp(true)))
+	args := strings.Join(l.Args, " ")
+	if !strings.Contains(args, `{"serverName":"github-mcp-server"}`) || strings.Contains(args, `{"serverName":"local"}`) {
+		t.Errorf("args = %s", args)
+	}
+}
