@@ -295,6 +295,14 @@ const claudeScenarios = {
     removals: [{ label: 'args', args: dropArgs((a) => a.startsWith('--settings=')) }],
     check: ({ started }) => (started.some(isPlugin) ? `plugin servers started: ${started.filter(isPlugin).join(', ')}` : null),
   },
+  // account_connectors = true and plugins unset: no strict mode, so the
+  // installed plugins' servers keep loading. This pins the behaviour the
+  // README documents and the note ccodolo prints.
+  'connectors-leaves-plugin-servers': {
+    toml: (c) => tomlFor(c, { mcp: ['listed-stdio'], connectors: true }),
+    removals: [],
+    check: ({ started }) => (started.includes('p1') && started.includes('p2') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}]`),
+  },
   connectors: {
     // account_connectors = true: no strict mode, servers are denied by name.
     toml: (c) => tomlFor(c, { mcp: ['listed-stdio'], connectors: true }),

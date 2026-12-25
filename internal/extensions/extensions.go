@@ -32,8 +32,14 @@ type Launch struct {
 	// ccodolo chose; they never come from the host or from a secret.
 	Env map[string]string
 	// Changes are the files whose parsed content differs from what the
-	// config asks for. Apply writes them.
+	// config asks for, as Plan found them. They are for reporting and
+	// tests: Apply does not write them as they are, see Edits.
 	Changes []FileChange
+	// Edits are every edit Plan ran, also those that found the file as it
+	// should be. Apply runs each one again on the file as it is then, because
+	// a running session may have changed the file since Plan read it, in the
+	// minutes an image build takes.
+	Edits []func() (*FileChange, error)
 	// Mounts are extra bind mounts (a covered repository file).
 	Mounts []config.Volume
 	// Files are written by Apply with no backup: their content never changes
@@ -73,6 +79,36 @@ type FileChange struct {
 	// Removed are the servers in the managed section of the old file that the
 	// new one drops.
 	Removed []string
+}
+
+// editFunc changes the parsed document of a file and returns the servers it
+// removed.
+type editFunc = func(doc map[string]any) (removed []string, err error)
+
+// planEdit runs one edit now, to report its error before the build and to
+// record its change, and keeps it for Apply to run again.
+func (l *Launch) planEdit(run func() (*FileChange, error)) error {
+	ch, err := run()
+	if err != nil {
+		return err
+	}
+	l.Edits = append(l.Edits, run)
+	if ch != nil {
+		l.Changes = append(l.Changes, *ch)
+	}
+	return nil
+}
+
+func (l *Launch) planJSON(path string, edit editFunc) error {
+	return l.planEdit(func() (*FileChange, error) { return editJSON(path, edit) })
+}
+
+func (l *Launch) planJSONC(path string, edit editFunc) error {
+	return l.planEdit(func() (*FileChange, error) { return editJSONC(path, edit) })
+}
+
+func (l *Launch) planTOML(path string, edit editFunc) error {
+	return l.planEdit(func() (*FileChange, error) { return editTOML(path, edit) })
 }
 
 // planner builds the Launch for one agent.
@@ -248,18 +284,33 @@ func (l Launch) Configure(cfg *config.Config) *config.Config {
 	return &c
 }
 
-// Apply writes each change, backing up an existing file first (see
-// fsutil.BackupAndReplace), and prints one line per file. Call it as late as
-// possible: after the image build and the secrets fetch.
+// Apply runs every edit again on the file as it is now and writes each
+// change, backing up an existing file first (see fsutil.BackupAndReplace),
+// and prints one line per file. Call it as late as possible: after the image
+// build and the secrets fetch. A file that was fine at Plan may have changed
+// since, and a running agent may have added keys: the edit starts from what
+// is there now, so those keys stay, and a file that already holds what the
+// config asks for is not written. When a file no longer parses, Apply
+// returns the error and writes nothing.
 func (l Launch) Apply(now time.Time) error {
 	out := l.Out
 	if out == nil {
 		out = os.Stderr
 	}
+	var changes []FileChange
+	for _, run := range l.Edits {
+		c, err := run()
+		if err != nil {
+			return err
+		}
+		if c != nil {
+			changes = append(changes, *c)
+		}
+	}
 	if err := writeStatic(l.Files); err != nil {
 		return err
 	}
-	for _, c := range l.Changes {
+	for _, c := range changes {
 		backup, err := fsutil.BackupAndReplace(c.Path, c.Data, 0o644, now)
 		if err != nil {
 			return fmt.Errorf("updating %s: %w", c.Path, err)

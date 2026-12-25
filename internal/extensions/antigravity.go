@@ -51,18 +51,14 @@ func planAntigravity(in *input) (Launch, error) {
 	for _, name := range selectedServers(cfg) {
 		servers[name] = antigravityServer(cfg.MCPServers[name])
 	}
-	ch, err := editJSON(filepath.Join(in.projectPath, ".gemini", "config", "mcp_config.json"), func(doc map[string]any) ([]string, error) {
+	if err := l.planJSON(filepath.Join(in.projectPath, ".gemini", "config", "mcp_config.json"), func(doc map[string]any) ([]string, error) {
 		if _, has := doc["mcpServers"]; !has && len(servers) == 0 {
 			return nil, nil
 		}
 		removed := removedKeys(doc["mcpServers"], servers)
 		return removed, setKey(doc, "mcpServers", servers)
-	})
-	if err != nil {
+	}); err != nil {
 		return Launch{}, err
-	}
-	if ch != nil {
-		l.Changes = append(l.Changes, *ch)
 	}
 
 	cp, err := planCover(in, cover{rel: antigravityWorkspaceMCP, agent: "antigravity"})

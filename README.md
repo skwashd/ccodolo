@@ -859,12 +859,18 @@ project's `.claude` (`settings.json` and `plugins/installed_plugins.json`) and
 those the repository's `.claude/settings.json` and `settings.local.json`
 enable. Each listed one is switched on and every other known one is switched
 off, for this launch only. A plugin synced from your claude.ai account is
-listed as `<name>@synced`. Whether a synced plugin loads with
-`account_connectors` off is untested.
+listed as `<name>@synced`. Listing one sets `syncClaudeAiPlugins` to `true`
+for the launch, because the project's settings file has it `false` while
+`account_connectors` is off. Plugins synced from your account that ccodolo
+does not know by name may then load too, and ccodolo prints a note. Whether a
+synced plugin loads is untested (it needs a claude.ai account).
 
 A plugin can bring its own MCP servers. Claude Code skips them when `mcp` is
-set and `account_connectors` is off. With `account_connectors = true` and
-`mcp` set, a listed plugin's servers also load.
+set and `account_connectors` is off (strict mode). With
+`account_connectors = true` and `mcp` set, the servers of every plugin that
+loads still load: tested on 2.1.356 with `plugins` unset. ccodolo then prints
+a note naming the plugins it knows, as it does for Codex and Copilot. Set
+`plugins` to choose which ones load.
 
 For Codex, `plugins = []` is `--disable plugins`. A list sets `enabled` for
 each plugin in the project's `.codex/config.toml` (true for a listed one,
@@ -896,11 +902,19 @@ external plugins. Tested on 1.19.6, `--pure` stops a plugin named in the
 `plugin` array of the project's `.opencode/opencode.json`, of the
 repository's `opencode.json` and of its `.opencode/opencode.jsonc`, and one
 in a `.opencode/plugin` or `.opencode/plugins` directory of the project or the
-repository. MCP servers are not affected. ccodolo reads those places, and
-then:
+repository. MCP servers are not affected.
+
+In those two directories OpenCode loads a file, or a link to one, whose name
+ends in `.ts` or `.js`, hidden files included (tested on 1.19.6). It does not
+load a subdirectory or an index file in one, `.mjs`, `.cjs` or `.tsx` files, or
+a link to a directory. ccodolo counts the same files, and names a plugin by the
+file name without its extension.
+
+ccodolo reads those places, and then:
 
 - `plugins = []` is `--pure`.
-- If none of the configured plugins is listed, it is `--pure`.
+- If none of the configured plugins is listed, or none is configured, it is
+  `--pure`: a plugin may come from a place ccodolo does not read.
 - If every configured plugin is listed, nothing changes.
 - If only some are listed, the launch stops and names both groups. List all
   of them, or none, or remove the others from their files.
@@ -1014,10 +1028,10 @@ account connectors are off. Versions are the ones ccodolo pins.
 
 | Agent | `mcp` | `plugins` | `account_connectors` |
 |-------|-------|-----------|----------------------|
-| `claude` | Enforced (tested on 2.1.356) | Enforced (tested on 2.1.356) | Enforced for claude.ai connectors (settings written; untested with a real account) |
+| `claude` | Enforced (tested on 2.1.356). With `account_connectors = true`, plugin servers still load unless `plugins` is set | Enforced (tested on 2.1.356) | Enforced for claude.ai connectors (settings written; untested with a real account) |
 | `codex` | Enforced (tested on 0.179.0). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested on 0.179.0) | `--disable apps` (flag accepted; untested with a real account) |
 | `copilot` | Enforced (tested on 1.0.129). Plugin servers still load unless `plugins` is set | Enforced (tested on 1.0.129) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
-| `opencode` | Enforced (tested on 1.19.6) | Only `[]`, none of the configured ones listed, or all listed (tested on 1.19.6); otherwise stops the launch | No effect |
+| `opencode` | Enforced (tested on 1.19.6) | Only `[]`, none of the configured ones listed (or none configured), or all listed (tested on 1.19.6); otherwise stops the launch | No effect |
 | `kiro` | Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover | Stops the launch | No effect |
 | `antigravity` | Same (documented, not tested). Stops the launch for a server that needs a variable | Stops the launch | No effect |
 
@@ -1066,11 +1080,11 @@ The launch stops, before the image build, when:
   path. ccodolo asks git on the host, leaving out your own global and system
   git config and attributes, since the container does not have them. The
   question runs no program the repository configures (`core.fsmonitor` is
-  turned off on the command line: git ran it for `git check-attr`, tested on
-  git 2.47.3), and it names the working directory in `safe.directory`, so a
-  checkout that another user owns, such as a shared one, still launches. Git
-  honours `safe.directory` on the command line from 2.35.2, where it was
-  added. Untested with a real repository of another owner.
+  turned off on the command line: git 2.47.3 ran it for `git check-attr`), and
+  it names the working directory in `safe.directory`, so a checkout that
+  another user owns, such as a shared one, still launches. Git honours
+  `safe.directory` on the command line from 2.35.2, where it was added.
+  Untested with a real repository of another owner.
 - The working directory has a `.git`, and git cannot run on the host.
 
 A working directory without `.git` gets the cover only. Git in the container
@@ -1113,6 +1127,11 @@ servers it removed.
 - ccodolo compares parsed values, not text. A file that already holds the
   right values, even if the agent reformatted it, is left alone and gets no
   backup. A new file gets no backup either.
+- The image build can take minutes, and a running session may change the
+  file in that time. ccodolo reads each file again just before it writes, and
+  edits what it finds: keys a session added stay, and a file that is already
+  right is left alone. If a file no longer parses by then, the launch stops
+  and nothing is written.
 - In a TOML or JSONC file (Codex's `config.toml`, Copilot's
   `mcp-config.json`), comments are lost when the file is rewritten. The
   backup keeps them.

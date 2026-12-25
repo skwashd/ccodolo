@@ -2,6 +2,8 @@ package extensions
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -173,6 +175,49 @@ func opencodePluginFixture(t *testing.T) fixture {
 	return f
 }
 
+// OpenCode loads {plugin,plugins}/*.{ts,js} with dot files and symbolic links
+// included, and nothing else (tested on 1.19.6): not .mjs, .cjs, .tsx, a
+// subdirectory or an index file in one, a link to a directory or a dangling
+// link.
+func TestOpenCodePluginDirectoryCountsWhatOpenCodeLoads(t *testing.T) {
+	f := newFixture(t)
+	for _, rel := range []string{
+		"plain.js", "ts.ts", ".hidden.js", ".hidden.ts", ".js",
+		"m.mjs", "c.cjs", "x.tsx", "README.md", "up.JS", "noext", "sub/inner.js", "sub/index.js", "dirjs.js/index.js",
+	} {
+		f.write(t, "repo", ".opencode/plugins/"+rel, "")
+	}
+	f.write(t, "repo", ".opencode/plugin/in-plugin.ts", "")
+	f.write(t, "repo", "elsewhere/real.js", "")
+	if err := os.MkdirAll(filepath.Join(f.workdir, "elsewhere", "dir.js"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.workdir, ".opencode", "plugins")
+	for name, target := range map[string]string{
+		"link-file.js": filepath.Join(f.workdir, "elsewhere", "real.js"),
+		"link-dir.js":  filepath.Join(f.workdir, "elsewhere", "dir.js"),
+		"dangling.js":  filepath.Join(f.workdir, "elsewhere", "missing.js"),
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skip("symbolic links are not available")
+		}
+	}
+	l, err := Plan(agent.OpenCode, opencodeCfg(nil, []string{"plain"}), f.project, f.workdir)
+	// Some of the loaded plugins are listed and some are not: the error
+	// names every configured one.
+	if err == nil {
+		t.Fatalf("launch = %+v", l)
+	}
+	msg := err.Error()
+	list := msg[strings.Index(msg, "also configures ")+len("also configures "):]
+	list = list[:strings.Index(list, ". List all")]
+	// plain is listed, so it is not among the others. ".js" is a plugin with
+	// an empty name; .hidden.js and .hidden.ts share a name.
+	if want := ", .hidden, in-plugin, link-file, ts"; list != want {
+		t.Errorf("configured but not listed: %q, want %q", list, want)
+	}
+}
+
 var opencodeAllPlugins = []string{"./nothing.js", "@scope/pkg-r", "file:///x/p.js", "pkg-a", "pkg-t", "proj-dir", "repo-dir"}
 
 func TestOpenCodePluginsEmptyIsPure(t *testing.T) {
@@ -212,10 +257,21 @@ func TestOpenCodePluginsSomeListedStopsTheLaunch(t *testing.T) {
 	}
 }
 
+// A listed plugin that matches nothing configured is ignored, and --pure
+// still turns off whatever comes from a place ccodolo does not read.
 func TestOpenCodePluginsWithNothingConfigured(t *testing.T) {
 	f := newFixture(t)
 	l := f.plan(t, agent.OpenCode, opencodeCfg(nil, []string{"pkg-a"}))
-	if len(l.Args) != 0 || len(l.Notices) != 1 {
+	if !hasArg(l.Args, "--pure") || len(l.Notices) != 1 {
+		t.Errorf("launch = %+v", l)
+	}
+}
+
+// plugins = [] is --pure whatever ccodolo finds in the config files.
+func TestOpenCodePluginsEmptyIsPureWithNothingConfigured(t *testing.T) {
+	f := newFixture(t)
+	l := f.plan(t, agent.OpenCode, opencodeCfg(nil, []string{}))
+	if !hasArg(l.Args, "--pure") {
 		t.Errorf("launch = %+v", l)
 	}
 }

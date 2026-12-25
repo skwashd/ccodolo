@@ -38,14 +38,10 @@ func planClaude(in *input) (Launch, error) {
 	on := connectorsOn(cfg)
 
 	// Account connectors.
-	ch, err := editJSON(filepath.Join(claudeDir, "settings.json"), func(doc map[string]any) ([]string, error) {
+	if err := l.planJSON(filepath.Join(claudeDir, "settings.json"), func(doc map[string]any) ([]string, error) {
 		return nil, claudeConnectorKeys(doc, on)
-	})
-	if err != nil {
+	}); err != nil {
 		return Launch{}, err
-	}
-	if ch != nil {
-		l.Changes = append(l.Changes, *ch)
 	}
 	if !on {
 		if creds := filepath.Join(claudeDir, ".credentials.json"); fileExists(creds) {
@@ -62,15 +58,11 @@ func planClaude(in *input) (Launch, error) {
 		for _, name := range selectedServers(cfg) {
 			servers[name] = claudeServer(cfg.MCPServers[name])
 		}
-		ch, err := editJSON(mcpFile, func(doc map[string]any) ([]string, error) {
+		if err := l.planJSON(mcpFile, func(doc map[string]any) ([]string, error) {
 			removed := removedKeys(doc["mcpServers"], servers)
 			return removed, setKey(doc, "mcpServers", servers)
-		})
-		if err != nil {
+		}); err != nil {
 			return Launch{}, err
-		}
-		if ch != nil {
-			l.Changes = append(l.Changes, *ch)
 		}
 		// One token: the space form is variadic and swallows a prompt.
 		l.Args = append(l.Args, "--mcp-config="+claudeMCPContainerPath)
@@ -91,6 +83,17 @@ func planClaude(in *input) (Launch, error) {
 		}
 	}
 
+	if cfg.Plugins == nil && cfg.MCP != nil && on {
+		// Strict mode, which also skips plugin servers, is not used here, and
+		// the deny list names no plugin server.
+		known, err := claudeKnownPlugins(in)
+		if err != nil {
+			return Launch{}, err
+		}
+		if len(known) > 0 {
+			l.Notices = append(l.Notices, fmt.Sprintf("claude plugins %s are installed or enabled and load their own MCP servers, which mcp does not limit while account_connectors is true. Set plugins to choose which ones load", strings.Join(known, ", ")))
+		}
+	}
 	if cfg.Plugins != nil {
 		enabled, notices, err := claudePlugins(in)
 		if err != nil {
@@ -101,8 +104,13 @@ func planClaude(in *input) (Launch, error) {
 			flagSettings["enabledPlugins"] = enabled
 		}
 		// Plugins synced from the account are unknown by name, so sync is
-		// off unless one is listed.
-		if !slices.ContainsFunc(cfg.Plugins, func(p string) bool { return strings.HasSuffix(p, syncedSuffix) }) {
+		// off unless one is listed. When one is, sync must be on: with
+		// account_connectors off the project's settings.json says false,
+		// and the plugin would never load.
+		if slices.ContainsFunc(cfg.Plugins, func(p string) bool { return strings.HasSuffix(p, syncedSuffix) }) {
+			flagSettings["syncClaudeAiPlugins"] = true
+			l.Notices = append(l.Notices, "a plugin listed as <name>@synced turns plugin sync on for this launch. Other plugins synced from your claude.ai account, which ccodolo does not know by name, may load too (untested)")
+		} else {
 			flagSettings["syncClaudeAiPlugins"] = false
 		}
 	}

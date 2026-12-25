@@ -73,7 +73,7 @@ func readTOMLObject(path string) (doc map[string]any, exists bool, err error) {
 // changes the parsed document, and nil when the file already holds what the
 // config asks for. Keys edit leaves alone are written back as they were;
 // comments and key order are not kept (the backup keeps them).
-func editTOML(path string, edit func(doc map[string]any) (removed []string, err error)) (*FileChange, error) {
+func editTOML(path string, edit editFunc) (*FileChange, error) {
 	doc, exists, err := readTOMLObject(path)
 	if err != nil {
 		return nil, err

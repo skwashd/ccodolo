@@ -146,17 +146,17 @@ func checkNameChars(path, name string) error {
 // values, so a file the agent reformatted, or whose keys it reordered, is not
 // a change. Every key edit leaves alone is written back as it was. edit
 // returns the servers it removed, if any. A nil change means leave the file.
-func editJSON(path string, edit func(doc map[string]any) (removed []string, err error)) (*FileChange, error) {
+func editJSON(path string, edit editFunc) (*FileChange, error) {
 	return editObject(path, false, edit)
 }
 
 // editJSONC is editJSON for a file that may hold comments and trailing
 // commas. They are lost when the file is rewritten; the backup keeps them.
-func editJSONC(path string, edit func(doc map[string]any) (removed []string, err error)) (*FileChange, error) {
+func editJSONC(path string, edit editFunc) (*FileChange, error) {
 	return editObject(path, true, edit)
 }
 
-func editObject(path string, jsonc bool, edit func(doc map[string]any) (removed []string, err error)) (*FileChange, error) {
+func editObject(path string, jsonc bool, edit editFunc) (*FileChange, error) {
 	doc, exists, err := readObject(path, jsonc)
 	if err != nil {
 		return nil, err

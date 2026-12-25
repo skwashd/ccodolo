@@ -544,3 +544,103 @@ func checkOpenCode(t *testing.T, l Launch, c combo) {
 		t.Errorf("OPENCODE_CONFIG_CONTENT reserved = %v, mcp = %v", got, c.mcp)
 	}
 }
+
+// An image build takes minutes, and a running session may write the agent's
+// files in that time. Apply starts from the file as it is then: what the
+// session added stays, and what Plan found fine is checked again.
+func TestApplyStartsFromTheFileAsItIsThen(t *testing.T) {
+	cfg := claudeCfg([]string{"local"}, nil, nil)
+
+	t.Run("a change Plan computed does not revert a key added since", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(t, "project", ".claude/settings.json", `{"theme":"light"}`)
+		l := f.plan(t, agent.Claude, cfg)
+		if len(l.Changes) == 0 {
+			t.Fatal("Plan found nothing to change")
+		}
+		f.write(t, "project", ".claude/settings.json", `{"theme":"light","model":"opus"}`)
+		apply(t, l)
+		got := f.read(t, ".claude/settings.json")
+		if !strings.Contains(got, `"model": "opus"`) || !strings.Contains(got, "disableClaudeAiConnectors") {
+			t.Errorf("settings.json = %s", got)
+		}
+	})
+
+	t.Run("a file Plan found fine is fixed when it changed since", func(t *testing.T) {
+		f := newFixture(t)
+		apply(t, f.plan(t, agent.Claude, cfg))
+		l := f.plan(t, agent.Claude, cfg)
+		if len(l.Changes) != 0 {
+			t.Fatalf("changes = %v", l.Changes)
+		}
+		// A session turns the connectors back on and adds a server by hand.
+		f.write(t, "project", ".claude/settings.json", `{"disableClaudeAiConnectors":false,"syncClaudeAiPlugins":true}`)
+		f.write(t, "project", ".claude/ccodolo-mcp.json", `{"mcpServers":{"hand-added":{"command":"x"}}}`)
+		var out bytes.Buffer
+		l.Out = &out
+		if err := l.Apply(testNow); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.read(t, ".claude/settings.json"); !strings.Contains(got, `"disableClaudeAiConnectors": true`) {
+			t.Errorf("settings.json = %s", got)
+		}
+		got := f.read(t, ".claude/ccodolo-mcp.json")
+		if strings.Contains(got, "hand-added") || !strings.Contains(got, `"local"`) {
+			t.Errorf("ccodolo-mcp.json = %s", got)
+		}
+		if !strings.Contains(out.String(), "removed servers: hand-added") {
+			t.Errorf("Apply printed %q", out.String())
+		}
+		if len(backups(t, f.project)) != 2 {
+			t.Errorf("backups = %v", backups(t, f.project))
+		}
+	})
+
+	t.Run("a second launch changes nothing and makes no backup", func(t *testing.T) {
+		f := newFixture(t)
+		apply(t, f.plan(t, agent.Claude, cfg))
+		apply(t, f.plan(t, agent.Claude, cfg))
+		if b := backups(t, f.project); len(b) != 0 {
+			t.Errorf("backups = %v", b)
+		}
+	})
+
+	t.Run("a file that no longer parses stops Apply and nothing is written", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(t, "project", ".claude/settings.json", `{"theme":"light"}`)
+		l := f.plan(t, agent.Claude, cfg)
+		broken := f.write(t, "project", ".claude/ccodolo-mcp.json", `{"mcpServers": {`)
+		l.Out = &bytes.Buffer{}
+		err := l.Apply(testNow)
+		if err == nil || !strings.Contains(err.Error(), broken) {
+			t.Fatalf("err = %v", err)
+		}
+		if got := f.read(t, ".claude/settings.json"); got != `{"theme":"light"}` {
+			t.Errorf("settings.json was written: %s", got)
+		}
+		if b := backups(t, f.project); len(b) != 0 {
+			t.Errorf("backups = %v", b)
+		}
+	})
+
+	t.Run("Codex TOML too", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(t, "project", ".codex/config.toml", "model = \"a\"\n")
+		l := f.plan(t, agent.Codex, &config.Config{Agent: "codex", MCP: []string{"local"}, MCPServers: servers()})
+		f.write(t, "project", ".codex/config.toml", "model = \"b\"\n")
+		apply(t, l)
+		got := f.read(t, ".codex/config.toml")
+		if !strings.Contains(got, `model = "b"`) || !strings.Contains(got, "local") {
+			t.Errorf("config.toml = %s", got)
+		}
+	})
+}
+
+// Plan still reports an unreadable file, so the error comes before the build.
+func TestPlanStillReportsAnUnreadableFile(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "project", ".claude/settings.json", `{nope`)
+	if _, err := Plan(agent.Claude, claudeCfg([]string{"local"}, nil, nil), f.project, f.workdir); err == nil {
+		t.Error("want an error")
+	}
+}

@@ -57,18 +57,14 @@ func planCopilot(in *input) (Launch, error) {
 		for _, name := range selectedServers(cfg) {
 			servers[name] = copilotServer(cfg.MCPServers[name])
 		}
-		ch, err := editJSONC(filepath.Join(copilotDir, "mcp-config.json"), func(doc map[string]any) ([]string, error) {
+		if err := l.planJSONC(filepath.Join(copilotDir, "mcp-config.json"), func(doc map[string]any) ([]string, error) {
 			if _, has := doc["mcpServers"]; !has && len(servers) == 0 {
 				return nil, nil
 			}
 			removed := removedKeys(doc["mcpServers"], servers)
 			return removed, setKey(doc, "mcpServers", servers)
-		})
-		if err != nil {
+		}); err != nil {
 			return Launch{}, err
-		}
-		if ch != nil {
-			l.Changes = append(l.Changes, *ch)
 		}
 	}
 

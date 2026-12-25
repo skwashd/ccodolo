@@ -95,7 +95,7 @@ func planCodex(in *input) (Launch, error) {
 		l.Notices = append(l.Notices, fmt.Sprintf("codex plugins %s are enabled and load their own MCP servers, which mcp does not limit. Set plugins to choose which ones load", strings.Join(enabled, ", ")))
 	}
 
-	ch, err := editTOML(cfgPath, func(doc map[string]any) ([]string, error) {
+	if err := l.planTOML(cfgPath, func(doc map[string]any) ([]string, error) {
 		var removed []string
 		if cfg.MCP != nil {
 			removed = removedKeys(doc["mcp_servers"], servers)
@@ -111,12 +111,8 @@ func planCodex(in *input) (Launch, error) {
 			}
 		}
 		return removed, nil
-	})
-	if err != nil {
+	}); err != nil {
 		return Launch{}, err
-	}
-	if ch != nil {
-		l.Changes = append(l.Changes, *ch)
 	}
 	l.Args = append(l.Args, mcpArgs...)
 	l.Args = append(l.Args, pluginArgs...)

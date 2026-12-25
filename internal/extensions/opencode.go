@@ -31,9 +31,9 @@ const opencodeConfigContent = "OPENCODE_CONFIG_CONTENT"
 //     config and a managed config directory come later still). The variable holds server names only, never a value.
 //   - plugins: OpenCode adds up the plugins every config file and plugin
 //     directory names, so a list cannot remove one. --pure turns every
-//     external plugin off. [] is --pure. A list is --pure when none of the
-//     configured plugins is listed, nothing when all are, and an error when
-//     only some are.
+//     external plugin off. [] is --pure, always. A list is --pure when none of
+//     the configured plugins is listed (or none is configured), nothing when
+//     all are, and an error when only some are.
 func planOpenCode(in *input) (Launch, error) {
 	cfg := in.cfg
 	var l Launch
@@ -78,18 +78,14 @@ func planOpenCode(in *input) (Launch, error) {
 		for _, name := range selectedServers(cfg) {
 			servers[name] = opencodeServer(cfg.MCPServers[name])
 		}
-		ch, err := editJSONC(projectFile, func(doc map[string]any) ([]string, error) {
+		if err := l.planJSONC(projectFile, func(doc map[string]any) ([]string, error) {
 			if _, has := doc["mcp"]; !has && len(servers) == 0 {
 				return nil, nil
 			}
 			removed := removedKeys(doc["mcp"], servers)
 			return removed, setKey(doc, "mcp", servers)
-		})
-		if err != nil {
+		}); err != nil {
 			return Launch{}, err
-		}
-		if ch != nil {
-			l.Changes = append(l.Changes, *ch)
 		}
 
 		if len(repoServers) > 0 {
@@ -123,11 +119,15 @@ func planOpenCode(in *input) (Launch, error) {
 			}
 		}
 		switch {
-		case len(configured) == 0, len(unlisted) == 0:
-			// Nothing configured, or everything configured is listed: the
-			// plugins that load are the ones listed.
 		case len(unlisted) == len(configured):
+			// [], or none of the configured plugins is listed (also when
+			// nothing is configured that ccodolo can see): a plugin may
+			// come from a place ccodolo does not read, and --pure turns
+			// every external plugin off.
 			l.Args = append(l.Args, "--pure")
+		case len(unlisted) == 0:
+			// Everything configured is listed: the plugins that load are the
+			// ones listed.
 		default:
 			return Launch{}, fmt.Errorf("opencode cannot load only some of its plugins: its config files and plugin directories add up, and --pure turns all of them off. plugins lists %s but opencode also configures %s. List all of them, or none, or remove the others from their config files", strings.Join(slices.DeleteFunc(slices.Clone(listed), func(n string) bool { return !slices.Contains(configured, n) }), ", "), strings.Join(unlisted, ", "))
 		}
@@ -244,13 +244,28 @@ func opencodeConfiguredPlugins(in *input, project opencodeFile, repoFiles []open
 				return nil, err
 			}
 			for _, e := range entries {
-				if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				if opencodeLoadsPluginFile(filepath.Join(base, d), e) {
 					set[strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))] = true
 				}
 			}
 		}
 	}
 	return slices.Sorted(maps.Keys(set)), nil
+}
+
+// opencodeLoadsPluginFile reports whether OpenCode loads this entry of the
+// plugin or plugins directory dir. OpenCode 1.19.6 globs
+// "{plugin,plugins}/*.{ts,js}" with dot files and symbolic links included
+// (tested): so a file, hidden or not, whose name ends in .ts or .js, or a
+// link to one, and nothing else. Not loaded: a subdirectory or an index file
+// in one, .mjs, .cjs, .tsx, .JS and other files, a link to a directory, a
+// dangling link.
+func opencodeLoadsPluginFile(dir string, e fs.DirEntry) bool {
+	if ext := filepath.Ext(e.Name()); ext != ".ts" && ext != ".js" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, e.Name()))
+	return err == nil && !info.IsDir()
 }
 
 // opencodePluginName strips the version from an npm plugin entry. File

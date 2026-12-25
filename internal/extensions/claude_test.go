@@ -218,11 +218,36 @@ func TestClaudeSyncedPlugin(t *testing.T) {
 	if s["enabledPlugins"].(map[string]any)["notes@synced"] != true {
 		t.Errorf("settings = %v", s)
 	}
-	if _, set := s["syncClaudeAiPlugins"]; set {
-		t.Errorf("sync must stay as the settings file has it when a synced plugin is listed: %v", s)
+	// With account_connectors off the project's settings.json says
+	// syncClaudeAiPlugins = false, and nothing else turns it back on.
+	if s["syncClaudeAiPlugins"] != true {
+		t.Errorf("sync must be on for a listed synced plugin: %v", s)
 	}
-	if len(l.Notices) != 0 {
+	if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "untested") {
 		t.Errorf("notices = %v", l.Notices)
+	}
+}
+
+// With account_connectors = true and mcp set, strict mode is not used, so
+// the servers of the plugins that load keep loading, and the user is told.
+func TestClaudeConnectorsModeNoticeForPluginServers(t *testing.T) {
+	f := claudePluginFixture(t)
+	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, boolp(true)))
+	if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "p1@mk") || !strings.Contains(l.Notices[0], "mcp does not limit") {
+		t.Errorf("notices = %v", l.Notices)
+	}
+	// No notice when plugins is set (the user chose), when strict mode
+	// blocks plugin servers, or when mcp is unset.
+	for name, cfg := range map[string]*config.Config{
+		"plugins set": claudeCfg([]string{"local"}, []string{"p1@mk"}, boolp(true)),
+		"strict mode": claudeCfg([]string{"local"}, nil, nil),
+		"mcp unset":   claudeCfg(nil, nil, boolp(true)),
+	} {
+		for _, n := range f.plan(t, agent.Claude, cfg).Notices {
+			if strings.Contains(n, "load their own MCP servers") {
+				t.Errorf("%s: notices = %v", name, n)
+			}
+		}
 	}
 }
 
