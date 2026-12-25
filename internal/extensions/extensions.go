@@ -107,7 +107,15 @@ func Plan(a agent.Agent, cfg *config.Config, projectPath, workdir string) (Launc
 	in := &input{cfg: cfg, projectPath: projectPath, workdir: workdir}
 	p, ok := planners[a]
 	if !ok {
-		return Launch{}, fmt.Errorf("no mcp or plugins support for agent %s", a)
+		// An agent with no planner launches as before, unless a key asks for
+		// something it cannot enforce.
+		switch {
+		case cfg.MCP != nil:
+			return Launch{}, fmt.Errorf("%s cannot enforce mcp. Remove mcp from ccodolo.toml, or use an agent that supports it", a)
+		case cfg.Plugins != nil:
+			return Launch{}, fmt.Errorf("%s cannot enforce plugins. Remove plugins from ccodolo.toml, or use an agent that supports it", a)
+		}
+		return Launch{NeedVars: neededVars(cfg)}, nil
 	}
 	l, err := p(in)
 	if err != nil {

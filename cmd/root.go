@@ -357,6 +357,12 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		if err := ext.CheckUserArgs(args); err != nil {
 			return err
 		}
+		// A name from [environment] or passthrough_vars that ccodolo sets
+		// itself is known now, so it stops the launch before the build. The
+		// names of fetched secrets, and the warnings, come after it.
+		if _, err := ext.CheckVars(cfg, nil, func(string) bool { return true }); err != nil {
+			return fmt.Errorf("mcp, plugins or account_connectors: %w", err)
+		}
 		reportLaunch(os.Stderr, ext)
 		warnRunningSessions(os.Stderr, rt, flagProject, ext)
 	}

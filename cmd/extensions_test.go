@@ -272,3 +272,160 @@ func TestRunningSessionWarning(t *testing.T) {
 		t.Errorf("listed %d times with no file to change", rec.listed)
 	}
 }
+
+// Each error in the table of the spec's "Errors and edge cases" that can be
+// raised before the build is raised before the build. (The ones that need the
+// fetched secrets, or write a file, run after it: see
+// TestFailedBuildLeavesFilesUntouched and TestSecretNameClashStopsAfterBuild.)
+func TestEveryPlanErrorComesBeforeBuild(t *testing.T) {
+	const remote = "\n[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp\"\n"
+	const local = "\n[mcp_servers.local]\ncommand = \"uvx\"\n"
+	for _, tc := range []struct {
+		name    string
+		project string
+		files   map[string]string // relative to the project directory ("p:") or the repository ("r:")
+		want    string
+	}{
+		{"server with command and url", "mcp = [\"x\"]\n[mcp_servers.x]\ncommand = \"a\"\nurl = \"https://x\"\n", nil, "mcp_servers.x"},
+		{"server with neither", "mcp = [\"x\"]\n[mcp_servers.x]\nargs = [\"a\"]\n", nil, "mcp_servers.x"},
+		{"variable reference in env", "mcp = [\"x\"]\n[mcp_servers.x]\ncommand = \"a\"\n[mcp_servers.x.env]\nA = \"${TOKEN}\"\n", nil, "env_vars"},
+		{"literal Authorization header", "mcp = [\"x\"]\n[mcp_servers.x]\nurl = \"https://x\"\n[mcp_servers.x.headers]\nAuthorization = \"Bearer abc\"\n", nil, "bearer_token_env"},
+		{"both opencode config files", "agent = \"opencode\"\nmcp = [\"local\"]\n" + local, map[string]string{"p:.opencode/opencode.json": "{}", "p:.opencode/opencode.jsonc": "{}"}, "opencode.jsonc"},
+		{"codex repository server with a listed name", "agent = \"codex\"\nmcp = [\"remote\"]\n" + remote, map[string]string{"r:.codex/config.toml": "[mcp_servers.remote]\nurl = \"https://other\"\n"}, `"remote"`},
+		{"copilot repository server with a listed name", "agent = \"copilot\"\nmcp = [\"remote\"]\n" + remote, map[string]string{"r:.mcp.json": `{"mcpServers":{"remote":{"url":"https://other"}}}`}, `"remote"`},
+		{"opencode repository server with a listed name", "agent = \"opencode\"\nmcp = [\"remote\"]\n" + remote, map[string]string{"r:opencode.json": `{"mcp":{"remote":{"type":"remote","url":"https://other"}}}`}, `"remote"`},
+		{"OPENCODE_CONFIG_CONTENT in environment", "agent = \"opencode\"\nmcp = [\"local\"]\n" + local + "[environment]\nOPENCODE_CONFIG_CONTENT = \"{}\"\n", nil, "OPENCODE_CONFIG_CONTENT"},
+		{"OPENCODE_CONFIG_CONTENT in passthrough_vars", "agent = \"opencode\"\nmcp = [\"local\"]\npassthrough_vars = [\"OPENCODE_CONFIG_CONTENT\"]\n" + local, nil, "OPENCODE_CONFIG_CONTENT"},
+		{"opencode file with a variable reference", "agent = \"opencode\"\nmcp = [\"local\"]\n" + local, map[string]string{"r:opencode.json": `{"m{env:NOPE}cp":{}}`}, "opencode.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, projectPath := setupLaunch(t, "", tc.project)
+			for k, content := range tc.files {
+				dir := projectPath
+				if strings.HasPrefix(k, "r:") {
+					dir = flagWorkdir
+				}
+				p := filepath.Join(dir, filepath.FromSlash(k[2:]))
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := runRoot(rootCmd, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to contain %q", err, tc.want)
+			}
+			if slices.Contains(rec.calls, "build") || slices.Contains(rec.calls, "run") {
+				t.Errorf("calls = %v: the error must come before the build", rec.calls)
+			}
+		})
+	}
+}
+
+// A secret named like a variable ccodolo sets stops the launch after the
+// image build and the fetch, and before any file changes.
+func TestSecretNameClashStopsAfterBuild(t *testing.T) {
+	rec, projectPath := setupLaunch(t, globalWithSecrets, "agent = \"opencode\"\nmcp = [\"local\"]\n\n[mcp_servers.local]\ncommand = \"uvx\"\n")
+	rec.resolved = []secrets.Var{{Name: "OPENCODE_CONFIG_CONTENT", Value: "marker-value-for-the-test"}}
+	err := runRoot(rootCmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "OPENCODE_CONFIG_CONTENT") || strings.Contains(err.Error(), "marker-value-for-the-test") {
+		t.Fatalf("error = %v", err)
+	}
+	if slices.Contains(rec.calls, "run") {
+		t.Errorf("calls = %v", rec.calls)
+	}
+	if exists(filepath.Join(projectPath, ".opencode", "opencode.json")) {
+		t.Error("a config file was written before the check")
+	}
+}
+
+// snapshot maps each file below the directories to its content.
+func snapshot(t *testing.T, dirs ...string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, dir := range dirs {
+		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(p)
+			out[p] = string(data)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// A failed image build leaves every file of the project and of the
+// repository as it was, for every agent: files change only after the build.
+func TestFailedBuildLeavesEveryAgentsFilesUntouched(t *testing.T) {
+	for _, tc := range []struct {
+		agent    string
+		plugins  bool
+		existing map[string]string // agent files in the project directory
+		repo     map[string]string // files in the repository
+	}{
+		{"claude", true, map[string]string{".claude/settings.json": `{"model":"opus"}`}, nil},
+		{"codex", true, map[string]string{".codex/config.toml": "model = \"x\"\n"}, nil},
+		{"copilot", true, map[string]string{".copilot/mcp-config.json": `{"mcpServers":{"old":{"type":"local","command":"x"}}}`}, nil},
+		{"opencode", true, map[string]string{".opencode/opencode.json": `{"mcp":{"old":{"type":"local","command":["x"]}}}`}, nil},
+		{"kiro", false, map[string]string{".kiro/settings/mcp.json": `{"mcpServers":{"old":{"command":"x"}}}`}, map[string]string{".kiro/settings/mcp.json": `{"mcpServers":{"repo":{"command":"x"}}}`}},
+		{"antigravity", false, map[string]string{".gemini/config/mcp_config.json": `{"mcpServers":{"old":{"command":"x"}}}`}, map[string]string{".agents/mcp_config.json": `{"mcpServers":{"repo":{"command":"x"}}}`}},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			toml := "agent = \"" + tc.agent + "\"\nmcp = [\"local\"]\n"
+			if tc.plugins {
+				toml += "plugins = []\n"
+			}
+			toml += "\n[mcp_servers.local]\ncommand = \"uvx\"\n"
+			rec, projectPath := setupLaunch(t, "", toml)
+			for rel, content := range tc.existing {
+				p := filepath.Join(projectPath, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for rel, content := range tc.repo {
+				p := filepath.Join(flagWorkdir, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// --build-only makes the directories and the agent's own setup
+			// files, and plans nothing. What it leaves is the baseline.
+			flagBuildOnly = true
+			if err := runRoot(rootCmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			flagBuildOnly = false
+			before := snapshot(t, projectPath, flagWorkdir)
+
+			dockerBuild = func(docker.Runtime, *config.Config, string, string, bool) (string, error) {
+				rec.calls = append(rec.calls, "build")
+				return "", errors.New("build failed")
+			}
+			if err := runRoot(rootCmd, nil); err == nil || !strings.Contains(err.Error(), "build failed") {
+				t.Fatalf("error = %v, want the build error", err)
+			}
+			if after := snapshot(t, projectPath, flagWorkdir); !reflect.DeepEqual(before, after) {
+				for p := range after {
+					if before[p] != after[p] {
+						t.Errorf("%s changed or appeared", p)
+					}
+				}
+				t.Error("a failed build changed files")
+			}
+		})
+	}
+}

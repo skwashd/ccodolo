@@ -204,6 +204,10 @@ func TestNothingSetOnlyTurnsConnectorsOff(t *testing.T) {
 				t.Errorf("%s: unexpected change %s", a, c.Path)
 			}
 		}
+		wantArgs := map[agent.Agent][]string{agent.Codex: {"--disable", "apps"}, agent.Copilot: {"--disable-builtin-mcps"}}[a]
+		if !slices.Equal(l.Args, wantArgs) {
+			t.Errorf("%s: args = %v, want %v", a, l.Args, wantArgs)
+		}
 	}
 }
 
@@ -234,13 +238,15 @@ func TestMarkerSecretNeverWritten(t *testing.T) {
 			t.Setenv("GITHUB_TOKEN", markerValue)
 			t.Setenv("API_KEY", markerValue)
 			t.Setenv("AWS_PROFILE", markerValue)
+			t.Setenv("VAULT_TOKEN", markerValue) // supplied by a fake secrets source: ccodolo is given the name only
 			f := comboFixture(t)
 			cfg := &config.Config{
 				Agent: string(a), AccountConnectors: boolp(false),
 				PassthroughVars: []string{"GITHUB_TOKEN", "API_KEY", "AWS_PROFILE"},
 				MCPServers:      servers(),
 			}
-			cfg.MCP, cfg.Plugins = []string{"local", "remote"}, []string{"p1@mk"}
+			cfg.MCPServers["vaulted"] = config.MCPServer{URL: "https://vault.example.com/mcp", BearerTokenEnv: "VAULT_TOKEN"}
+			cfg.MCP, cfg.Plugins = []string{"local", "remote", "vaulted"}, []string{"p1@mk"}
 			switch a {
 			case agent.Kiro:
 				cfg.Plugins = nil
@@ -262,23 +268,25 @@ func TestMarkerSecretNeverWritten(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			vars, err := l.CheckVars(cfg, nil, func(string) bool { return true })
+			vars, err := l.CheckVars(cfg, []string{"VAULT_TOKEN"}, func(string) bool { return true })
 			if err != nil {
 				t.Fatal(err)
 			}
-			text := strings.Join(l.Args, "\n") + out.String() + strings.Join(vars, "\n") + fmt.Sprint(l.Env)
-			err = filepath.WalkDir(f.project, func(p string, d os.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
+			text := strings.Join(l.Args, "\n") + strings.Join(l2.Args, "\n") + out.String() + strings.Join(vars, "\n") + strings.Join(l.Notices, "\n") + strings.Join(l.Warnings, "\n") + fmt.Sprint(l.Env, l2.Env, l.Mounts)
+			for _, dir := range []string{f.project, f.workdir} {
+				err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
+						return err
+					}
+					data, err := os.ReadFile(p)
+					if bytes.Contains(data, []byte(markerValue)) {
+						t.Errorf("%s holds the marker value", p)
+					}
 					return err
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
-				data, err := os.ReadFile(p)
-				if bytes.Contains(data, []byte(markerValue)) {
-					t.Errorf("%s holds the marker value", p)
-				}
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
 			}
 			if strings.Contains(text, markerValue) {
 				t.Errorf("an argument or message holds the marker value:\n%s", text)

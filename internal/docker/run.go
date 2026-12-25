@@ -38,8 +38,7 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 	if err != nil {
 		return fmt.Errorf("getting home directory: %w", err)
 	}
-	workdirBase := filepath.Base(workdir)
-	containerWorkspace := fmt.Sprintf("/workspace/%s/%s", project, workdirBase)
+	containerWorkspace := WorkspacePath(project, workdir)
 	name := containerName(project, workdir, time.Now())
 
 	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, secrets.Names(secretVars), extraArgs)
@@ -521,4 +520,11 @@ func Exec(rt Runtime, project, workdir string) error {
 	fmt.Fprintf(os.Stderr, "Attaching to container: %s\n", match.ID)
 	setTerminalTitle(project)
 	return execCLI(rt, []string{"exec", "-it", match.ID, "/bin/zsh"}, nil)
+}
+
+// WorkspacePath is where Run mounts the working directory in the container.
+// The covers for Kiro and Antigravity (internal/extensions) mount over files
+// below it.
+func WorkspacePath(project, workdir string) string {
+	return fmt.Sprintf("/workspace/%s/%s", project, filepath.Base(workdir))
 }
