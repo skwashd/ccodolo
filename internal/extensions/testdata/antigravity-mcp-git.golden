@@ -1,0 +1,20 @@
+args:
+env: GIT_CONFIG_COUNT=4
+env: GIT_CONFIG_KEY_0=core.attributesFile
+env: GIT_CONFIG_KEY_1=filter.ccodolo-cover.clean
+env: GIT_CONFIG_KEY_2=filter.ccodolo-cover.smudge
+env: GIT_CONFIG_KEY_3=filter.ccodolo-cover.required
+env: GIT_CONFIG_VALUE_0=/etc/ccodolo/covers/attributes
+env: GIT_CONFIG_VALUE_1=if [ "$(pwd -P)" = '/workspace/<project>/<workdir>' ]; then cat >/dev/null; cat '/etc/ccodolo/covers/original/mcp_config.json'; else cat; fi
+env: GIT_CONFIG_VALUE_2=cat
+env: GIT_CONFIG_VALUE_3=true
+mount: <project>/covers/antigravity/empty.json -> /workspace/<project>/<workdir>/.agents/mcp_config.json (readonly=true)
+mount: <workdir>/.agents -> /etc/ccodolo/covers/original (readonly=true)
+mount: <project>/covers/antigravity/attributes -> /etc/ccodolo/covers/attributes (readonly=true)
+static <project>/covers/antigravity/empty.json:
+{
+  "mcpServers": {}
+}
+static <project>/covers/antigravity/attributes:
+.agents/mcp_config.json filter=ccodolo-cover
+notice: .agents/mcp_config.json in the repository is covered by an empty server list, so its servers do not load; git in the container keeps recording the real file. If the host replaces the file (git pull does), the cover is gone until the next launch

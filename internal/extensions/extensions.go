@@ -85,14 +85,15 @@ type input struct {
 	workdir     string
 }
 
-// planners lists the agents that can enforce mcp and plugins. Agents not in
-// it launch only when neither key is set: see unsupported.
+// planners lists the agents that render mcp and plugins. An agent that cannot
+// enforce a key stops the launch from its own planner.
 var planners = map[agent.Agent]planner{
-	agent.Claude:   planClaude,
-	agent.Codex:    planCodex,
-	agent.Copilot:  planCopilot,
-	agent.OpenCode: planOpenCode,
-	agent.Kiro:     planKiro,
+	agent.Claude:      planClaude,
+	agent.Codex:       planCodex,
+	agent.Copilot:     planCopilot,
+	agent.OpenCode:    planOpenCode,
+	agent.Kiro:        planKiro,
+	agent.Antigravity: planAntigravity,
 }
 
 // Plan reads the config and the agent's files and returns the launch, or an
@@ -106,7 +107,7 @@ func Plan(a agent.Agent, cfg *config.Config, projectPath, workdir string) (Launc
 	in := &input{cfg: cfg, projectPath: projectPath, workdir: workdir}
 	p, ok := planners[a]
 	if !ok {
-		return Launch{}, unsupported(a, cfg)
+		return Launch{}, fmt.Errorf("no mcp or plugins support for agent %s", a)
 	}
 	l, err := p(in)
 	if err != nil {
@@ -114,20 +115,6 @@ func Plan(a agent.Agent, cfg *config.Config, projectPath, workdir string) (Launc
 	}
 	l.NeedVars = neededVars(cfg)
 	return l, nil
-}
-
-// unsupported returns the error for an agent that has no renderer yet and is
-// asked for mcp or plugins, and nil when neither is set.
-func unsupported(a agent.Agent, cfg *config.Config) error {
-	for _, k := range []struct {
-		key string
-		set bool
-	}{{"mcp", cfg.MCP != nil}, {"plugins", cfg.Plugins != nil}} {
-		if k.set {
-			return fmt.Errorf("%s cannot enforce %q yet: remove it from the config, or use an agent that supports it", a, k.key)
-		}
-	}
-	return nil
 }
 
 // connectorsOn reports whether account_connectors = true.

@@ -744,34 +744,47 @@ or line break, or an object key with either reference. With `plugins` set, a
 plugin entry with a reference stops the launch too. References inside string
 values, such as `"Bearer {env:TOKEN}"`, work as before.
 
-**Kiro** has no option to skip the repository's server file, so ccodolo
-covers it: see [A covered repository file](#a-covered-repository-file). Kiro
-reads servers from `mcpServers` in `.kiro/settings/mcp.json`. ccodolo manages
-that file in the project directory, and Kiro keeps its other settings.
+**Kiro and Antigravity** have no option to skip the repository's server file,
+so ccodolo covers it: see
+[A covered repository file](#a-covered-repository-file). Kiro reads servers
+from `mcpServers` in `.kiro/settings/mcp.json`, and Antigravity from
+`mcpServers` in `.gemini/config/mcp_config.json`. ccodolo manages that file in
+the project directory, and the agent keeps its other settings.
 
 - Kiro: a local server is `command`, `args` and `env`. A remote one is `url`
   and `headers`, with no `type`. A credential is written as `${NAME}`, the
   form its docs show for `env` and `headers`. Kiro expands only variables you
   approve (the "Mcp Approved Env Vars" setting), so you may have to approve
   the names. ccodolo prints a note when a server reads a variable.
+- Antigravity: a local server is `command`, `args` and `env`. A remote one is
+  `serverUrl` and `headers`. Its docs show no way to read a variable from the
+  environment, so a selected server that sets `env_vars`, `env_headers` or
+  `bearer_token_env` stops the launch, naming the server and the variable.
+  Use a server with no variable, or another agent.
 
-Kiro can also get servers from places the cover does not reach, so `mcp` stops
-the launch when it finds them in the repository, and names the file:
+Both agents can also get servers from places the cover does not reach, so
+`mcp` stops the launch when it finds them in the repository, and names the
+file:
 
 - Kiro: `.kiro/settings/cli.json` that sets `chat.defaultAgent`, in the
   repository or in the project's own `.kiro` directory (that agent can define
   servers, and Kiro would start it instead of the default one), and `.amazonq/mcp.json` with servers (Kiro still reads
   a project's `.amazonq` folder). A repository with files in `.kiro/agents`
   gets a note: if you switch to one of those agents, its servers load.
+- Antigravity: a plugin in `.agents/plugins/<name>/` that has an
+  `mcp_config.json`.
 
-Other repository files that could add servers to Kiro may exist. ccodolo
-checks the ones above, taken from its docs and from strings in its binary. Anything else is unchecked.
+Other repository files that could add servers to these agents may exist.
+ccodolo checks the ones above, taken from the agents' docs and, for Kiro, from
+strings in its binary. Anything else is unchecked.
 
-**Kiro is documented, not tested.** It is not pinned: the image installs
-the latest release, so behaviour can change between builds. It cannot run
-without a login (`kiro-cli mcp list` stops with "not logged in"), so ccodolo's
-checks did not start it with these files. What was checked: the file format
-against the docs, and the git cover below with real git.
+**Kiro and Antigravity are documented, not tested.** They are not pinned:
+the image installs the latest release, so behaviour can change between
+builds. Neither can run without a login, so ccodolo's checks did not start
+either agent with these files. What was checked: the file formats against the
+docs (Kiro 3.14.0 and Antigravity 1.6.4 were also unpacked, and
+`antigravity mcp list` read the project-level file and accepted `serverUrl`
+and `url`), and the git cover below with real git.
 
 **Browser sign-in.** A server with a `url` and no credential fields can use
 the agent's own sign-in. ccodolo does not take part. This is untested in a
@@ -862,10 +875,11 @@ then:
 - If only some are listed, the launch stops and names both groups. List all
   of them, or none, or remove the others from their files.
 
-Kiro (powers) stops the launch when `plugins` is set, including
-`plugins = []`. Kiro's documented switch for powers, `includePowers`, exists
-only in a custom agent, which would replace Kiro's default agent. Remove
-`plugins` from the config.
+Kiro (powers) and Antigravity (plugins) stop the launch when `plugins` is set,
+including `plugins = []`. Kiro's documented switch for powers, `includePowers`,
+exists only in a custom agent, which would replace Kiro's default agent. For
+Antigravity, the docs show `agy plugin enable` and `disable` per plugin and
+no switch for all of them. Remove `plugins` from the config.
 
 A listed name that no file configures is reported and ignored. Plugin
 directories were checked by hand, not by `scripts/verify.sh agents`: OpenCode
@@ -975,12 +989,13 @@ account connectors are off. Versions are the ones ccodolo pins.
 | `copilot` | Enforced (tested on 1.0.129). Plugin servers still load unless `plugins` is set | Enforced (tested on 1.0.129) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
 | `opencode` | Enforced (tested on 1.19.6) | Only `[]`, none of the configured ones listed, or all listed (tested on 1.19.6); otherwise stops the launch | No effect |
 | `kiro` | Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover | Stops the launch | No effect |
-| `antigravity` | Stops the launch | Stops the launch | No effect |
+| `antigravity` | Same (documented, not tested). Stops the launch for a server that needs a variable | Stops the launch | No effect |
 
 ### A covered repository file
 
-Kiro reads `.kiro/settings/mcp.json` in the working directory, and has no
-option to ignore it. When `mcp` is set and the repository has that file, ccodolo
+Kiro reads `.kiro/settings/mcp.json` and Antigravity reads
+`.agents/mcp_config.json` in the working directory, and neither has an option
+to ignore it. When `mcp` is set and the repository has that file, ccodolo
 mounts an empty server list over it, read-only. Only the project's own list
 counts: the repository's is not merged.
 
@@ -1007,7 +1022,7 @@ cannot be prevented with a file mount. It was tested with a Linux bind
 mount, not in a container. The launch notice says so.
 
 Two small files, an empty list and a git attributes file, go in
-`covers/kiro/` in the project directory. ccodolo writes them just before
+`covers/<agent>/` in the project directory. ccodolo writes them just before
 the launch. They never change, so they get no backup.
 
 The launch stops, before the image build, when:
@@ -1079,7 +1094,7 @@ servers it removed.
   token that was in the original file.
 - If `mcp` is later deleted from `ccodolo.toml`, ccodolo stops managing
   the file (`ccodolo-mcp.json`, the `mcp_servers` table of Codex's
-  `config.toml`, `mcp-config.json`, the `mcp` key of OpenCode's `opencode.json` or Kiro's `.kiro/settings/mcp.json`) and leaves its last contents.
+  `config.toml`, `mcp-config.json`, the `mcp` key of OpenCode's `opencode.json`, Kiro's `.kiro/settings/mcp.json` or Antigravity's `.gemini/config/mcp_config.json`) and leaves its last contents.
 
 ### What this does and does not protect
 
@@ -1432,17 +1447,18 @@ When `mcp`, `plugins` or `account_connectors` apply, ccodolo also edits
 files in the agent's directory, for example `.claude/settings.json`,
 `.claude/ccodolo-mcp.json`, `.codex/config.toml`,
 `.copilot/mcp-config.json`, `.opencode/opencode.json`,
-`.kiro/settings/mcp.json`, and leaves `<file>.bak.<time>` backups beside
+`.kiro/settings/mcp.json` and `.gemini/config/mcp_config.json`, and leaves `<file>.bak.<time>` backups beside
 them: see [Config backups](#config-backups).
 
-For Kiro, ccodolo also writes `covers/kiro/` (an empty server list and a git
-attributes file) and mounts them read-only when it covers a repository file: see
+For Kiro and Antigravity, ccodolo also writes `covers/<agent>/` (an empty
+server list and a git attributes file) and mounts them read-only when it
+covers a repository file: see
 [A covered repository file](#a-covered-repository-file). They never change
 and get no backup.
 
 ```
 ~/.ccodolo/projects/myapp/
-└── covers/kiro/             # Kiro, when a repository file is covered
+└── covers/kiro/             # Kiro or Antigravity, when a repository file is covered
     ├── empty.json
     └── attributes
 ```
@@ -1596,6 +1612,7 @@ checks both before it builds the image.
 - **Config directory**: `.gemini/` (Antigravity reuses Gemini's settings tree at `~/.gemini/antigravity-cli/settings.json`)
 - **Setup**: Authenticate within the container on first run
 - **Documentation**: https://antigravity.google/docs
+- **Version**: the image installs the latest release, so behaviour can change between builds
 
 ### Kiro
 - **Config directory**: `.kiro/`
@@ -1705,9 +1722,9 @@ it. Reinstall the 1Password app.
 
 - **A claude.ai connector is gone after upgrading.** Account connectors are off by default. Set `account_connectors = true`: see [Account connectors](#account-connectors).
 - **`mcp names "x", which is not defined`.** Add `[mcp_servers.x]`, in the global or the project file. `ccodolo dump --project <name>` shows the merged result.
-- **`kiro cannot limit powers`.** Kiro cannot limit powers. Remove `plugins` from the config: see [Agent support](#agent-support).
+- **`<agent> cannot ... plugins`.** Kiro and Antigravity cannot limit plugins. Remove `plugins` from the config: see [Agent support](#agent-support).
 - **A launch stops on a covered file** (a symbolic link, a git `filter` attribute, git that cannot run, or `.kiro/settings/cli.json` with `chat.defaultAgent`). The error names the file and what to remove: see [A covered repository file](#a-covered-repository-file).
-- **`git switch` fails or `git status` shows `.kiro/settings/mcp.json` as modified** in a Kiro project. See [A covered repository file](#a-covered-repository-file).
+- **`git switch` fails or `git status` shows `.kiro/settings/mcp.json` as modified** in a Kiro or Antigravity project. See [A covered repository file](#a-covered-repository-file).
 - **A server does not load.** Run `/mcp` in Claude Code. Check that the variables the server reads reach the container: ccodolo warns when they do not.
 - **Restoring a config file.** Copy `<file>.bak.<time>` over the file: see [Config backups](#config-backups).
 

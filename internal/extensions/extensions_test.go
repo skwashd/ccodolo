@@ -13,44 +13,34 @@ import (
 	"github.com/skwashd/ccodolo/internal/config"
 )
 
-// enforcing lists the agents that render mcp and plugins. Each agent is added
-// when its renderer lands.
-var enforcing = map[agent.Agent]bool{agent.Claude: true, agent.Codex: true, agent.Copilot: true, agent.OpenCode: true, agent.Kiro: true}
+// planError returns what the error for this agent and combination must
+// contain, or "" when the launch is allowed. Kiro and Antigravity cannot limit
+// plugins, and Antigravity refuses a server that needs a variable (both
+// servers in the catalogue do).
+func planError(a agent.Agent, c combo) string {
+	switch {
+	case (a == agent.Kiro || a == agent.Antigravity) && c.plugins != nil:
+		return "plugins"
+	case a == agent.Antigravity && len(c.mcp) > 0:
+		return "needs the variable"
+	}
+	return ""
+}
 
-// Agents with no renderer yet fail when mcp or plugins is set, naming the
-// agent and the key, and launch when neither is.
-func TestUnsupportedAgents(t *testing.T) {
-	for _, a := range agent.All() {
-		if enforcing[a] {
-			continue
-		}
-		for _, tc := range []struct {
-			key string
-			cfg *config.Config
-		}{
-			{"mcp", &config.Config{MCP: []string{}}},
-			{"plugins", &config.Config{Plugins: []string{}}},
-		} {
+// An agent that cannot enforce a key stops the launch with an error that
+// says which key and what to do, and launches when the key is not set.
+func TestAgentsThatCannotEnforce(t *testing.T) {
+	for _, a := range []agent.Agent{agent.Kiro, agent.Antigravity} {
+		for _, plugins := range [][]string{{}, {"p1"}} {
 			f := newFixture(t)
-			_, err := Plan(a, tc.cfg, f.project, f.workdir)
-			if err == nil || !strings.Contains(err.Error(), string(a)) || !strings.Contains(err.Error(), `"`+tc.key+`"`) {
-				t.Errorf("%s with %s: err = %v", a, tc.key, err)
+			_, err := Plan(a, &config.Config{Plugins: plugins}, f.project, f.workdir)
+			if err == nil || !strings.Contains(err.Error(), string(a)) || !strings.Contains(err.Error(), "plugins") || !strings.Contains(err.Error(), "Remove plugins") {
+				t.Errorf("%s with plugins %v: err = %v", a, plugins, err)
 			}
 		}
 		f := newFixture(t)
 		if _, err := Plan(a, &config.Config{}, f.project, f.workdir); err != nil {
 			t.Errorf("%s with neither set: %v", a, err)
-		}
-	}
-}
-
-// Kiro cannot limit powers, so plugins stops the launch with what to do.
-func TestKiroCannotEnforcePlugins(t *testing.T) {
-	for _, plugins := range [][]string{{}, {"p1"}} {
-		f := newFixture(t)
-		_, err := Plan(agent.Kiro, &config.Config{Plugins: plugins}, f.project, f.workdir)
-		if err == nil || !strings.Contains(err.Error(), "kiro") || !strings.Contains(err.Error(), "plugins") || !strings.Contains(err.Error(), "Remove plugins") {
-			t.Errorf("plugins %v: err = %v", plugins, err)
 		}
 	}
 }
@@ -119,15 +109,9 @@ func TestCombinations(t *testing.T) {
 				l, err := Plan(a, cfg, f.project, f.workdir)
 				on := c.conn != nil && *c.conn
 
-				if a == agent.Kiro && c.plugins != nil {
-					if err == nil || !strings.Contains(err.Error(), "plugins") {
-						t.Fatalf("err = %v, want one about plugins", err)
-					}
-					return
-				}
-				if !enforcing[a] && (c.mcp != nil || c.plugins != nil) {
-					if err == nil {
-						t.Fatal("want an error: this agent cannot enforce mcp or plugins yet")
+				if want := planError(a, c); want != "" {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("err = %v, want one containing %q", err, want)
 					}
 					return
 				}
@@ -144,12 +128,8 @@ func TestCombinations(t *testing.T) {
 					checkCopilot(t, l, c, on)
 				case agent.OpenCode:
 					checkOpenCode(t, l, c)
-				case agent.Kiro:
+				case agent.Kiro, agent.Antigravity:
 					checkMCPFile(t, a, l, c)
-				default:
-					if len(l.Args) != 0 || len(l.Changes) != 0 {
-						t.Errorf("antigravity and kiro have no account connectors: %+v", l)
-					}
 				}
 
 				// Run it twice: writing the changes leaves nothing to change, and a
@@ -256,15 +236,17 @@ func TestMarkerSecretNeverWritten(t *testing.T) {
 			t.Setenv("AWS_PROFILE", markerValue)
 			f := comboFixture(t)
 			cfg := &config.Config{
-				Agent: string(a), AccountConnectors: boolp(!enforcing[a]),
+				Agent: string(a), AccountConnectors: boolp(false),
 				PassthroughVars: []string{"GITHUB_TOKEN", "API_KEY", "AWS_PROFILE"},
 				MCPServers:      servers(),
 			}
-			if enforcing[a] {
-				cfg.MCP, cfg.Plugins = []string{"local", "remote"}, []string{"p1@mk"}
-			}
-			if a == agent.Kiro {
+			cfg.MCP, cfg.Plugins = []string{"local", "remote"}, []string{"p1@mk"}
+			switch a {
+			case agent.Kiro:
 				cfg.Plugins = nil
+			case agent.Antigravity:
+				// It refuses a server that needs a variable, and plugins.
+				cfg.MCP, cfg.Plugins = []string{}, nil
 			}
 			l := f.plan(t, a, cfg)
 			var out bytes.Buffer
