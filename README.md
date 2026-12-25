@@ -29,6 +29,7 @@ components of the environment.
 - [Image Architecture](#image-architecture)
 - [Shell Support](#shell-support)
 - [Authentication](#authentication)
+  - [Agent logins](#agent-logins)
 - [Project Templates](#project-templates)
 - [Troubleshooting](#troubleshooting)
 - [Migrating from the Shell Script](#migrating-from-the-shell-script)
@@ -192,7 +193,9 @@ The same applies to a volume that replaced an earlier volume with the same
 path more than once, the launch mounts it more than once and the container
 fails to start. `dump` prints each copy and marks the repeats as
 `duplicate container path`. An agent that neither file sets shows as
-`default`. If the merged
+`default`. Each name in `mcp` and `plugins`, and each field of a
+server in `mcp_servers`, is marked the same way; see
+[MCP servers](#mcp-servers). If the merged
 config is invalid, `dump` still prints it, then reports the error and exits
 with a non-zero status. A project that still has an old `ccodolo.config` must
 be migrated first (see [Migration from
@@ -567,6 +570,19 @@ digits and `_`, not starting with a digit). If an Environment contains one
 of these, ccodolo stops and names it. Rename the variable in 1Password. To
 set a variable such as `PATH` inside the container, use `[environment]`.
 
+**Variables ccodolo sets.** With `mcp`, `plugins` or a covered repository file
+(see [MCP servers](#mcp-servers)), ccodolo sets a few container variables
+itself. A secret, a `passthrough_vars` entry or an `[environment]` key with one
+of these names is an error. ccodolo checks `[environment]` and
+`passthrough_vars` before the image build, and the names of fetched secrets
+after the fetch, never their values.
+
+| Variable | Set when |
+|----------|----------|
+| `OPENCODE_CONFIG_CONTENT` | The agent is `opencode` and `mcp` is set |
+| `COPILOT_PLUGIN_DIR_ONLY` | The agent is `copilot` and `plugins` is set |
+| `GIT_CONFIG_COUNT` and every `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*` | The agent is `kiro` or `antigravity` and a repository file is covered. An `[environment]` key is allowed: ccodolo adds its entries after yours. |
+
 **Any failure stops the launch.** If a source cannot be fetched, ccodolo
 does not start the container with some of its secrets missing.
 
@@ -594,6 +610,15 @@ Things to know:
   [Troubleshooting](#the-1password-apps-sdk-library-could-not-be-loaded).
 - Intel Macs: the macOS binary is universal and includes an Intel build, but
   nobody has tested it on an Intel Mac.
+
+**Share an agent login between projects.** Agent logins are a good use of
+secrets. Put each token in a 1Password Environment, list that Environment in
+the global `~/.ccodolo/ccodolo.toml`, and every project gets the login without
+a browser sign-in. The variable names are in
+[Authentication](#agent-logins). A project can use another account by
+listing its own Environment in its `[secrets]`: a project value overrides a
+global one of the same name. This needs the `ccodolo-1password` build.
+Untested: no real 1Password app was used with an agent's token.
 
 **Bitwarden is not supported.** The Bitwarden Secrets Manager SDK is not
 open source. Its
@@ -686,63 +711,56 @@ Changing `command` or `url` in the project starts the server afresh, so a
 global credential is never sent to a different server. A name cannot come
 from both `[secrets]` and `passthrough_vars`.
 
-**Servers from the repository.** For Claude Code, `mcp` blocks the servers
-the repository defines in `.mcp.json`, as well as those in the agent's own
-config. For Codex, `mcp` replaces `mcp_servers` in the project's
-`.codex/config.toml`, and blocks the servers the repository defines in its own
-`.codex/config.toml` with a `-c` override, whether or not Codex trusts the
-directory yet. ccodolo reads only `<workdir>/.codex/config.toml`: Codex reads
-that file and the ones in the directories above it up to the one with `.git`,
-but only the working directory is in the container, and Codex does not read
-`.codex/config.toml` files in subdirectories. If the repository defines a
-server with the name of one you list, the launch stops and names the server
-and the file, because the repository's definition would replace yours.
-ccodolo never edits a file in the repository.
+**Servers from the repository.** `mcp` also blocks the servers the repository
+defines, and ccodolo never edits a file in the repository. How it blocks them
+depends on the agent:
 
-For Copilot, `mcp` replaces `mcpServers` in the project's
-`.copilot/mcp-config.json`, and turns off the servers the repository defines
-in `.mcp.json` and `.github/mcp.json` with one `--disable-mcp-server=<name>`
-argument each. Copilot reads those two files from the working directory (and,
-per `copilot help mcp`, the directories above it up to the repository root,
-which are not in the container), and ignores `.github/mcp.json` when
-`.mcp.json` is next to it; ccodolo reads both. Copilot also reads comments and
-trailing commas in them (documented, untested), and so does ccodolo. Copilot
-matches names case-insensitively but takes an exact match first, so a
-repository server whose name differs from a listed one only by case is turned
-off by its own name and the listed one stays (tested on 1.0.129). If the repository defines a server with the exact name
-of a listed one, or of a built-in server that stays on, the launch stops and
-names the server and the file.
-Copilot expands `${VAR}` in values, not in keys or in the raw text of the
-file (tested on 1.0.129: a key such as `mcpS${NOPE}ervers` or `ev${NOPE}il`
-is not read as `mcpServers` or `evil`), so what ccodolo reads from
-`.mcp.json` is what Copilot reads.
+| Agent | Repository files read | How the servers are blocked |
+|-------|-----------------------|-----------------------------|
+| `claude` | `.mcp.json` | Strict mode, or `deniedMcpServers` when `account_connectors = true` |
+| `codex` | `<workdir>/.codex/config.toml` | One `-c mcp_servers=...` override with `enabled = false`, which works whether or not Codex trusts the directory yet |
+| `copilot` | `.mcp.json` and `.github/mcp.json` | One `--disable-mcp-server=<name>` argument per server |
+| `opencode` | `opencode.json` or `opencode.jsonc`, in the root and in `.opencode/` | `"enabled": false` in `OPENCODE_CONFIG_CONTENT` |
+| `kiro`, `antigravity` | One server file | Covered: see below |
 
-For OpenCode, `mcp` replaces `mcp` in the project's `.opencode/opencode.json`
-(or `.opencode/opencode.jsonc`, which is read with comments and trailing
-commas; if both exist the launch stops and asks for one to be removed). The
-servers the repository defines in `opencode.json` or `opencode.jsonc`, in its
-root and in `.opencode/`, get `"enabled": false` in the container variable
-`OPENCODE_CONFIG_CONTENT`, which OpenCode merges after the config files of the repository and
-the project. That variable holds server names only. When `mcp` is set, a secret, a
-`passthrough_vars` entry or an `[environment]` key named
-`OPENCODE_CONFIG_CONTENT` is an error, because it could bring servers in. As
-for the other agents, a repository server with the name of a listed one stops
-the launch. OpenCode also reads `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`;
-ccodolo does not check them (untested).
+If the repository defines a server with the name of a listed one, the launch
+stops and names the server and the file (Codex, Copilot and OpenCode). For
+Copilot this includes a built-in server that stays on. The repository's
+definition would replace yours.
 
-Servers from an OpenCode organisation account (its config is merged after
-`OPENCODE_CONFIG_CONTENT`) or from a managed config directory are not limited
-by `mcp`. This is untested: it needs a real account.
+Details, tested on the pinned versions unless marked:
 
-OpenCode replaces `{env:NAME}` and `{file:PATH}` in the raw text of a config
-file before it parses it, so a file can mean something else than it shows
-ccodolo (a key `"m{env:NOPE}cp"` is `mcp` to OpenCode). When `mcp` or
-`plugins` is set, the launch stops, naming the file and never quoting it, if a
-config file of the repository or the project has an `{env:...}` whose text is
-not a plain variable name, a `{file:...}` whose path holds a quote, backslash
-or line break, or an object key with either reference. With `plugins` set, a
-plugin entry with a reference stops the launch too. References inside string
-values, such as `"Bearer {env:TOKEN}"`, work as before.
+- Codex reads `.codex/config.toml` in the working directory and in the
+  directories above it, up to the one with `.git`. Only the working directory
+  is in the container, and ccodolo reads only that file. Codex does not read
+  files in subdirectories.
+- Copilot reads the same two files in the directories above the working
+  directory (per `copilot help mcp`), which are not in the container. It
+  ignores `.github/mcp.json` when `.mcp.json` is next to it; ccodolo reads
+  both. Comments and trailing commas in them are read by Copilot (documented,
+  untested) and by ccodolo.
+- Copilot matches names case-insensitively but takes an exact match first, so
+  a repository server that differs from a listed one only by case is turned
+  off by its own name and the listed one stays.
+- Copilot expands `${VAR}` in values, not in keys or in the raw text of a
+  file, so what ccodolo reads from `.mcp.json` is what Copilot reads.
+- OpenCode merges `OPENCODE_CONFIG_CONTENT` after the repository's and the
+  project's files. It holds server names only. When `mcp` is set, a secret,
+  a `passthrough_vars` entry or an `[environment]` key with that name is an
+  error. `.opencode/opencode.jsonc` is read with comments and trailing
+  commas. If it and `opencode.json` both exist in the project's `.opencode/`,
+  the launch stops and asks for one to be removed.
+- OpenCode replaces `{env:NAME}` and `{file:PATH}` in the raw text of a file
+  before it parses it, so a key `"m{env:NOPE}cp"` is `mcp` to OpenCode. With
+  `mcp` or `plugins` set, the launch stops, naming the file and never quoting
+  it, if a file of the repository or the project has an `{env:...}` that is
+  not a plain variable name, a `{file:...}` whose path holds a quote,
+  backslash or line break, or an object key with either. With `plugins` set,
+  a plugin entry with a reference stops the launch too. References inside
+  string values, such as `"Bearer {env:TOKEN}"`, work as before.
+- Not covered, and untested: OpenCode's `OPENCODE_CONFIG` and
+  `OPENCODE_CONFIG_DIR`, servers from an OpenCode organisation account or a
+  managed config directory.
 
 **Kiro and Antigravity** have no option to skip the repository's server file,
 so ccodolo covers it: see
@@ -753,38 +771,36 @@ the project directory, and the agent keeps its other settings.
 
 - Kiro: a local server is `command`, `args` and `env`. A remote one is `url`
   and `headers`, with no `type`. A credential is written as `${NAME}`, the
-  form its docs show for `env` and `headers`. Kiro expands only variables you
-  approve (the "Mcp Approved Env Vars" setting), so you may have to approve
-  the names. ccodolo prints a note when a server reads a variable.
+  form its docs show. Kiro expands only variables you approve (the "Mcp
+  Approved Env Vars" setting), so you may have to approve the names. ccodolo
+  prints a note when a server reads a variable.
 - Antigravity: a local server is `command`, `args` and `env`. A remote one is
   `serverUrl` and `headers`. Its docs show no way to read a variable from the
   environment, so a selected server that sets `env_vars`, `env_headers` or
   `bearer_token_env` stops the launch, naming the server and the variable.
   Use a server with no variable, or another agent.
 
-Both agents can also get servers from places the cover does not reach, so
-`mcp` stops the launch when it finds them in the repository, and names the
-file:
+Both agents can get servers from places the cover does not reach, so `mcp`
+stops the launch when it finds them in the repository, and names the file:
 
 - Kiro: `.kiro/settings/cli.json` that sets `chat.defaultAgent`, in the
   repository or in the project's own `.kiro` directory (that agent can define
-  servers, and Kiro would start it instead of the default one), and `.amazonq/mcp.json` with servers (Kiro still reads
-  a project's `.amazonq` folder). A repository with files in `.kiro/agents`
-  gets a note: if you switch to one of those agents, its servers load.
+  servers, and Kiro would start it instead of the default one), and `.amazonq/mcp.json` with servers. A repository with
+  files in `.kiro/agents` gets a note: if you switch to one of those agents,
+  its servers load.
 - Antigravity: a plugin in `.agents/plugins/<name>/` that has an
   `mcp_config.json`.
 
-Other repository files that could add servers to these agents may exist.
-ccodolo checks the ones above, taken from the agents' docs and, for Kiro, from
-strings in its binary. Anything else is unchecked.
+ccodolo checks these from the agents' docs and, for Kiro, from strings in its
+binary. Other repository files may add servers; they are unchecked.
 
-**Kiro and Antigravity are documented, not tested.** They are not pinned:
-the image installs the latest release, so behaviour can change between
-builds. Neither can run without a login, so ccodolo's checks did not start
-either agent with these files. What was checked: the file formats against the
-docs (Kiro 3.14.0 and Antigravity 1.6.4 were also unpacked, and
-`antigravity mcp list` read the project-level file and accepted `serverUrl`
-and `url`), and the git cover below with real git.
+**Kiro and Antigravity are documented, not tested.** They are not pinned: the
+image installs the latest release, so behaviour can change between builds.
+Neither runs without a login, so no check started either agent with these
+files. What was checked: the file formats against the docs (Kiro 3.14.0 and
+Antigravity 1.6.4 were also unpacked, and `antigravity mcp list` read the
+project-level file and accepted `serverUrl` and `url`), and the git cover with
+real git.
 
 **Browser sign-in.** A server with a `url` and no credential fields can use
 the agent's own sign-in. ccodolo does not take part. This is untested in a
@@ -1093,8 +1109,7 @@ servers it removed.
 - ccodolo never deletes a backup. A backup is an exact copy, so it keeps any
   token that was in the original file.
 - If `mcp` is later deleted from `ccodolo.toml`, ccodolo stops managing
-  the file (`ccodolo-mcp.json`, the `mcp_servers` table of Codex's
-  `config.toml`, `mcp-config.json`, the `mcp` key of OpenCode's `opencode.json`, Kiro's `.kiro/settings/mcp.json` or Antigravity's `.gemini/config/mcp_config.json`) and leaves its last contents.
+  the file and leaves its last contents.
 
 ### What this does and does not protect
 
@@ -1443,33 +1458,31 @@ Code, ccodolo also creates `.claude.json`. If `.claude-plugin/` or
 `.claude.json` already exist in the project directory, ccodolo mounts them
 into the container.
 
-When `mcp`, `plugins` or `account_connectors` apply, ccodolo also edits
+`mcp`, `plugins` and `account_connectors` add a few items. ccodolo edits
 files in the agent's directory, for example `.claude/settings.json`,
-`.claude/ccodolo-mcp.json`, `.codex/config.toml`,
-`.copilot/mcp-config.json`, `.opencode/opencode.json`,
-`.kiro/settings/mcp.json` and `.gemini/config/mcp_config.json`, and leaves `<file>.bak.<time>` backups beside
-them: see [Config backups](#config-backups).
-
-For Kiro and Antigravity, ccodolo also writes `covers/<agent>/` (an empty
-server list and a git attributes file) and mounts them read-only when it
+`.claude/ccodolo-mcp.json`, `.codex/config.toml`, `.copilot/mcp-config.json`,
+`.opencode/opencode.json`, `.kiro/settings/mcp.json` and
+`.gemini/config/mcp_config.json`. Before it changes a file that exists, it
+saves a `<file>.bak.<time>` backup beside it: see
+[Config backups](#config-backups). For Kiro and Antigravity it also writes
+`covers/<agent>/` (an empty server list and a git attributes file) when it
 covers a repository file: see
-[A covered repository file](#a-covered-repository-file). They never change
-and get no backup.
+[A covered repository file](#a-covered-repository-file). Those two files
+never change and get no backup. OpenCode keeps its sign-ins (`auth.json`) and
+session data in `.local/share/opencode/`, which ccodolo mounts at
+`~/.local/share/opencode`, so they should survive the container (untested
+in a container).
 
 ```
 ~/.ccodolo/projects/myapp/
-└── covers/kiro/             # Kiro or Antigravity, when a repository file is covered
-    ├── empty.json
-    └── attributes
-```
-
-For OpenCode, ccodolo also creates `.local/share/opencode/` and mounts it at
-`~/.local/share/opencode` in the container. OpenCode keeps its sign-ins
-(`auth.json`) and session data there, so they survive the container.
-
-```
-~/.ccodolo/projects/myapp/
-└── .local/share/opencode/   # OpenCode data (OpenCode only)
+├── .claude/
+│   ├── settings.json
+│   ├── settings.json.bak.20261224050900   # a backup
+│   └── ccodolo-mcp.json                   # Claude Code, when mcp is set
+├── covers/kiro/                           # Kiro or Antigravity, when a file is covered
+│   ├── empty.json
+│   └── attributes
+└── .local/share/opencode/                 # OpenCode only
 ```
 
 ### Common Directory
@@ -1590,10 +1603,39 @@ empty directory for it. With the Docker runtime neither path may contain a
 comma or a double quote, which the `--mount` syntax cannot express. ccodolo
 checks both before it builds the image.
 
+### Agent logins
+
+Where an agent accepts a token, prefer it to a browser login. Pass it with
+`passthrough_vars` or `[secrets]`, which also lets projects share it (see
+[Secrets](#secrets)).
+
+| Agent | Variable | Notes |
+|-------|----------|-------|
+| `claude` | `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token` | Uses your subscription. Claude Code's docs say it cannot fetch claude.ai connectors, so it is the surest way to keep them out. No Remote Control. |
+| `copilot` | `COPILOT_GITHUB_TOKEN` | A fine-grained token with the "Copilot Requests" permission |
+| `codex` | `CODEX_ACCESS_TOKEN` | For Business and Enterprise workspaces. Otherwise `OPENAI_API_KEY`, at API prices. |
+| `kiro` | `KIRO_API_KEY` | For non-interactive runs on paid plans. Use the browser login for normal sessions. |
+| `antigravity` | `GEMINI_API_KEY` | Also needs a provider setting |
+| `opencode` | The model provider's own key | Not confirmed |
+
+The names come from the agents' docs. The strings `CLAUDE_CODE_OAUTH_TOKEN`,
+`CODEX_ACCESS_TOKEN`, `COPILOT_GITHUB_TOKEN` and `OPENAI_API_KEY` are in the
+pinned Claude Code, Codex, Copilot and OpenCode. No login with any of these
+tokens was tried, so each row is untested.
+
+ccodolo warns when it finds a saved Claude Code login in the project, because
+that login can reach your claude.ai connectors.
+
+**The `gh` token and Copilot.** Copilot also logs in with `GH_TOKEN` or
+`GITHUB_TOKEN`, in that order of precedence (from its README for 1.0.129). A
+token you pass in for the `gh` tool therefore becomes Copilot's login too,
+unless `COPILOT_GITHUB_TOKEN` is set. Untested: which of them wins when both
+are set.
+
 ### Claude Code
 - **Config directory**: `.claude/`
 - **Setup**: Automatically prompted on first run
-- **Token (recommended)**: run `claude setup-token` and pass `CLAUDE_CODE_OAUTH_TOKEN` with `passthrough_vars` or `[secrets]`. It uses your subscription and cannot fetch claude.ai connectors, so it is the surest way to keep them out. A browser login saved in the project can reach them, and ccodolo warns when it finds one.
+- **Token (recommended)**: see [Agent logins](#agent-logins). A browser login saved in the project can reach claude.ai connectors.
 - **Documentation**: https://claude.ai
 
 ### GitHub Copilot
@@ -1721,11 +1763,13 @@ it. Reinstall the 1Password app.
 ### A connector or server is missing, or a launch stops on `mcp`
 
 - **A claude.ai connector is gone after upgrading.** Account connectors are off by default. Set `account_connectors = true`: see [Account connectors](#account-connectors).
+- **A TOML error such as `incompatible types` for `tools.mcp`.** `mcp`, `plugins` and `account_connectors` are top-level keys. After a `[table]` header, TOML reads them as part of the table. Move them above the first header.
 - **`mcp names "x", which is not defined`.** Add `[mcp_servers.x]`, in the global or the project file. `ccodolo dump --project <name>` shows the merged result.
 - **`<agent> cannot ... plugins`.** Kiro and Antigravity cannot limit plugins. Remove `plugins` from the config: see [Agent support](#agent-support).
 - **A launch stops on a covered file** (a symbolic link, a git `filter` attribute, git that cannot run, or `.kiro/settings/cli.json` with `chat.defaultAgent`). The error names the file and what to remove: see [A covered repository file](#a-covered-repository-file).
 - **`git switch` fails or `git status` shows `.kiro/settings/mcp.json` as modified** in a Kiro or Antigravity project. See [A covered repository file](#a-covered-repository-file).
 - **A server does not load.** Run `/mcp` in Claude Code. Check that the variables the server reads reach the container: ccodolo warns when they do not.
+- **A repository defines a server with the name of a listed one.** The launch stops and names the server and the file. Rename one of them: the one in `[mcp_servers]` and `mcp`, or the one in the repository's file. ccodolo never edits the repository: see [Servers from the repository](#mcp-servers).
 - **Restoring a config file.** Copy `<file>.bak.<time>` over the file: see [Config backups](#config-backups).
 
 ### Git worktree looks broken on the host

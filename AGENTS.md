@@ -238,7 +238,7 @@ exit
 
 ## Common Modifications
 
-**Adding a new agent**: Update `internal/agent/agent.go` (add to registry with install cmd, entrypoint, config dir, dependencies). Add agent-specific setup in `internal/project/setup.go` and wire it in `cmd/root.go`. Document in README.md. Add a planner file in `internal/extensions/` and register it in `planners`, with a row in the combination table test, a golden file, and a `scripts/verify` scenario.
+**Adding a new agent**: Update `internal/agent/agent.go` (add to registry with install cmd, entrypoint, config dir, dependencies). Add agent-specific setup in `internal/project/setup.go` and wire it in `cmd/root.go`. Document in README.md. Add a planner file in `internal/extensions/` and register it in `planners`, with a row in the combination table test, a golden file, and a `scripts/verify` scenario, and a row in the agent support table of `internal/readmecheck/tables_test.go` and of the README.
 
 **Adding a new tool**: Update `internal/tool/tool.go` (add to catalog with source image, default tag, COPY instructions, dependencies). Add a row to the Dev Tools table in README.md — `TestREADMEMatchesCatalog` (`internal/tool/readme_test.go`) fails without it. Do not put a version number in the row; versions live in `tool.go` only. If the tool needs to authenticate or otherwise run something once at container start, set `StartupHook` (literal shell, not template-rendered) and `StartupHookVars` (env vars gating it — see README → [Startup hooks](README.md#startup-hooks)) instead of cramming setup into `Instructions`.
 
