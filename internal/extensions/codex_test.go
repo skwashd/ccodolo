@@ -10,7 +10,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/config"
 )
 
-func codexCfg(mcp, plugins []string, conn *bool) *config.Config {
+func codexCfg(mcp, plugins []string, conn *config.AccountConnectors) *config.Config {
 	return &config.Config{Agent: "codex", MCP: mcp, Plugins: plugins, AccountConnectors: conn, MCPServers: servers()}
 }
 
@@ -54,7 +54,7 @@ func TestCodexMCPEmptyNoFile(t *testing.T) {
 
 func TestCodexConnectorsOnKeepsApps(t *testing.T) {
 	f := newFixture(t)
-	l := f.plan(t, agent.Codex, codexCfg([]string{"local"}, nil, boolp(true)))
+	l := f.plan(t, agent.Codex, codexCfg([]string{"local"}, nil, connp(true)))
 	golden(t, "codex-mcp-connectors", f, l)
 }
 

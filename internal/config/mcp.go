@@ -366,6 +366,9 @@ func validateMCP(cfg *Config) error {
 	if err := validateNameList("plugins", cfg.Plugins); err != nil {
 		return err
 	}
+	if err := validateConnectors(cfg.AccountConnectors); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.MCPServers)) {
 		if err := validateServer(name, cfg.MCPServers[name]); err != nil {
 			return err

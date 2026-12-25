@@ -31,7 +31,7 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writePassthrough(&b, global, merged)
 	writeNameList(&b, "mcp", global.MCP, project.MCP, merged.MCP, merged.MCPOrigin)
 	writeNameList(&b, "plugins", global.Plugins, project.Plugins, merged.Plugins, merged.PluginOrigin)
-	writeAccountConnectors(&b, global.AccountConnectors, project.AccountConnectors, merged.AccountConnectors)
+	writeAccountConnectors(&b, global.AccountConnectors, project.AccountConnectors, merged)
 	writeTools(&b, global.Tools, project.Tools, merged.Tools)
 	writeBuild(&b, merged)
 	writeVolumes(&b, global.Volumes, project.Volumes, merged.Volumes)
@@ -116,19 +116,47 @@ func writeNameList(b *strings.Builder, key string, global, project, merged []str
 	b.WriteString("]\n")
 }
 
-func writeAccountConnectors(b *strings.Builder, global, project, merged *bool) {
-	if merged == nil {
+// connectorsText is how a global value reads in an "overrides global" note.
+func connectorsText(c *AccountConnectors) string {
+	if c.IsList() {
+		return "[" + quoteList(c.Names) + "]"
+	}
+	return strconv.FormatBool(c.IsAll())
+}
+
+// writeAccountConnectors writes account_connectors: true or false on one line,
+// a list like writeNameList writes mcp, with the origin of each entry.
+func writeAccountConnectors(b *strings.Builder, global, project *AccountConnectors, merged *Config) {
+	ac := merged.AccountConnectors
+	if ac == nil {
 		return
 	}
+	const key = "account_connectors"
 	note := string(OriginGlobal)
 	if project != nil {
-		prev := ""
-		if global != nil {
-			prev = strconv.FormatBool(*global)
-		}
-		note = overrideNote(OriginProject, global != nil, prev)
+		note = overrideNote(OriginProject, global != nil, connectorsText(global))
 	}
-	writeLine(b, "", "account_connectors = "+strconv.FormatBool(*merged), note)
+	if !ac.IsList() {
+		writeLine(b, "", key+" = "+strconv.FormatBool(ac.IsAll()), note)
+		return
+	}
+	if len(ac.Names) == 0 {
+		if project != nil && global.IsList() && len(global.Names) > 0 {
+			note = string(OriginProject) + " (turns off global entries: " + quoteList(global.Names) + ")"
+		}
+		writeLine(b, "", key+" = []", note)
+		return
+	}
+	// Each entry carries its origin. The first line only says when a project
+	// list replaces a global true or false.
+	if project == nil || global == nil || global.IsList() {
+		note = ""
+	}
+	writeLine(b, "", key+" = [", note)
+	for i, name := range ac.Names {
+		writeLine(b, "  ", quote(name)+",", string(merged.ConnectorOrigin(i)))
+	}
+	b.WriteString("]\n")
 }
 
 // writeMCPServers writes each merged server as a table, with its keys that

@@ -65,32 +65,6 @@ func TestMergeListsDoNotAliasInputs(t *testing.T) {
 	}
 }
 
-func TestMergeAccountConnectors(t *testing.T) {
-	yes, no := true, false
-	tests := []struct {
-		name            string
-		global, project *bool
-		want            *bool
-	}{
-		{"both unset", nil, nil, nil},
-		{"global only", &yes, nil, &yes},
-		{"project only", nil, &yes, &yes},
-		{"project false beats global true", &yes, &no, &no},
-		{"project true beats global false", &no, &yes, &yes},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			merged := Merge(&Config{AccountConnectors: tt.global}, &Config{AccountConnectors: tt.project})
-			if !reflect.DeepEqual(merged.AccountConnectors, tt.want) {
-				t.Errorf("got %v, want %v", merged.AccountConnectors, tt.want)
-			}
-			if merged.AccountConnectors != nil && (merged.AccountConnectors == tt.global || merged.AccountConnectors == tt.project) {
-				t.Error("Merge returned a pointer into an input")
-			}
-		})
-	}
-}
-
 func strMap(m ...string) map[string]string {
 	out := make(map[string]string)
 	for i := 0; i < len(m); i += 2 {
@@ -423,9 +397,8 @@ func TestSaveAndLoadLists(t *testing.T) {
 }
 
 func TestSaveAndLoadServers(t *testing.T) {
-	yes := true
 	in := &Config{
-		AccountConnectors: &yes,
+		AccountConnectors: ConnectorsAll(),
 		MCP:               []string{"github", "docs"},
 		MCPServers: map[string]MCPServer{
 			"github": {URL: "https://mcp.example.com/mcp", BearerTokenEnv: "GITHUB_TOKEN", Headers: strMap("X-Org", "acme"), EnvHeaders: strMap("X-Key", "KEY")},
@@ -441,7 +414,7 @@ func TestSaveAndLoadServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got.MCPServers, in.MCPServers) || !reflect.DeepEqual(got.MCP, in.MCP) || *got.AccountConnectors != true {
+	if !reflect.DeepEqual(got.MCPServers, in.MCPServers) || !reflect.DeepEqual(got.MCP, in.MCP) || !got.AccountConnectors.IsAll() {
 		t.Errorf("round trip differs:\n got %#v\nwant %#v", got, in)
 	}
 	data, _ := readTestFile(t, path)

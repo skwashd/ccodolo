@@ -28,7 +28,7 @@ func TestTemplateExampleSettingsSurvive(t *testing.T) {
 	for name, cfg := range map[string]*config.Config{
 		"default":         {},
 		"mcp and plugins": {MCP: []string{}, Plugins: []string{}},
-		"connectors on":   {AccountConnectors: boolp(true)},
+		"connectors on":   {AccountConnectors: connp(true)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

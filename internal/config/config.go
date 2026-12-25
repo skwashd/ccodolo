@@ -39,8 +39,8 @@ type Config struct {
 	Plugins []string `toml:"plugins"`
 
 	// AccountConnectors turns on integrations that come from the agent's
-	// signed-in account. Nil means off.
-	AccountConnectors *bool `toml:"account_connectors,omitempty"`
+	// signed-in account: true for all, false or a list of names for some. Nil means off.
+	AccountConnectors *AccountConnectors `toml:"account_connectors,omitempty"`
 
 	// MCPServers is the catalogue of servers that MCP picks from.
 	MCPServers map[string]MCPServer `toml:"mcp_servers,omitempty"`
@@ -70,6 +70,10 @@ type Config struct {
 	MCPOrigins       []StepOrigin               `toml:"-"`
 	PluginOrigins    []StepOrigin               `toml:"-"`
 	MCPServerOrigins map[string]MCPFieldOrigins `toml:"-"`
+
+	// ConnectorOrigins runs parallel to AccountConnectors.Names. Populated by
+	// Merge; never serialised. Read it through ConnectorOrigin.
+	ConnectorOrigins []StepOrigin `toml:"-"`
 }
 
 // SecretProviderNames returns every secrets provider name that may appear
@@ -592,12 +596,7 @@ func Merge(global, project *Config) *Config {
 	result.MCP, result.MCPOrigins = mergeLists(global.MCP, project.MCP)
 	result.Plugins, result.PluginOrigins = mergeLists(global.Plugins, project.Plugins)
 
-	// AccountConnectors: project overrides global.
-	if ac := project.AccountConnectors; ac != nil {
-		result.AccountConnectors = new(*ac)
-	} else if ac := global.AccountConnectors; ac != nil {
-		result.AccountConnectors = new(*ac)
-	}
+	result.AccountConnectors, result.ConnectorOrigins = mergeConnectors(global.AccountConnectors, project.AccountConnectors)
 
 	result.MCPServers, result.MCPServerOrigins = mergeServers(global.MCPServers, project.MCPServers)
 

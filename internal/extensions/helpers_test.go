@@ -58,7 +58,7 @@ func (f fixture) read(t *testing.T, rel string) string {
 	return string(data)
 }
 
-func boolp(b bool) *bool { return &b }
+func connp(b bool) *config.AccountConnectors { return &config.AccountConnectors{All: b} }
 
 // servers is a small catalogue: a local server, a remote one with a bearer
 // token, and one with a header and a variable.

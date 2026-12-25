@@ -8,7 +8,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/config"
 )
 
-func copilotCfg(mcp, plugins []string, conn *bool) *config.Config {
+func copilotCfg(mcp, plugins []string, conn *config.AccountConnectors) *config.Config {
 	return &config.Config{Agent: "copilot", MCP: mcp, Plugins: plugins, AccountConnectors: conn, MCPServers: servers()}
 }
 
@@ -92,12 +92,12 @@ func TestCopilotSameNameAsRepoServerStopsTheLaunch(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, content string
 		mcp                 []string
-		conn                *bool
+		conn                *config.AccountConnectors
 	}{
 		{"mcp.json", ".mcp.json", `{"mcpServers":{"local":{}}}`, []string{"local"}, nil},
 		{"github/mcp.json", ".github/mcp.json", `{"mcpServers":{"remote":{}}}`, []string{"local", "remote"}, nil},
 		{"listed built-in", ".mcp.json", `{"mcpServers":{"github-mcp-server":{}}}`, []string{config.GitHubMCPServer}, nil},
-		{"built-in kept by connectors", ".mcp.json", `{"mcpServers":{"githubiq":{}}}`, []string{"local"}, boolp(true)},
+		{"built-in kept by connectors", ".mcp.json", `{"mcpServers":{"githubiq":{}}}`, []string{"local"}, connp(true)},
 	} {
 		f := newFixture(t)
 		path := f.write(t, "repo", tc.file, tc.content)

@@ -21,7 +21,7 @@ func TestLoneSurrogateAndInvalidUTF8KeysStopTheLaunch(t *testing.T) {
 		a                     agent.Agent
 		cfg                   *config.Config
 	}
-	conn := boolp(true)
+	conn := connp(true)
 	var cases []tc
 	for _, key := range []struct{ name, key string }{
 		{"lone surrogate escape", `"\ud800x"`},
@@ -153,7 +153,7 @@ func TestClaudeUndeniableServerNames(t *testing.T) {
 	for _, name := range []string{"", " x", "x ", "\tx", "x\n", "\u00a0x", "x\u3000", "\ufeffx", "x\u2028"} {
 		f := newFixture(t)
 		path := f.write(t, "repo", ".mcp.json", `{"mcpServers":{`+jsonString(name)+`:{}}}`)
-		if _, err := Plan(agent.Claude, claudeCfg([]string{"local"}, nil, boolp(true)), f.project, f.workdir); err == nil || !strings.Contains(err.Error(), path) {
+		if _, err := Plan(agent.Claude, claudeCfg([]string{"local"}, nil, connp(true)), f.project, f.workdir); err == nil || !strings.Contains(err.Error(), path) {
 			t.Errorf("%q: err = %v", name, err)
 		}
 		if _, err := Plan(agent.Claude, claudeCfg([]string{"local"}, nil, nil), f.project, f.workdir); err != nil {
@@ -163,5 +163,5 @@ func TestClaudeUndeniableServerNames(t *testing.T) {
 	// Names that only look odd are denied in the normal way.
 	f := newFixture(t)
 	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"a b":{},"\u200bx":{},"x\u0085":{},"é":{}}}`)
-	f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, boolp(true)))
+	f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, connp(true)))
 }

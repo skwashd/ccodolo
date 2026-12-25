@@ -13,7 +13,6 @@ import (
 func annotateFixture(t *testing.T) (global, project *Config) {
 	t.Helper()
 	tmuxOn, tmuxOff := true, false
-	acOn, acOff := true, false
 	global = &Config{
 		Agent:           "claude",
 		Runtime:         "docker",
@@ -28,7 +27,7 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 
 		MCP:               []string{"github", "shared"},
 		Plugins:           []string{"global-plugin"},
-		AccountConnectors: &acOn,
+		AccountConnectors: ConnectorsAll(),
 		MCPServers: map[string]MCPServer{
 			"github": {URL: "https://mcp.example.com/mcp", BearerTokenEnv: "GITHUB_TOKEN", Headers: map[string]string{"X-Org": "global"}},
 			"docs":   {Command: "uvx", Args: []string{"docs-server"}, Env: map[string]string{"LANG": "C"}, EnvVars: []string{"AWS_PROFILE"}},
@@ -48,7 +47,7 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 
 		MCP:               []string{"shared", "docs"},
 		Plugins:           []string{},
-		AccountConnectors: &acOff,
+		AccountConnectors: ConnectorsNone(),
 		MCPServers: map[string]MCPServer{
 			"github": {BearerTokenEnv: "ACME_TOKEN", Headers: map[string]string{"x-org": "project"}},
 			"docs":   {Args: []string{}, Env: map[string]string{"HOME_DIR": "/tmp"}, EnvVars: []string{"AWS_PROFILE", "NPM_TOKEN"}},
@@ -107,6 +106,7 @@ func TestWriteAnnotatedRoundTrip(t *testing.T) {
 	want.Build.CustomStepOrigins, want.Build.RootStepOrigins = nil, nil
 	want.EnvironmentOrigins, want.SecretOrigins = nil, nil
 	want.MCPOrigins, want.PluginOrigins, want.MCPServerOrigins = nil, nil, nil
+	want.ConnectorOrigins = nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("round trip differs\n got: %+v\nwant: %+v\noutput:\n%s", got, want, b.String())
 	}
@@ -284,6 +284,51 @@ func TestWriteAnnotatedListStates(t *testing.T) {
 			}
 			if tt.wantLine != "" && !strings.Contains(b.String(), tt.wantLine) {
 				t.Errorf("output lacks %q\n%s", tt.wantLine, b.String())
+			}
+		})
+	}
+}
+
+func TestWriteAnnotatedAccountConnectors(t *testing.T) {
+	tests := []struct {
+		name            string
+		global, project *AccountConnectors
+		want            []string
+	}{
+		{"both lists", ConnectorsList("HubSpot", "Gmail"), ConnectorsList("Gmail", "Google Calendar"),
+			[]string{"account_connectors = [\n", `  "HubSpot",  # global`, `  "Gmail",  # global`, `  "Google Calendar",  # project`}},
+		{"project empty over list", ConnectorsList("HubSpot"), ConnectorsList(),
+			[]string{`account_connectors = []  # project (turns off global entries: "HubSpot")`}},
+		{"project false over list", ConnectorsList("HubSpot"), ConnectorsNone(),
+			[]string{`account_connectors = false  # project (overrides global: ["HubSpot"])`}},
+		{"project names over true", ConnectorsAll(), ConnectorsList("HubSpot"),
+			[]string{"account_connectors = [  # project (overrides global: true)\n", `  "HubSpot",  # project`}},
+		{"project true over names", ConnectorsList("HubSpot"), ConnectorsAll(),
+			[]string{`account_connectors = true  # project (overrides global: ["HubSpot"])`}},
+		{"global list only", ConnectorsList("HubSpot"), nil,
+			[]string{"account_connectors = [\n", `  "HubSpot",  # global`}},
+		{"global empty only", ConnectorsList(), nil, []string{`account_connectors = []  # global`}},
+		{"project empty only", nil, ConnectorsList(), []string{`account_connectors = []  # project`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			global, project := &Config{AccountConnectors: tt.global}, &Config{AccountConnectors: tt.project}
+			merged := Merge(global, project)
+			var b strings.Builder
+			if err := WriteAnnotated(&b, global, project, merged); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(b.String(), w) {
+					t.Errorf("output lacks %q\n%s", w, b.String())
+				}
+			}
+			var got Config
+			if _, err := toml.Decode(b.String(), &got); err != nil {
+				t.Fatalf("output is not valid TOML: %v\n%s", err, b.String())
+			}
+			if !reflect.DeepEqual(got.AccountConnectors, merged.AccountConnectors) {
+				t.Errorf("decodes to %#v, merged has %#v", got.AccountConnectors, merged.AccountConnectors)
 			}
 		})
 	}

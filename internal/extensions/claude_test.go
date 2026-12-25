@@ -65,7 +65,7 @@ func golden(t *testing.T, name string, f fixture, l Launch) {
 	}
 }
 
-func claudeCfg(mcp, plugins []string, conn *bool) *config.Config {
+func claudeCfg(mcp, plugins []string, conn *config.AccountConnectors) *config.Config {
 	return &config.Config{Agent: "claude", MCP: mcp, Plugins: plugins, AccountConnectors: conn, MCPServers: servers()}
 }
 
@@ -103,7 +103,7 @@ func TestClaudeConnectorsModeDeniesByName(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "project", ".claude.json", `{"mcpServers":{"user":{},"local":{}},"projects":{"/workspace/x":{"mcpServers":{"scoped":{}}}}}`)
 	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"repo":{}}}`)
-	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, boolp(true)))
+	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, connp(true)))
 	if hasArg(l.Args, "--strict-mcp-config") {
 		t.Errorf("strict mode would block the connectors: %v", l.Args)
 	}
@@ -137,7 +137,7 @@ func TestClaudeConnectorsModeDeniesByName(t *testing.T) {
 
 func TestClaudeConnectorsOnLeavesFreshSettingsAlone(t *testing.T) {
 	f := newFixture(t)
-	l := f.plan(t, agent.Claude, &config.Config{AccountConnectors: boolp(true)})
+	l := f.plan(t, agent.Claude, &config.Config{AccountConnectors: connp(true)})
 	if len(l.Changes) != 0 {
 		t.Errorf("changes = %v, want none", l.Changes)
 	}
@@ -150,7 +150,7 @@ func TestClaudeConnectorsOnUndoesEarlierDefault(t *testing.T) {
 	if s := f.read(t, ".claude/settings.json"); !strings.Contains(s, `"disableClaudeAiConnectors": true`) || !strings.Contains(s, `"syncClaudeAiPlugins": false`) {
 		t.Fatalf("settings.json = %s", s)
 	}
-	apply(t, f.plan(t, agent.Claude, &config.Config{AccountConnectors: boolp(true)}))
+	apply(t, f.plan(t, agent.Claude, &config.Config{AccountConnectors: connp(true)}))
 	s := f.read(t, ".claude/settings.json")
 	if !strings.Contains(s, `"disableClaudeAiConnectors": false`) || !strings.Contains(s, `"syncClaudeAiPlugins": true`) {
 		t.Errorf("settings.json = %s", s)
@@ -199,7 +199,7 @@ func TestClaudePluginsListedAndKnown(t *testing.T) {
 
 func TestClaudePluginsEmptyDisablesAllAndSync(t *testing.T) {
 	f := claudePluginFixture(t)
-	l := f.plan(t, agent.Claude, claudeCfg(nil, []string{}, boolp(true)))
+	l := f.plan(t, agent.Claude, claudeCfg(nil, []string{}, connp(true)))
 	s := settingsArg(t, l)
 	if s["syncClaudeAiPlugins"] != false {
 		t.Errorf("settings = %v", s)
@@ -232,16 +232,16 @@ func TestClaudeSyncedPlugin(t *testing.T) {
 // the servers of the plugins that load keep loading, and the user is told.
 func TestClaudeConnectorsModeNoticeForPluginServers(t *testing.T) {
 	f := claudePluginFixture(t)
-	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, boolp(true)))
+	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, connp(true)))
 	if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "p1@mk") || !strings.Contains(l.Notices[0], "mcp does not limit") {
 		t.Errorf("notices = %v", l.Notices)
 	}
 	// No notice when plugins is set (the user chose), when strict mode
 	// blocks plugin servers, or when mcp is unset.
 	for name, cfg := range map[string]*config.Config{
-		"plugins set": claudeCfg([]string{"local"}, []string{"p1@mk"}, boolp(true)),
+		"plugins set": claudeCfg([]string{"local"}, []string{"p1@mk"}, connp(true)),
 		"strict mode": claudeCfg([]string{"local"}, nil, nil),
-		"mcp unset":   claudeCfg(nil, nil, boolp(true)),
+		"mcp unset":   claudeCfg(nil, nil, connp(true)),
 	} {
 		for _, n := range f.plan(t, agent.Claude, cfg).Notices {
 			if strings.Contains(n, "load their own MCP servers") {
@@ -267,7 +267,7 @@ func TestClaudeSavedLoginWarning(t *testing.T) {
 	if len(l.Warnings) != 1 || !strings.Contains(l.Warnings[0], "setup-token") {
 		t.Errorf("warnings = %v", l.Warnings)
 	}
-	if l := f.plan(t, agent.Claude, &config.Config{AccountConnectors: boolp(true)}); len(l.Warnings) != 0 {
+	if l := f.plan(t, agent.Claude, &config.Config{AccountConnectors: connp(true)}); len(l.Warnings) != 0 {
 		t.Errorf("connectors on: warnings = %v", l.Warnings)
 	}
 }
@@ -279,8 +279,8 @@ func TestClaudeUnparsableFileNamesIt(t *testing.T) {
 	}{
 		{"project", ".claude/settings.json", &config.Config{}},
 		{"project", ".claude/ccodolo-mcp.json", claudeCfg([]string{}, nil, nil)},
-		{"project", ".claude.json", claudeCfg([]string{}, nil, boolp(true))},
-		{"repo", ".mcp.json", claudeCfg([]string{}, nil, boolp(true))},
+		{"project", ".claude.json", claudeCfg([]string{}, nil, connp(true))},
+		{"repo", ".mcp.json", claudeCfg([]string{}, nil, connp(true))},
 		{"repo", ".claude/settings.local.json", claudeCfg(nil, []string{}, nil)},
 	} {
 		f := newFixture(t)

@@ -58,7 +58,7 @@ type combo struct {
 	name    string
 	mcp     []string
 	plugins []string
-	conn    *bool
+	conn    *config.AccountConnectors
 }
 
 func combos() []combo {
@@ -70,8 +70,8 @@ func combos() []combo {
 	}{{"missing", nil, nil}, {"empty", []string{}, []string{}}, {"filled", []string{"local", "remote"}, []string{"p1@mk"}}}
 	conns := []struct {
 		name string
-		v    *bool
-	}{{"unset", nil}, {"off", boolp(false)}, {"on", boolp(true)}}
+		v    *config.AccountConnectors
+	}{{"unset", nil}, {"off", connp(false)}, {"on", connp(true)}}
 	for _, m := range lists {
 		for _, p := range lists {
 			for _, c := range conns {
@@ -107,7 +107,7 @@ func TestCombinations(t *testing.T) {
 				f := comboFixture(t)
 				cfg := &config.Config{Agent: string(a), MCP: c.mcp, Plugins: c.plugins, AccountConnectors: c.conn, MCPServers: servers()}
 				l, err := Plan(a, cfg, f.project, f.workdir)
-				on := c.conn != nil && *c.conn
+				on := c.conn.IsAll()
 
 				if want := planError(a, c); want != "" {
 					if err == nil || !strings.Contains(err.Error(), want) {
@@ -220,8 +220,8 @@ func TestCopilotConnectorArgs(t *testing.T) {
 		{"default", &config.Config{}, "--disable-builtin-mcps"},
 		{"mcp empty", &config.Config{MCP: []string{}}, "--disable-builtin-mcps"},
 		{"github alone", &config.Config{MCP: []string{config.GitHubMCPServer}}, "--disable-mcp-server githubiq"},
-		{"on", &config.Config{AccountConnectors: boolp(true)}, ""},
-		{"on with github", &config.Config{AccountConnectors: boolp(true), MCP: []string{config.GitHubMCPServer}}, ""},
+		{"on", &config.Config{AccountConnectors: connp(true)}, ""},
+		{"on with github", &config.Config{AccountConnectors: connp(true), MCP: []string{config.GitHubMCPServer}}, ""},
 	} {
 		if got := strings.Join(copilotConnectorArgs(tc.cfg), " "); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
@@ -241,7 +241,7 @@ func TestMarkerSecretNeverWritten(t *testing.T) {
 			t.Setenv("VAULT_TOKEN", markerValue) // supplied by a fake secrets source: ccodolo is given the name only
 			f := comboFixture(t)
 			cfg := &config.Config{
-				Agent: string(a), AccountConnectors: boolp(false),
+				Agent: string(a), AccountConnectors: connp(false),
 				PassthroughVars: []string{"GITHUB_TOKEN", "API_KEY", "AWS_PROFILE"},
 				MCPServers:      servers(),
 			}
@@ -299,7 +299,7 @@ func TestChangeMakesOneIdenticalBackupAndKeepsOtherKeys(t *testing.T) {
 	f := newFixture(t)
 	orig := `{"model":"opus","big":12345678901234567890,"ratio":1.10,"nested":{"a":[1,2,{"b":null}]},"mcpServers":{"hand-added":{"command":"x"}}}`
 	path := f.write(t, "project", ".claude/ccodolo-mcp.json", orig)
-	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, boolp(true)))
+	l := f.plan(t, agent.Claude, claudeCfg([]string{"local"}, nil, connp(true)))
 	var out bytes.Buffer
 	l.Out = &out
 	if err := l.Apply(testNow); err != nil {
@@ -365,7 +365,7 @@ func TestAlternatingWorkdirsMakesNoBackup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(other, ".mcp.json"), []byte(`{"mcpServers":{"other-repo":{}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := claudeCfg([]string{"local"}, []string{"p1@mk"}, boolp(true))
+	cfg := claudeCfg([]string{"local"}, []string{"p1@mk"}, connp(true))
 	for _, wd := range []string{f.workdir, other, f.workdir, other} {
 		l, err := Plan(agent.Claude, cfg, f.project, wd)
 		if err != nil {

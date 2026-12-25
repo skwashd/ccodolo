@@ -112,7 +112,7 @@ func claudeLoads(t *testing.T, mcp []string, connectors bool) connCell {
 	writeFile(t, workdir, ".mcp.json", `{"mcpServers":{"repo-server":{}}}`)
 	cfg := &config.Config{
 		MCP:               mcp,
-		AccountConnectors: &connectors,
+		AccountConnectors: &config.AccountConnectors{All: connectors},
 		MCPServers:        map[string]config.MCPServer{"github": {URL: "https://mcp.example.com/mcp", BearerTokenEnv: "GITHUB_TOKEN"}},
 	}
 	l, err := extensions.Plan(agent.Claude, cfg, project, workdir)
@@ -207,7 +207,7 @@ func TestREADMEAccountConnectorsTable(t *testing.T) {
 	}
 	for _, a := range []agent.Agent{agent.Antigravity, agent.Kiro, agent.OpenCode} {
 		for _, on := range []bool{false, true} {
-			l, err := extensions.Plan(a, &config.Config{AccountConnectors: &on}, t.TempDir(), t.TempDir())
+			l, err := extensions.Plan(a, &config.Config{AccountConnectors: &config.AccountConnectors{All: on}}, t.TempDir(), t.TempDir())
 			if err != nil {
 				t.Fatalf("%s: %v", a, err)
 			}
@@ -442,7 +442,7 @@ var mergeTable = []mergeRow{
 		expect(t, "empty global, no project list", m.MCP, []string{})
 	}},
 	{"`account_connectors`", "Project overrides global", func(t *testing.T) {
-		expect(t, "connectors", *config.Merge(&config.Config{AccountConnectors: bp(true)}, &config.Config{AccountConnectors: bp(false)}).AccountConnectors, false)
+		expect(t, "connectors", config.Merge(&config.Config{AccountConnectors: config.ConnectorsAll()}, &config.Config{AccountConnectors: config.ConnectorsNone()}).AccountConnectors.IsAll(), false)
 	}},
 	{"`mcp_servers`", "Union by name.", func(t *testing.T) {
 		g := config.Config{MCPServers: map[string]config.MCPServer{"a": {Command: "x"}}}

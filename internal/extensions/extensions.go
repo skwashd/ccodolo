@@ -163,7 +163,7 @@ func Plan(a agent.Agent, cfg *config.Config, projectPath, workdir string) (Launc
 
 // connectorsOn reports whether account_connectors = true.
 func connectorsOn(cfg *config.Config) bool {
-	return cfg.AccountConnectors != nil && *cfg.AccountConnectors
+	return cfg.AccountConnectors.IsAll()
 }
 
 // selectedServers returns the servers `mcp` picks, in order, skipping the
