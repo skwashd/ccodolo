@@ -769,7 +769,7 @@ Details, tested on the pinned versions unless marked:
   Copilot refuses such a file). A `/*` comment that never ends stops it too:
   Copilot and OpenCode refuse such a file.
 - Claude Code with `account_connectors = true` denies repository servers by
-  name, and Claude Code 2.1.356 cannot deny a server whose name is empty or has
+  name, and Claude Code cannot deny a server whose name is empty or has
   white space at either end: it loads anyway. The launch stops and names the
   file. Rename the server, or leave `account_connectors` off.
 - Not covered, and untested: OpenCode's `OPENCODE_CONFIG` and
@@ -868,7 +868,7 @@ synced plugin loads is untested (it needs a claude.ai account).
 A plugin can bring its own MCP servers. Claude Code skips them when `mcp` is
 set and `account_connectors` is off (strict mode). With
 `account_connectors = true` and `mcp` set, the servers of every plugin that
-loads still load: tested on 2.1.356 with `plugins` unset. ccodolo then prints
+loads still load: tested with `plugins` unset. ccodolo then prints
 a note naming the plugins it knows, as it does for Codex and Copilot. Set
 `plugins` to choose which ones load.
 
@@ -878,7 +878,7 @@ false for the others), and adds an entry for a listed plugin that is
 installed under `.codex/plugins/cache` but has none. The repository's
 `.codex/config.toml` can set plugins too, so ccodolo passes a `-c` override
 for each plugin it names: off for an unlisted one, on for a listed one that
-is installed. Codex 0.179.0 honours `enabled = false` for a single plugin,
+is installed. Codex honours `enabled = false` for a single plugin,
 but a plugin without an entry in `config.toml` does not load anyway. Other
 keys of a plugin's entry stay as they were.
 
@@ -898,14 +898,14 @@ replace a listed server of the same name is untested.
 
 OpenCode adds up the plugins from every config file and plugin directory, so
 no list can remove one, and the only switch is `--pure`, which turns off all
-external plugins. Tested on 1.19.6, `--pure` stops a plugin named in the
+external plugins. Tested, `--pure` stops a plugin named in the
 `plugin` array of the project's `.opencode/opencode.json`, of the
 repository's `opencode.json` and of its `.opencode/opencode.jsonc`, and one
 in a `.opencode/plugin` or `.opencode/plugins` directory of the project or the
 repository. MCP servers are not affected.
 
 In those two directories OpenCode loads a file, or a link to one, whose name
-ends in `.ts` or `.js`, hidden files included (tested on 1.19.6). It does not
+ends in `.ts` or `.js`, hidden files included (tested). It does not
 load a subdirectory or an index file in one, `.mjs`, `.cjs` or `.tsx` files, or
 a link to a directory. ccodolo counts the same files, and names a plugin by the
 file name without its extension.
@@ -1024,14 +1024,21 @@ merged setting and which file it came from, run
 
 ccodolo stops the launch when an agent cannot enforce a key you set. A
 project that sets neither `mcp` nor `plugins` launches as before, except that
-account connectors are off. Versions are the ones ccodolo pins.
+account connectors are off.
+
+"Tested" means that `scripts/verify.sh agents` starts the real agent with
+dummy MCP servers and a fake model, and that CI (`validate.yml`) runs it on
+every pull request and every push to a branch other than `main`. It runs the version pinned in `internal/agent/agent.go`, so a
+version bump runs it too. This README gives no version numbers: the pin is the
+one place that names one. Kiro and Antigravity are not pinned and need a login,
+so nothing tests them against the real agent.
 
 | Agent | `mcp` | `plugins` | `account_connectors` |
 |-------|-------|-----------|----------------------|
-| `claude` | Enforced (tested on 2.1.356). With `account_connectors = true`, plugin servers still load unless `plugins` is set | Enforced (tested on 2.1.356) | Enforced for claude.ai connectors (settings written; untested with a real account) |
-| `codex` | Enforced (tested on 0.179.0). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested on 0.179.0) | `--disable apps` (flag accepted; untested with a real account) |
-| `copilot` | Enforced (tested on 1.0.129). Plugin servers still load unless `plugins` is set | Enforced (tested on 1.0.129) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
-| `opencode` | Enforced (tested on 1.19.6) | Only `[]`, none of the configured ones listed (or none configured), or all listed (tested on 1.19.6); otherwise stops the launch | No effect |
+| `claude` | Enforced (tested). With `account_connectors = true`, plugin servers still load unless `plugins` is set | Enforced (tested) | Enforced for claude.ai connectors (settings written; untested with a real account) |
+| `codex` | Enforced (tested). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested) | `--disable apps` (flag accepted; untested with a real account) |
+| `copilot` | Enforced (tested). Plugin servers still load unless `plugins` is set | Enforced (tested) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
+| `opencode` | Enforced (tested) | Only `[]`, none of the configured ones listed (or none configured), or all listed (tested); otherwise stops the launch | No effect |
 | `kiro` | Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover | Stops the launch | No effect |
 | `antigravity` | Same (documented, not tested). Stops the launch for a server that needs a variable | Stops the launch | No effect |
 
@@ -1660,7 +1667,7 @@ ccodolo warns when it finds a saved Claude Code login in the project, because
 that login can reach your claude.ai connectors.
 
 **The `gh` token and Copilot.** Copilot also logs in with `GH_TOKEN` or
-`GITHUB_TOKEN`, in that order of precedence (from its README for 1.0.129). A
+`GITHUB_TOKEN`, in that order of precedence (from its README at the pinned version). A
 token you pass in for the `gh` tool therefore becomes Copilot's login too,
 unless `COPILOT_GITHUB_TOKEN` is set. Untested: which of them wins when both
 are set.
