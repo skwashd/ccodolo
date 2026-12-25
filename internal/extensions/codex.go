@@ -33,22 +33,43 @@ const (
 //   - plugins: [] is --disable plugins. Codex 0.179.0 honours enabled = false
 //     per plugin, so a list sets enabled for every plugin it knows in
 //     config.toml, and a -c override covers the plugins the repository sets.
-//   - account_connectors: Apps are off with --disable apps.
+//   - account_connectors: Apps are off with --disable apps. A list of names
+//     turns on the apps of those names from the project's saved table, with
+//     one -c override (see planCodexApps); no listed name found is off.
 func planCodex(in *input) (Launch, error) {
 	cfg := in.cfg
 	var l Launch
-	if !connectorsOn(cfg) {
-		l.Args = append(l.Args, "--disable", "apps")
-	}
-	if cfg.MCP == nil && cfg.Plugins == nil {
-		return l, nil
-	}
+	named := cfg.AccountConnectors.IsList() && len(cfg.AccountConnectors.Names) > 0
 
 	codexDir := filepath.Join(in.projectPath, ".codex")
 	repoPath := filepath.Join(in.workdir, ".codex", "config.toml")
-	repo, _, err := readTOMLObject(repoPath)
-	if err != nil {
-		return Launch{}, err
+	repo := map[string]any{}
+	if cfg.MCP != nil || cfg.Plugins != nil || named {
+		var err error
+		if repo, _, err = readTOMLObject(repoPath); err != nil {
+			return Launch{}, err
+		}
+	}
+
+	var appsArgs []string
+	switch {
+	case connectorsOn(cfg):
+	case named:
+		apps, err := planCodexApps(in, repo)
+		if err != nil {
+			return Launch{}, err
+		}
+		l.Notices = append(l.Notices, apps.notices...)
+		appsArgs = apps.args
+		if appsArgs == nil {
+			l.Args = append(l.Args, "--disable", "apps")
+		}
+	default:
+		l.Args = append(l.Args, "--disable", "apps")
+	}
+	if cfg.MCP == nil && cfg.Plugins == nil {
+		l.Args = append(l.Args, appsArgs...)
+		return l, nil
 	}
 	repoServers := objectKeys(repo["mcp_servers"])
 
@@ -116,6 +137,7 @@ func planCodex(in *input) (Launch, error) {
 	}
 	l.Args = append(l.Args, mcpArgs...)
 	l.Args = append(l.Args, pluginArgs...)
+	l.Args = append(l.Args, appsArgs...)
 	return l, nil
 }
 

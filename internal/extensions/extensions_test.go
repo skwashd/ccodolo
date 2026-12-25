@@ -95,11 +95,14 @@ func comboFixture(t *testing.T) fixture {
 	f.write(t, "project", ".claude.json", `{"mcpServers":{"agent-server":{}}}`)
 	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"repo-server":{}}}`)
 	f.write(t, "project", ".codex/config.toml", "[mcp_servers.agent-server]\ncommand = \"x\"\n\n[plugins.\"p1@mk\"]\nenabled = true\n\n[plugins.\"p2@mk\"]\nenabled = true\n")
-	f.write(t, "repo", ".codex/config.toml", "[mcp_servers.repo-server]\ncommand = \"x\"\n\n[plugins.\"p2@mk\"]\nenabled = true\n\n[plugins.\"p9@mk\"]\nenabled = true\n")
+	f.write(t, "repo", ".codex/config.toml", "[mcp_servers.repo-server]\ncommand = \"x\"\n\n[plugins.\"p2@mk\"]\nenabled = true\n\n[plugins.\"p9@mk\"]\nenabled = true\n\n[apps._default]\nenabled = true\n\n[apps.connector_repo]\nenabled = true\n")
 	f.write(t, "project", ".copilot/mcp-config.json", `{"mcpServers":{"agent-server":{"type":"local","command":"x"}}}`)
 	f.write(t, "project", ".copilot/config.json", `{"installedPlugins":[{"name":"p1","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p1"},{"name":"p2","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p2"}]}`)
 	f.write(t, "project", ".opencode/opencode.json", `{"mcp":{"agent-server":{"type":"local","command":["x"]}},"plugin":["pkg-a@1.0.0"]}`)
-	// The saved connectors of each agent: only claude reads names today.
+	// The saved connectors of each agent that reads names: claude and codex.
+	if err := WriteConnectors(f.project, agent.Codex, []Connector{{Name: "HubSpot", ID: "connector_hubspot"}, {Name: "Other", ID: "connector_other"}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteConnectors(f.project, agent.Claude, []Connector{{Name: "HubSpot", URL: "https://mcp.hubspot.com/anthropic"}, {Name: "Other", URL: "https://other.example/mcp"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,9 +133,9 @@ func TestCombinations(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				// Only claude acts on a list of names; for every other agent
-				// it gives exactly what false gives.
-				if a != agent.Claude && namedConnectors(c.conn) {
+				// Only claude and codex act on a list of names; for every other
+				// agent it gives exactly what false gives.
+				if a != agent.Claude && a != agent.Codex && namedConnectors(c.conn) {
 					off, err := Plan(a, cfg2(cfg, connp(false)), f.project, f.workdir)
 					if err != nil {
 						t.Fatal(err)
@@ -305,8 +308,8 @@ func TestCopilotConnectorArgs(t *testing.T) {
 func TestMarkerSecretNeverWritten(t *testing.T) {
 	for _, a := range agent.All() {
 		for _, conn := range []*config.AccountConnectors{connp(false), config.ConnectorsList("HubSpot")} {
-			if conn.IsList() && a != agent.Claude {
-				continue // only claude acts on names
+			if conn.IsList() && a != agent.Claude && a != agent.Codex {
+				continue // only claude and codex act on names
 			}
 			name := string(a)
 			if conn.IsList() {
@@ -339,8 +342,11 @@ func testMarkerNeverWritten(t *testing.T, a agent.Agent, name string, conn *conf
 			cfg.MCP, cfg.Plugins = []string{}, nil
 		}
 		l := f.plan(t, a, cfg)
-		if conn.IsList() && managedFile(l) == nil {
+		switch {
+		case conn.IsList() && a == agent.Claude && managedFile(l) == nil:
 			t.Fatal("list mode wrote no managed file")
+		case conn.IsList() && a == agent.Codex && !strings.Contains(strings.Join(l.Args, " "), "connector_hubspot"):
+			t.Fatalf("list mode passed no apps override: %v", l.Args)
 		}
 		var out bytes.Buffer
 		l.Out = &out
@@ -569,8 +575,18 @@ func TestNeedVars(t *testing.T) {
 func checkCodex(t *testing.T, l Launch, c combo, on bool) {
 	t.Helper()
 	joined := strings.Join(l.Args, " ")
-	if got := strings.Contains(joined, "--disable apps"); got == on {
-		t.Errorf("--disable apps present = %v, connectors on = %v", got, on)
+	named := namedConnectors(c.conn)
+	if got := strings.Contains(joined, "--disable apps"); got == (on || named) {
+		t.Errorf("--disable apps present = %v, connectors on = %v, names = %v", got, on, named)
+	}
+	// The table holds HubSpot and Other, the repository sets _default and
+	// connector_repo: a list turns on HubSpot and turns the other two off.
+	const apps = `apps={_default={enabled=false},"connector_hubspot"={enabled=true},"connector_repo"={enabled=false}}`
+	if got := strings.Contains(joined, apps); got != named {
+		t.Errorf("apps override present = %v, names = %v: %v", got, named, l.Args)
+	}
+	if got := strings.Contains(joined, "apps={"); got != named {
+		t.Errorf("an apps override is present = %v, names = %v: %v", got, named, l.Args)
 	}
 	if got := strings.Contains(joined, "--disable plugins"); got != (c.plugins != nil && len(c.plugins) == 0) {
 		t.Errorf("--disable plugins present = %v, plugins = %v", got, c.plugins)

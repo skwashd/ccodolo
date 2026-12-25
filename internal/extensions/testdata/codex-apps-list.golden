@@ -1,0 +1,3 @@
+args:
+  -c
+  apps={_default={enabled=false},"connector_hubspot"={enabled=true},"connector_gmail"={enabled=false}}

@@ -12,6 +12,13 @@
 // must then fail). Claude Code, Codex, Copilot and OpenCode have the last two;
 // the others print NOT RUN.
 //
+// The Codex apps scenario needs a login. There is none here, so it starts a
+// fake ChatGPT backend (fakeApps) with a fake auth.json and chatgpt_base_url
+// in Codex's config, and a codex_apps MCP endpoint with the tools of three
+// apps. What it observes is which of those tools reach the model request.
+// This shows that Codex honours the arguments; it does not show what a real
+// account's apps look like.
+//
 // A scenario with managed: true needs a file under /etc/claude-code, where
 // Claude Code reads managed settings from and nowhere else. The agent then
 // starts in a private mount namespace whose /etc is a copy with the file
@@ -83,6 +90,57 @@ function dummyHttpServer(prefix = '') {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, state })));
 }
 
+// Fake ChatGPT backend for Codex apps: the connectors directory, and the
+// codex_apps MCP endpoint with one search tool for each of three apps. The tool
+// descriptions hold the app name, which is what a check looks for in the
+// request the fake model receives.
+const APPS = [
+  { id: 'connector_listed', name: 'FakeListed', slug: 'listedapp' },
+  { id: 'connector_unlisted', name: 'FakeUnlisted', slug: 'unlistedapp' },
+  // Not listed and not named by the repository: only _default keeps it off.
+  { id: 'connector_third', name: 'FakeThird', slug: 'thirdapp' },
+];
+// directory is what the connectors directory lists, and linked is the apps the
+// account has linked: each has a tool, which is what makes Codex call an app
+// accessible. A slug is only needed for a linked app.
+function fakeApps(directory = APPS, linked = directory) {
+  const tools = linked.map((a) => ({
+    name: `${a.slug}_search`, description: `${a.name} search`, inputSchema: { type: 'object', properties: {} },
+    _meta: { connector_id: a.id, connector_name: a.name, link_id: 'link1', _codex_apps: { resource_uri: `/${a.name}/link1/search`, contains_mcp_source: true } },
+  }));
+  const server = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (d) => { b += d; });
+    req.on('end', () => {
+      let m;
+      try { m = JSON.parse(b); } catch { /* not JSON-RPC */ }
+      res.setHeader('content-type', 'application/json');
+      if (m && m.jsonrpc) {
+        if (m.id === undefined) { res.statusCode = 202; res.end(); return; }
+        const result = m.method === 'initialize'
+          ? { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'apps', version: '1' } }
+          : m.method === 'tools/list' ? { tools } : {};
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
+        return;
+      }
+      if (req.url.includes('/connectors/directory')) { res.end(JSON.stringify({ apps: directory.map(({ id, name }) => ({ id, name })), next_token: null })); return; }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+// A ChatGPT login Codex accepts without asking anyone: a token with the
+// claims it reads, never checked against a key.
+function fakeChatGPTAuth() {
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { exp: now + 86400 * 9, iat: now, email: 'fake@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'pro', chatgpt_user_id: 'u1', user_id: 'u1', chatgpt_account_id: 'a1' } };
+  const jwt = `${b64({ alg: 'none', typ: 'JWT' })}.${b64(claims)}.x`;
+  return JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: jwt, access_token: jwt, refresh_token: 'r', account_id: 'a1' }, last_refresh: new Date().toISOString() });
+}
+
 // One agent: how to write its own config, and how to launch it.
 //   cfg(ctx) writes files under ctx.home / ctx.repo
 //   cmd(ctx, extra) returns [binary, args, env]
@@ -123,7 +181,7 @@ const agents = {
         'http_headers = { "X-Verify" = "codex" }',
         '',
       ].join('\n');
-      write(path.join(c.repo, '.codex', 'config.toml'), [
+      c.codexRepoConfig = [
         '[mcp_servers.repo]',
         `command = "${c.node}"`,
         `args = ["${stdioServer}", "${path.join(c.dir, 'repo.marker')}"]`,
@@ -135,7 +193,8 @@ const agents = {
         '[plugins."p3@mk"]',
         'enabled = true',
         '',
-      ].join('\n'));
+      ].join('\n');
+      write(path.join(c.repo, '.codex', 'config.toml'), c.codexRepoConfig);
       codexReset(c, true);
     },
     cmd: ({ prompt }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
@@ -465,7 +524,101 @@ const codexMCP = (trusted) => ({
   },
   extra: receivedCredentials,
 });
+// account_connectors = ["FakeListed"], with two more apps in the saved table.
+// Codex has a ChatGPT login here (fake) and talks to the fake backend; the
+// trusted repository turns _default and FakeUnlisted on, and FakeThird is
+// named nowhere but in the table. The -c override is what keeps them off, so
+// it is the removal. The scenario has its own config, auth and repository
+// file, and puts the others back (restore).
+const appSeen = (model, a) => model.bodies.some((b) => b.includes(a.name));
+const appsOf = (model) => APPS.filter((a) => appSeen(model, a)).map((a) => a.name);
+const codexAppsScenario = {
+  trust: true,
+  toml: (c) => tomlFor(c, { connectors: [APPS[0].name] }),
+  reset: (c) => {
+    write(codexConfig(c), [
+      'model = "gpt-5.5"', 'model_provider = "fake"', `chatgpt_base_url = "${c.appsUrl}/backend-api"`, 'cli_auth_credentials_store = "file"',
+      '[model_providers.fake]', 'name = "fake"', `base_url = "${c.modelUrl}/v1"`, 'requires_openai_auth = true',
+      'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false',
+      `[projects.${JSON.stringify(c.repo)}]`, 'trust_level = "trusted"', '',
+    ].join('\n'));
+    write(path.join(c.home, '.codex', 'auth.json'), fakeChatGPTAuth());
+    write(path.join(c.home, 'connectors.json'), JSON.stringify({ codex: { connectors: APPS.map(({ id, name }) => ({ id, name })) } }));
+    write(path.join(c.repo, '.codex', 'config.toml'), `[apps._default]\nenabled = true\n[apps.${APPS[1].id}]\nenabled = true\n`);
+  },
+  restore: (c) => {
+    fs.rmSync(path.join(c.home, '.codex', 'auth.json'), { force: true });
+    fs.rmSync(path.join(c.home, 'connectors.json'), { force: true });
+    write(path.join(c.repo, '.codex', 'config.toml'), c.codexRepoConfig);
+    codexReset(c, true);
+  },
+  // Without ccodolo's arguments all the apps reach the model. This is the run
+  // that shows the check could see an app at all.
+  baseline: ({ model }) => (APPS.every((a) => appSeen(model, a)) ? null : `apps seen: [${appsOf(model).join(', ')}], want all`),
+  removals: [{ label: 'args', args: dropCodexOverride('apps') }],
+  // Without the override the check must fail for the right reason: all
+  // apps reach the model, not that nothing did.
+  removedShows: ({ model }) => (APPS.every((a) => appSeen(model, a)) ? null : `apps seen: [${appsOf(model).join(', ')}], want all`),
+  check: ({ model }) => {
+    const seen = appsOf(model);
+    if (!seen.includes(APPS[0].name)) return `the listed app did not reach the model (seen: [${seen.join(', ')}])`;
+    const extra = seen.filter((n) => n !== APPS[0].name);
+    return extra.length ? `apps that are not listed reached the model: ${extra.join(', ')}` : null;
+  },
+};
+// The app lookup that fills connectors.json, with the real Codex. app/list
+// returns ChatGPT's whole app directory, a page at a time, so the fake one is
+// longer than two pages of the size the lookup asks for. The plan helper
+// drives `codex app-server` with the product's own requests and parser. Three
+// accounts: two linked apps (only those two may come back, and it must take
+// more than one request, or the check proves nothing about pages), no linked
+// app (its own result, not a login problem), and no login.
+async function codexLookupChecks(c, bin) {
+  const label = (n) => `agents/codex/lookup/${n}`;
+  if (!planBin || !exists(planBin)) {
+    report('NOT RUN', label('pages'), 'the plan helper was not built (it needs Go)');
+    return;
+  }
+  const directory = Array.from({ length: 2500 }, (_, i) => ({ id: `connector_dir_${i}`, name: `Directory App ${i}` }));
+  const mine = [{ id: 'connector_dir_7', name: 'Directory App 7', slug: 'dirseven' }, { id: 'connector_dir_2100', name: 'Directory App 2100', slug: 'dirlate' }];
+  const lookup = async (name, linked, login) => {
+    const server = await fakeApps(directory, linked);
+    const home = path.join(c.dir, `lookup-${name}`);
+    fs.rmSync(home, { recursive: true, force: true });
+    write(path.join(home, '.codex', 'config.toml'), `chatgpt_base_url = "http://127.0.0.1:${server.address().port}/backend-api"\ncli_auth_credentials_store = "file"\n`);
+    if (login) write(path.join(home, '.codex', 'auth.json'), fakeChatGPTAuth());
+    // Not spawnSync: the fake backend is in this process and must answer.
+    const r = await new Promise((resolve) => {
+      const p = spawn(planBin, ['-lookup-codex', bin, '-home', home], { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '', stderr = '';
+      p.stdout.on('data', (d) => { stdout += d; });
+      p.stderr.on('data', (d) => { stderr += d; });
+      const timer = setTimeout(() => p.kill('SIGKILL'), 90000);
+      p.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+    });
+    server.close();
+    try { return JSON.parse(r.stdout); } catch { return { error: `the helper printed no result (rc=${r.status}): ${r.stderr.trim().split('\n').slice(-2).join(' | ').slice(0, 200)}` }; }
+  };
+
+  const some = await lookup('pages', mine, true);
+  const names = (some.connectors || []).map((x) => `${x.name}=${x.id}`).sort().join(', ');
+  const want = mine.map((x) => `${x.name}=${x.id}`).sort().join(', ');
+  if (some.error) report('FAIL', label('pages'), some.error);
+  else if (!(some.requests > 1)) report('FAIL', label('pages'), `the directory came in ${some.requests} request(s): the check proves nothing about pages`);
+  else if (names !== want) report('FAIL', label('pages'), `found [${names}], want [${want}]`);
+  else report('PASS', label('pages'), `the two linked apps of a ${directory.length}-app directory, in ${some.requests} requests`);
+
+  const none = await lookup('no-linked-apps', [], true);
+  if (none.noLinkedApps && !(none.connectors || []).length) report('PASS', label('no-linked-apps'), 'a logged-in account with no app is told so');
+  else report('FAIL', label('no-linked-apps'), `want the no-linked-apps result, got ${JSON.stringify(none).slice(0, 200)}`);
+
+  const out = await lookup('no-login', mine, false);
+  if (out.error && !out.noLinkedApps && /log in/.test(out.error)) report('PASS', label('no-login'), 'no login is told to log in');
+  else report('FAIL', label('no-login'), `want an error that says to log in, got ${JSON.stringify(out).slice(0, 200)}`);
+}
+
 const codexScenarios = {
+  'apps-list': codexAppsScenario,
   'mcp-trusted': codexMCP(true),
   'mcp-untrusted': codexMCP(false),
   'mcp-empty-trusted': {
@@ -948,8 +1101,8 @@ async function agentChecks(name, c, a, model) {
     const run = async (removal) => {
       const planned = plan();
       if (planned.error) return { error: planned.error };
-      let args = planned.args;
-      let env = planned.env || {};
+      let args = removal && removal.none ? [] : planned.args;
+      let env = removal && removal.none ? {} : planned.env || {};
       if (removal && removal.args) {
         args = removal.args(planned.args);
         if (args.length === planned.args.length) return { error: `no argument matched the blocking filter in ${JSON.stringify(planned.args)}` };
@@ -986,6 +1139,13 @@ async function agentChecks(name, c, a, model) {
     };
 
     const info = { dir: c.dir, model, home: c.home };
+    if (sc.baseline) {
+      // No ccodolo arguments at all: the apps the repository and the config
+      // allow all load.
+      const base = await run({ none: true });
+      const why = base.error || sc.baseline({ ...info, ...base });
+      report(why ? 'FAIL' : 'PASS', `agents/${name}/baseline/${scName}`, why || 'without ccodolo, all three apps reach the model');
+    }
     if (sc.managed && !nsMode()) {
       const why = 'Claude Code reads managed settings only from /etc/claude-code, and neither `unshare -rm` nor `sudo -n unshare -m` works here, so no private /etc can be made';
       report('NOT RUN', `agents/${name}/with-ccodolo/${scName}`, why);
@@ -1016,6 +1176,8 @@ async function agentChecks(name, c, a, model) {
       const without = await run(removal);
       if (without.error) {
         report('FAIL', `agents/${name}/blocking-removed/${label}`, without.error);
+      } else if (sc.removedShows && sc.removedShows({ ...info, ...without })) {
+        report('FAIL', `agents/${name}/blocking-removed/${label}`, `the check fails without the blocking ${removal.label}, but not for the expected reason: ${sc.removedShows({ ...info, ...without })}`);
       } else if (sc.check({ ...info, ...without })) {
         report('PASS', `agents/${name}/blocking-removed/${label}`, `the check fails without the blocking ${removal.label}, as it should`);
       } else {
@@ -1037,13 +1199,15 @@ async function main() {
   const listedUrl = `http://127.0.0.1:${listedServer.address().port}/mcp`;
   const repoHttpUrl = `http://127.0.0.1:${repoServer.address().port}/mcp`;
   const connUrl = `http://127.0.0.1:${connServer.address().port}/mcp`;
+  const appsServer = await fakeApps();
+  const appsUrl = `http://127.0.0.1:${appsServer.address().port}`;
   const only = process.env.CCODOLO_VERIFY_ONLY ? process.env.CCODOLO_VERIFY_ONLY.split(',') : null;
 
   for (const [name, a] of Object.entries(agents)) {
     if (only && !only.includes(name)) continue;
     const dir = path.join(workDir, name);
     fs.rmSync(dir, { recursive: true, force: true });
-    const ctx = { dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), node: process.execPath, modelUrl, httpUrl, listedUrl, repoHttpUrl, connUrl, stdio: path.join(dir, 'stdio.marker') };
+    const ctx = { dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), node: process.execPath, modelUrl, httpUrl, listedUrl, repoHttpUrl, connUrl, appsUrl, stdio: path.join(dir, 'stdio.marker') };
     fs.mkdirSync(ctx.repo, { recursive: true });
     for (const s of [state, listedState, repoState, connState]) s.dir = dir;
     a.cfg(ctx);
@@ -1070,6 +1234,7 @@ async function main() {
     if (scenarios[name]) {
       await agentChecks(name, ctx, a, model);
       if (refusalCases[name]) await refusalChecks(name, ctx, a);
+      if (name === 'codex') await codexLookupChecks(ctx, path.join(binDir, bin));
     } else {
       report('NOT RUN', `agents/${name}/with-ccodolo`, 'this agent is not implemented yet');
       report('NOT RUN', `agents/${name}/blocking-removed`, 'this agent is not implemented yet');
@@ -1080,6 +1245,7 @@ async function main() {
   listedServer.close();
   repoServer.close();
   connServer.close();
+  appsServer.close();
   process.exit(results.includes('FAIL') ? 1 : 0);
 }
 
