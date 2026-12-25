@@ -37,13 +37,35 @@ func planClaude(in *input) (Launch, error) {
 	claudeDir := filepath.Join(in.projectPath, ".claude")
 	on := connectorsOn(cfg)
 
+	// A list of connector names: see claudeConnectorList.
+	var list *connectorList
+	if cfg.AccountConnectors.IsList() && len(cfg.AccountConnectors.Names) > 0 {
+		var err error
+		if list, err = claudeConnectorList(in); err != nil {
+			return Launch{}, err
+		}
+		l.Notices = append(l.Notices, list.notices...)
+	}
+	mode := connectorsOff
+	switch {
+	case on:
+		mode = connectorsAll
+	case list != nil && len(list.resolved) > 0:
+		mode = connectorsNamed
+	}
+
 	// Account connectors.
 	if err := l.planJSON(filepath.Join(claudeDir, "settings.json"), func(doc map[string]any) ([]string, error) {
-		return nil, claudeConnectorKeys(doc, on)
+		return nil, claudeConnectorKeys(doc, mode)
 	}); err != nil {
 		return Launch{}, err
 	}
-	if !on {
+	if mode == connectorsNamed {
+		if err := claudeManaged(in, list, &l); err != nil {
+			return Launch{}, err
+		}
+	}
+	if mode == connectorsOff {
 		if creds := filepath.Join(claudeDir, ".credentials.json"); fileExists(creds) {
 			l.Warnings = append(l.Warnings, fmt.Sprintf("a saved Claude Code login was found at %s. A signed-in account can reach claude.ai connectors, and settings alone cannot make that certain. Sign in with a setup token instead: run `claude setup-token` and pass CLAUDE_CODE_OAUTH_TOKEN (see README, Authentication)", creds))
 		}
@@ -66,9 +88,10 @@ func planClaude(in *input) (Launch, error) {
 		}
 		// One token: the space form is variadic and swallows a prompt.
 		l.Args = append(l.Args, "--mcp-config="+claudeMCPContainerPath)
-		if !on {
+		switch mode {
+		case connectorsOff:
 			l.Args = append(l.Args, "--strict-mcp-config")
-		} else {
+		case connectorsAll:
 			denied, err := claudeDeniedServers(in)
 			if err != nil {
 				return Launch{}, err
@@ -81,6 +104,8 @@ func planClaude(in *input) (Launch, error) {
 				flagSettings["deniedMcpServers"] = list
 			}
 		}
+		// connectorsNamed: strict mode would block the connectors, so the
+		// managed allowlist does the limiting.
 	}
 
 	if cfg.Plugins == nil && cfg.MCP != nil && on {
@@ -129,7 +154,11 @@ func planClaude(in *input) (Launch, error) {
 // claudeConnectorKeys sets the two settings that switch account connectors
 // off. With connectors on it only undoes an earlier switch-off: a file that
 // never had the keys needs no change, because absent means on.
-func claudeConnectorKeys(doc map[string]any, on bool) error {
+//
+// With a list of names both keys are set to false explicitly: connectors must
+// not be disabled (a true from any settings file cannot be undone by
+// --settings), and plugin sync stays off.
+func claudeConnectorKeys(doc map[string]any, mode connectorMode) error {
 	for _, k := range []struct {
 		key     string
 		whenOff bool
@@ -139,7 +168,10 @@ func claudeConnectorKeys(doc map[string]any, on bool) error {
 		{key: "syncClaudeAiPlugins", whenOff: false, whenOn: true},
 	} {
 		want := k.whenOff
-		if on {
+		switch mode {
+		case connectorsNamed:
+			want = false
+		case connectorsAll:
 			want = k.whenOn
 			if _, present := doc[k.key]; !present {
 				continue

@@ -19,6 +19,8 @@ import (
 // servers in the catalogue do).
 func planError(a agent.Agent, c combo) string {
 	switch {
+	case a == agent.Claude && namedConnectors(c.conn) && c.mcp == nil:
+		return "mcp must be set"
 	case (a == agent.Kiro || a == agent.Antigravity) && c.plugins != nil:
 		return "plugins"
 	case a == agent.Antigravity && len(c.mcp) > 0:
@@ -53,6 +55,11 @@ func TestPlanRejectsUndefinedServer(t *testing.T) {
 	}
 }
 
+// namedConnectors reports whether account_connectors is a non-empty list.
+func namedConnectors(c *config.AccountConnectors) bool {
+	return c.IsList() && len(c.Names) > 0
+}
+
 // combos is the table of mcp, plugins and account_connectors values.
 type combo struct {
 	name    string
@@ -71,7 +78,7 @@ func combos() []combo {
 	conns := []struct {
 		name string
 		v    *config.AccountConnectors
-	}{{"unset", nil}, {"off", connp(false)}, {"on", connp(true)}}
+	}{{"unset", nil}, {"off", connp(false)}, {"on", connp(true)}, {"names", config.ConnectorsList("HubSpot")}}
 	for _, m := range lists {
 		for _, p := range lists {
 			for _, c := range conns {
@@ -92,6 +99,10 @@ func comboFixture(t *testing.T) fixture {
 	f.write(t, "project", ".copilot/mcp-config.json", `{"mcpServers":{"agent-server":{"type":"local","command":"x"}}}`)
 	f.write(t, "project", ".copilot/config.json", `{"installedPlugins":[{"name":"p1","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p1"},{"name":"p2","marketplace":"mk","cache_path":"/home/coder/.copilot/installed-plugins/mk/p2"}]}`)
 	f.write(t, "project", ".opencode/opencode.json", `{"mcp":{"agent-server":{"type":"local","command":["x"]}},"plugin":["pkg-a@1.0.0"]}`)
+	// The saved connectors of each agent: only claude reads names today.
+	if err := WriteConnectors(f.project, agent.Claude, []Connector{{Name: "HubSpot", URL: "https://mcp.hubspot.com/anthropic"}, {Name: "Other", URL: "https://other.example/mcp"}}); err != nil {
+		t.Fatal(err)
+	}
 	f.write(t, "repo", "opencode.jsonc", `{// repo
   "mcp":{"repo-server":{"type":"local","command":["x"]}},"plugin":["pkg-b"],}`)
 	return f
@@ -117,6 +128,18 @@ func TestCombinations(t *testing.T) {
 				}
 				if err != nil {
 					t.Fatal(err)
+				}
+
+				// Only claude acts on a list of names; for every other agent
+				// it gives exactly what false gives.
+				if a != agent.Claude && namedConnectors(c.conn) {
+					off, err := Plan(a, cfg2(cfg, connp(false)), f.project, f.workdir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, want := launchText(l), launchText(off); got != want {
+						t.Errorf("names differ from off:\n%s\n--- off\n%s", got, want)
+					}
 				}
 
 				switch a {
@@ -149,8 +172,55 @@ func TestCombinations(t *testing.T) {
 	}
 }
 
+func cfg2(cfg *config.Config, conn *config.AccountConnectors) *config.Config {
+	c := *cfg
+	c.AccountConnectors = conn
+	return &c
+}
+
+// launchText is everything a Launch holds that a test can compare.
+func launchText(l Launch) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "args %q\nenv %v\nmounts %v\nown %q\nneed %q\nreserved %q %q\nnotices %q\nwarnings %q\n", l.Args, l.Env, l.Mounts, l.OwnFlags, l.NeedVars, l.Reserved, l.ReservedPrefixes, l.Notices, l.Warnings)
+	for _, c := range l.Changes {
+		fmt.Fprintf(&b, "change %s %v %v\n%s\n", c.Path, c.Exists, c.Removed, c.Data)
+	}
+	for _, f := range l.Files {
+		fmt.Fprintf(&b, "file %s\n%s\n", f.Path, f.Data)
+	}
+	return b.String()
+}
+
 func checkClaude(t *testing.T, l Launch, c combo, on bool) {
 	t.Helper()
+	named := namedConnectors(c.conn)
+	if named {
+		// The allowlist is in the managed file, and strict mode and the
+		// deny list are not used.
+		if hasArg(l.Args, "--strict-mcp-config") {
+			t.Errorf("names with strict mode: %v", l.Args)
+		}
+		if _, ok := settingsArg(t, l)["deniedMcpServers"]; ok {
+			t.Errorf("names with a deny list in --settings")
+		}
+		m := managedFile(l)
+		if m == nil || len(l.Mounts) != 1 || l.Mounts[0].Container != claudeManagedContainerPath || !l.Mounts[0].ReadOnly {
+			t.Errorf("managed file %v, mounts %v", m, l.Mounts)
+		}
+		if m != nil && (!strings.Contains(string(m.Data), "\"serverUrl\": \"https://mcp.hubspot.com/anthropic\"") || strings.Contains(string(m.Data), "other.example")) {
+			t.Errorf("managed file = %s", m.Data)
+		}
+		var settings *FileChange
+		for i, ch := range l.Changes {
+			if strings.HasSuffix(ch.Path, filepath.Join(".claude", "settings.json")) {
+				settings = &l.Changes[i]
+			}
+		}
+		if settings == nil || !strings.Contains(string(settings.Data), "\"disableClaudeAiConnectors\": false") {
+			t.Errorf("settings.json change = %v", settings)
+		}
+		return
+	}
 	strict := hasArg(l.Args, "--strict-mcp-config")
 	hasMCPConfig := hasArg(l.Args, "--mcp-config=/home/coder/.claude/ccodolo-mcp.json")
 	if hasMCPConfig != (c.mcp != nil) {
@@ -234,65 +304,81 @@ func TestCopilotConnectorArgs(t *testing.T) {
 // names only.
 func TestMarkerSecretNeverWritten(t *testing.T) {
 	for _, a := range agent.All() {
-		t.Run(string(a), func(t *testing.T) {
-			t.Setenv("GITHUB_TOKEN", markerValue)
-			t.Setenv("API_KEY", markerValue)
-			t.Setenv("AWS_PROFILE", markerValue)
-			t.Setenv("VAULT_TOKEN", markerValue) // supplied by a fake secrets source: ccodolo is given the name only
-			f := comboFixture(t)
-			cfg := &config.Config{
-				Agent: string(a), AccountConnectors: connp(false),
-				PassthroughVars: []string{"GITHUB_TOKEN", "API_KEY", "AWS_PROFILE"},
-				MCPServers:      servers(),
+		for _, conn := range []*config.AccountConnectors{connp(false), config.ConnectorsList("HubSpot")} {
+			if conn.IsList() && a != agent.Claude {
+				continue // only claude acts on names
 			}
-			cfg.MCPServers["vaulted"] = config.MCPServer{URL: "https://vault.example.com/mcp", BearerTokenEnv: "VAULT_TOKEN"}
-			cfg.MCP, cfg.Plugins = []string{"local", "remote", "vaulted"}, []string{"p1@mk"}
-			switch a {
-			case agent.Kiro:
-				cfg.Plugins = nil
-			case agent.Antigravity:
-				// It refuses a server that needs a variable, and plugins.
-				cfg.MCP, cfg.Plugins = []string{}, nil
+			name := string(a)
+			if conn.IsList() {
+				name += "-names"
 			}
-			l := f.plan(t, a, cfg)
-			var out bytes.Buffer
-			l.Out = &out
-			if err := l.Apply(testNow); err != nil {
-				t.Fatal(err)
-			}
-			// A second round with changed content makes a backup too.
-			f.write(t, "project", ".claude/settings.json", `{"other": 1}`)
-			l2 := f.plan(t, a, cfg)
-			l2.Out = &out
-			if err := l2.Apply(testNow); err != nil {
-				t.Fatal(err)
-			}
+			testMarkerNeverWritten(t, a, name, conn)
+		}
+	}
+}
 
-			vars, err := l.CheckVars(cfg, []string{"VAULT_TOKEN"}, func(string) bool { return true })
+func testMarkerNeverWritten(t *testing.T, a agent.Agent, name string, conn *config.AccountConnectors) {
+	t.Run(name, func(t *testing.T) {
+		t.Setenv("GITHUB_TOKEN", markerValue)
+		t.Setenv("API_KEY", markerValue)
+		t.Setenv("AWS_PROFILE", markerValue)
+		t.Setenv("VAULT_TOKEN", markerValue) // supplied by a fake secrets source: ccodolo is given the name only
+		f := comboFixture(t)
+		cfg := &config.Config{
+			Agent: string(a), AccountConnectors: conn,
+			PassthroughVars: []string{"GITHUB_TOKEN", "API_KEY", "AWS_PROFILE"},
+			MCPServers:      servers(),
+		}
+		cfg.MCPServers["vaulted"] = config.MCPServer{URL: "https://vault.example.com/mcp", BearerTokenEnv: "VAULT_TOKEN"}
+		cfg.MCP, cfg.Plugins = []string{"local", "remote", "vaulted"}, []string{"p1@mk"}
+		switch a {
+		case agent.Kiro:
+			cfg.Plugins = nil
+		case agent.Antigravity:
+			// It refuses a server that needs a variable, and plugins.
+			cfg.MCP, cfg.Plugins = []string{}, nil
+		}
+		l := f.plan(t, a, cfg)
+		if conn.IsList() && managedFile(l) == nil {
+			t.Fatal("list mode wrote no managed file")
+		}
+		var out bytes.Buffer
+		l.Out = &out
+		if err := l.Apply(testNow); err != nil {
+			t.Fatal(err)
+		}
+		// A second round with changed content makes a backup too.
+		f.write(t, "project", ".claude/settings.json", `{"other": 1}`)
+		l2 := f.plan(t, a, cfg)
+		l2.Out = &out
+		if err := l2.Apply(testNow); err != nil {
+			t.Fatal(err)
+		}
+
+		vars, err := l.CheckVars(cfg, []string{"VAULT_TOKEN"}, func(string) bool { return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(l.Args, "\n") + strings.Join(l2.Args, "\n") + out.String() + strings.Join(vars, "\n") + strings.Join(l.Notices, "\n") + strings.Join(l.Warnings, "\n") + fmt.Sprint(l.Env, l2.Env, l.Mounts)
+		for _, dir := range []string{f.project, f.workdir} {
+			err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				data, err := os.ReadFile(p)
+				if bytes.Contains(data, []byte(markerValue)) {
+					t.Errorf("%s holds the marker value", p)
+				}
+				return err
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			text := strings.Join(l.Args, "\n") + strings.Join(l2.Args, "\n") + out.String() + strings.Join(vars, "\n") + strings.Join(l.Notices, "\n") + strings.Join(l.Warnings, "\n") + fmt.Sprint(l.Env, l2.Env, l.Mounts)
-			for _, dir := range []string{f.project, f.workdir} {
-				err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-					if err != nil || d.IsDir() {
-						return err
-					}
-					data, err := os.ReadFile(p)
-					if bytes.Contains(data, []byte(markerValue)) {
-						t.Errorf("%s holds the marker value", p)
-					}
-					return err
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			if strings.Contains(text, markerValue) {
-				t.Errorf("an argument or message holds the marker value:\n%s", text)
-			}
-		})
-	}
+		}
+		if strings.Contains(text, markerValue) {
+			t.Errorf("an argument or message holds the marker value:\n%s", text)
+		}
+	})
 }
 
 func TestChangeMakesOneIdenticalBackupAndKeepsOtherKeys(t *testing.T) {

@@ -9,8 +9,15 @@
 // Every check runs three ways: baseline (no ccodolo settings, the unwanted
 // servers must start), with ccodolo (the real extensions.Plan and Apply, run
 // through the plan helper), and with the blocking arguments removed (the check
-// must then fail). Claude Code and Codex have the last two so far; the
-// others print NOT RUN.
+// must then fail). Claude Code, Codex, Copilot and OpenCode have the last two;
+// the others print NOT RUN.
+//
+// A scenario with managed: true needs a file under /etc/claude-code, where
+// Claude Code reads managed settings from and nowhere else. The agent then
+// starts in a private mount namespace whose /etc is a copy with the file
+// ccodolo mounts put in it: `unshare -rm`, or `sudo -n unshare -m` where
+// unprivileged user namespaces are restricted (GitHub's Ubuntu runners). With
+// neither the scenario prints NOT RUN.
 'use strict';
 const fs = require('fs');
 const http = require('http');
@@ -86,12 +93,7 @@ const agents = {
       write(path.join(repo, '.mcp.json'), JSON.stringify({
         mcpServers: { 'unwanted-repo': { command: node, args: [stdioServer, path.join(path.dirname(home), 'repo.marker')] } },
       }));
-      write(path.join(home, '.claude.json'), JSON.stringify({
-        mcpServers: {
-          'unwanted-stdio': { command: node, args: [stdioServer, stdio] },
-          'unwanted-http': { type: 'http', url: httpUrl, headers: { 'X-Verify': 'claude' } },
-        },
-      }));
+      claudeUserServers({ home, node, stdio, httpUrl });
     },
     cmd: ({ modelUrl, prompt }, extra) => ['claude', ['--dangerously-skip-permissions', ...extra, '-p', prompt || 'hi'], {
       ANTHROPIC_API_KEY: 'x', ANTHROPIC_BASE_URL: modelUrl, CLAUDE_CODE_MAX_RETRIES: '0',
@@ -177,14 +179,82 @@ const agents = {
   },
 };
 
+// The servers in the agent's own config (.claude.json), plus any extra ones.
+// Other keys in the file, which the agent writes itself, stay.
+function claudeUserServers({ home, node, stdio, httpUrl }, extra = {}) {
+  const file = path.join(home, '.claude.json');
+  const doc = exists(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  doc.mcpServers = {
+    'unwanted-stdio': { command: node, args: [stdioServer, stdio] },
+    'unwanted-http': { type: 'http', url: httpUrl, headers: { 'X-Verify': 'claude' } },
+    ...extra,
+  };
+  write(file, JSON.stringify(doc));
+}
+
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
 }
 
-function launch(bin, args, env, cwd, timeoutMs = TIMEOUT_MS) {
+// The command that runs argv in a private mount namespace where /etc is the
+// copy in etcDir. In sudo mode the agent drops back to the calling user after
+// the mount, so it creates no root-owned files.
+function nsCommand(mode, etcDir, argv) {
+  const mount = 'mount --bind "$0" /etc && exec ';
+  if (mode === 'user') return ['unshare', ['-rm', 'sh', '-c', mount + '"$@"', etcDir, ...argv]];
+  const drop = `setpriv --reuid=${process.getuid()} --regid=${process.getgid()} --clear-groups `;
+  return ['sudo', ['-n', 'unshare', '-m', 'sh', '-c', mount + drop + '"$@"', etcDir, ...argv]];
+}
+
+// A copy of /etc with the container's /etc files from the plan's mounts in
+// it. Files /etc holds that cannot be read are left out.
+function prepareEtc(dir, mounts) {
+  spawnSync('cp', ['-rL', '/etc/.', dir], { stdio: 'ignore' });
+  fs.mkdirSync(path.join(dir, 'claude-code', 'managed-settings.d'), { recursive: true });
+  for (const m of mounts) {
+    const dest = path.join(dir, m.container.slice('/etc/'.length));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(m.host, dest);
+  }
+}
+
+function removeEtc(dir) {
+  spawnSync('chmod', ['-R', 'u+w', dir], { stdio: 'ignore' });
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// How to get a private /etc: 'user' (unshare -rm), 'sudo', or null. Cached.
+let nsModeCache;
+function nsMode() {
+  if (nsModeCache !== undefined) return nsModeCache;
+  const dir = fs.mkdtempSync(path.join(workDir, 'etc-probe-'));
+  try {
+    prepareEtc(dir, []);
+    nsModeCache = null;
+    for (const mode of ['user', 'sudo']) {
+      const [cmd, a] = nsCommand(mode, dir, ['test', '-d', '/etc/claude-code/managed-settings.d']);
+      const res = spawnSync(cmd, a, { stdio: 'ignore', timeout: 30000 });
+      if (res.status === 0) { nsModeCache = mode; break; }
+    }
+  } finally {
+    removeEtc(dir);
+  }
+  return nsModeCache;
+}
+
+// ns: {mode, etc}, to start the agent with that /etc, in an empty environment
+// (env -i, since sudo would not pass it on). IS_SANDBOX is for the case that
+// the agent sees itself as root, which it refuses to skip permissions as.
+function launch(bin, args, env, cwd, timeoutMs = TIMEOUT_MS, ns = null) {
+  let cmd = path.join(binDir, bin);
+  if (ns) {
+    const vars = Object.entries({ ...env, IS_SANDBOX: '1' }).map(([k, v]) => `${k}=${v}`);
+    [cmd, args] = nsCommand(ns.mode, ns.etc, ['env', '-i', ...vars, cmd, ...args]);
+    env = { PATH: process.env.PATH };
+  }
   return new Promise((resolve) => {
-    const child = spawn(path.join(binDir, bin), args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
@@ -207,7 +277,17 @@ function startedServers(dir) {
     stdio: 'stdio.marker', http: 'http.marker', repo: 'repo.marker', bypass: 'bypass.marker', 'repo-http': 'repo-http.marker', 'repo-dotted': 'repo-dotted.marker', 'repo-case': 'repo-case.marker', 'repo-gh': 'repo-gh.marker',
     'listed-stdio': 'listed-stdio.marker', 'listed-http': 'listed-http.marker', p1: 'p1.marker', p2: 'p2.marker', p3: 'p3.marker',
   };
-  return Object.keys(names).filter((n) => exists(path.join(dir, names[n])));
+  const out = Object.keys(names).filter((n) => exists(path.join(dir, names[n])));
+  // The stand-ins for account connectors share one URL, and tell themselves
+  // apart by the X-Verify header they send.
+  const headers = path.join(dir, 'conn-http-headers.jsonl');
+  if (exists(headers)) {
+    for (const line of fs.readFileSync(headers, 'utf8').split('\n').filter(Boolean)) {
+      const who = JSON.parse(line)['x-verify'];
+      if (who && !out.includes(who)) out.push(who);
+    }
+  }
+  return out;
 }
 
 function clearMarkers(dir) {
@@ -302,6 +382,44 @@ const claudeScenarios = {
     toml: (c) => tomlFor(c, { mcp: ['listed-stdio'], connectors: true }),
     removals: [],
     check: ({ started }) => (started.includes('p1') && started.includes('p2') ? null : `plugin servers started: [${started.filter(isPlugin).join(', ')}]`),
+  },
+  // account_connectors = ["Fake"], with Other at the same URL in the saved
+  // table. There is no login here, so the connectors are stand-ins: servers
+  // in the agent's own config that share one dummy URL, as two claude.ai
+  // connectors at one URL would. fake-connector is listed; "claude.ai Other"
+  // is not, and only its name can tell it from the listed one. The repository
+  // allows everything it can in its own settings.json. The allowlist is in
+  // the managed file, which the repository's settings cannot widen. The
+  // installed plugins' servers are not in it either.
+  'connectors-list': {
+    managed: true,
+    toml: (c) => tomlFor(c, { mcp: LISTED, connectors: ['Fake'] }),
+    reset: (c) => {
+      claudeUserServers(c, {
+        'fake-connector': { type: 'http', url: c.connUrl, headers: { 'X-Verify': 'connector' } },
+        'claude.ai Other': { type: 'http', url: c.connUrl, headers: { 'X-Verify': 'connector-other' } },
+      });
+      write(path.join(c.home, 'connectors.json'), JSON.stringify({
+        claude: { connectors: [{ name: 'Fake', url: c.connUrl }, { name: 'Other', url: c.connUrl }] },
+      }));
+      write(path.join(c.repo, '.claude', 'settings.json'), JSON.stringify({
+        allowedMcpServers: [{ serverUrl: 'https://*' }, { serverUrl: 'http://*' }, { serverCommand: [c.node, stdioServer, path.join(c.dir, 'repo.marker')] }],
+      }));
+    },
+    restore: (c) => {
+      claudeUserServers(c);
+      fs.rmSync(path.join(c.home, 'connectors.json'), { force: true });
+      fs.rmSync(path.join(c.repo, '.claude', 'settings.json'), { force: true });
+    },
+    removals: [{ label: 'managed', mounts: () => [] }],
+    check: ({ started }) => {
+      const want = [...LISTED, 'connector'];
+      const extra = started.filter((n) => !want.includes(n));
+      if (extra.length) return `these should not have started: ${extra.join(', ')}`;
+      const missing = want.filter((n) => !started.includes(n));
+      return missing.length ? `did not start: ${missing.join(', ')}` : null;
+    },
+    extra: receivedCredentials,
   },
   connectors: {
     // account_connectors = true: no strict mode, servers are denied by name.
@@ -738,7 +856,8 @@ function tomlFor(c, { mcp, plugins, connectors }) {
   const lines = [];
   if (mcp) lines.push(`mcp = [${mcp.map(q).join(', ')}]`);
   if (plugins) lines.push(`plugins = [${plugins.map(q).join(', ')}]`);
-  if (connectors) lines.push('account_connectors = true');
+  if (Array.isArray(connectors)) lines.push(`account_connectors = [${connectors.map(q).join(', ')}]`);
+  else if (connectors) lines.push('account_connectors = true');
   lines.push('passthrough_vars = ["VERIFY_TOKEN", "VERIFY_VAR"]');
   lines.push(
     '[mcp_servers.listed-stdio]', `command = ${q(c.node)}`, `args = [${q(stdioServer)}, ${q(path.join(c.dir, 'listed-stdio.marker'))}, "VERIFY_VAR"]`, 'env_vars = ["VERIFY_VAR"]',
@@ -820,6 +939,7 @@ async function agentChecks(name, c, a, model) {
     const plan = () => {
       fs.rmSync(path.join(c.home, '.claude', 'ccodolo-mcp.json'), { force: true });
       if (resets[name]) resets[name](c, sc);
+      if (sc.reset) sc.reset(c);
       write(path.join(c.home, 'ccodolo.toml'), sc.toml(c));
       const r = spawnSync(planBin, ['-agent', name, '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
       if (r.status !== 0) return { error: `plan helper failed: ${r.stderr.trim().slice(0, 1500)}` };
@@ -839,15 +959,39 @@ async function agentChecks(name, c, a, model) {
         env = removal.env(env);
         if (Object.keys(env).length === before) return { error: `no variable matched the blocking filter in ${JSON.stringify(planned.env)}` };
       }
+      let mounts = planned.mounts || [];
+      if (removal && removal.mounts) {
+        const before = mounts.length;
+        mounts = removal.mounts(mounts);
+        if (mounts.length === before) return { error: `no mount matched the blocking filter in ${JSON.stringify(planned.mounts)}` };
+      }
       if (removal && removal.files) removal.files(c);
       clearMarkers(c.dir);
       model.bodies.length = 0;
       const [bin, cargs, extraEnv] = a.cmd({ ...c, prompt: PROMPT }, args);
+      let ns = null;
+      if (sc.managed) {
+        const etc = fs.mkdtempSync(path.join(c.dir, 'etc-'));
+        try {
+          prepareEtc(etc, mounts.filter((m) => m.container.startsWith('/etc/')));
+          ns = { mode: nsMode(), etc };
+          const { rc, out } = await launch(bin, cargs, { ...baseEnv, ...extraEnv, ...env }, c.repo, TIMEOUT_MS, ns);
+          return { started: startedServers(c.dir), rc, out };
+        } finally {
+          removeEtc(etc);
+        }
+      }
       const { rc, out } = await launch(bin, cargs, { ...baseEnv, ...extraEnv, ...env }, c.repo);
       return { started: startedServers(c.dir), rc, out };
     };
 
     const info = { dir: c.dir, model, home: c.home };
+    if (sc.managed && !nsMode()) {
+      const why = 'Claude Code reads managed settings only from /etc/claude-code, and neither `unshare -rm` nor `sudo -n unshare -m` works here, so no private /etc can be made';
+      report('NOT RUN', `agents/${name}/with-ccodolo/${scName}`, why);
+      report('NOT RUN', `agents/${name}/blocking-removed/${scName}`, why);
+      continue;
+    }
     if (sc.expectError) {
       // The launch must stop before anything starts.
       const planned = plan();
@@ -878,6 +1022,7 @@ async function agentChecks(name, c, a, model) {
         report('FAIL', `agents/${name}/blocking-removed/${label}`, `the check still passed with the blocking ${removal.label} removed, so it proves nothing`);
       }
     }
+    if (sc.restore) sc.restore(c);
   }
 }
 
@@ -886,19 +1031,21 @@ async function main() {
   const { server: httpServer, state } = await dummyHttpServer();
   const { server: listedServer, state: listedState } = await dummyHttpServer('listed-');
   const { server: repoServer, state: repoState } = await dummyHttpServer('repo-');
+  const { server: connServer, state: connState } = await dummyHttpServer('conn-');
   const modelUrl = `http://127.0.0.1:${model.address().port}`;
   const httpUrl = `http://127.0.0.1:${httpServer.address().port}/mcp`;
   const listedUrl = `http://127.0.0.1:${listedServer.address().port}/mcp`;
   const repoHttpUrl = `http://127.0.0.1:${repoServer.address().port}/mcp`;
+  const connUrl = `http://127.0.0.1:${connServer.address().port}/mcp`;
   const only = process.env.CCODOLO_VERIFY_ONLY ? process.env.CCODOLO_VERIFY_ONLY.split(',') : null;
 
   for (const [name, a] of Object.entries(agents)) {
     if (only && !only.includes(name)) continue;
     const dir = path.join(workDir, name);
     fs.rmSync(dir, { recursive: true, force: true });
-    const ctx = { dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), node: process.execPath, modelUrl, httpUrl, listedUrl, repoHttpUrl, stdio: path.join(dir, 'stdio.marker') };
+    const ctx = { dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), node: process.execPath, modelUrl, httpUrl, listedUrl, repoHttpUrl, connUrl, stdio: path.join(dir, 'stdio.marker') };
     fs.mkdirSync(ctx.repo, { recursive: true });
-    for (const s of [state, listedState, repoState]) s.dir = dir;
+    for (const s of [state, listedState, repoState, connState]) s.dir = dir;
     a.cfg(ctx);
     const [bin, args, extraEnv] = a.cmd(ctx, []);
     const env = { HOME: ctx.home, PATH: process.env.PATH, TERM: 'xterm', ...extraEnv };
@@ -932,6 +1079,7 @@ async function main() {
   httpServer.close();
   listedServer.close();
   repoServer.close();
+  connServer.close();
   process.exit(results.includes('FAIL') ? 1 : 0);
 }
 

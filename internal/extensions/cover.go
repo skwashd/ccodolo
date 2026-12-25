@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/skwashd/ccodolo/internal/config"
+	"github.com/skwashd/ccodolo/internal/fsutil"
 )
 
 // Covering a repository file.
@@ -61,8 +62,10 @@ type coverPlan struct {
 	reserved bool // GIT_CONFIG_* are ours
 }
 
-// StaticFile is a file whose content never changes. Apply writes it when it
-// is missing or differs, with no backup.
+// StaticFile is a file ccodolo owns: the empty server list and git attributes
+// of a covered file never change, the managed Claude Code settings do between
+// launches. Apply writes it when it is missing or differs, atomically and with
+// no backup.
 type StaticFile struct {
 	Path string
 	Data []byte
@@ -280,10 +283,7 @@ func writeStatic(files []StaticFile) error {
 		if old, err := os.ReadFile(f.Path); err == nil && bytes.Equal(old, f.Data) {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(f.Path, f.Data, 0o644); err != nil {
+		if err := fsutil.WriteFile(f.Path, f.Data, 0o644); err != nil {
 			return fmt.Errorf("writing %s: %w", f.Path, err)
 		}
 	}

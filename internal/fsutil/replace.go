@@ -160,3 +160,14 @@ func writeAtomic(path string, data []byte, perm fs.FileMode) error {
 	}
 	return nil
 }
+
+// WriteFile writes data to path through a temporary file in the same
+// directory and renames it over path, so a reader sees the old content or the
+// new one. It makes no backup: use it for files ccodolo owns. Missing parent
+// directories are created (0o755).
+func WriteFile(path string, data []byte, perm fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeAtomic(path, data, perm)
+}

@@ -74,5 +74,17 @@ func run() error {
 	for i, s := range l.Args {
 		args[i] = mapPaths.Replace(s)
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"args": args, "env": l.Env})
+	// Mounts are printed as the product gives them: host path and container
+	// path. A scenario that needs a mounted file in the container's / (the
+	// managed settings of Claude Code) places the host file itself.
+	type mount struct {
+		Host      string `json:"host"`
+		Container string `json:"container"`
+		ReadOnly  bool   `json:"readonly"`
+	}
+	mounts := make([]mount, len(l.Mounts))
+	for i, m := range l.Mounts {
+		mounts[i] = mount{m.Host, m.Container, m.ReadOnly}
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"args": args, "env": l.Env, "mounts": mounts})
 }
