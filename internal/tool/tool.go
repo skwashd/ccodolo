@@ -367,7 +367,7 @@ var builtinCatalog = []Tool{
 		Category:    "cloud",
 		Description: "AWS CLI v2",
 		SourceImage: "public.ecr.aws/aws-cli/aws-cli",
-		DefaultTag:  "2.44.7",
+		DefaultTag:  "2.44.8",
 		Instructions: []string{
 			"COPY --from=%s /usr/local/aws-cli /usr/local/aws-cli",
 			"RUN ln -sf /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws",
@@ -390,7 +390,7 @@ var builtinCatalog = []Tool{
 		Name:         "cloudflare-cli",
 		Category:     "cloud",
 		Description:  "Cloudflare CLI (cf) — Workers, Pages, DNS, D1, R2, KV, and more",
-		DefaultTag:   "1.3.0",
+		DefaultTag:   "1.4.0",
 		Dependencies: []string{"nodejs"},
 		Instructions: []string{
 			"RUN npm install -g cf@{{.Tag}}",
@@ -433,7 +433,7 @@ var builtinCatalog = []Tool{
 		Name:        "opentofu",
 		Category:    "cloud",
 		Description: "OpenTofu (open-source Terraform fork, tofu CLI)",
-		DefaultTag:  "1.13.12",
+		DefaultTag:  "1.13.13",
 		Instructions: []string{
 			`RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v{{.Tag}}/tofu_{{.Tag}}_linux_$(dpkg --print-architecture).tar.gz" \` + "\n" +
 				`  | tar -xzf - -C /usr/local/bin tofu`,
