@@ -26,12 +26,15 @@ const kiroWorkspaceMCP = ".kiro/settings/mcp.json"
 //   - plugins (powers): Kiro's documented switch for powers, includePowers,
 //     exists only in a custom agent, which would replace the default one. So
 //     plugins stops the launch.
-//   - account_connectors: no effect.
+//   - account_connectors: a list of names is not enforced, and gets a notice.
 func planKiro(in *input) (Launch, error) {
 	cfg := in.cfg
 	var l Launch
 	if cfg.Plugins != nil {
 		return Launch{}, fmt.Errorf("kiro cannot limit powers, so plugins cannot be enforced: Kiro's switch for them (includePowers) exists only in a custom agent, which would replace its default agent. Remove plugins from ccodolo.toml, or use an agent that supports it")
+	}
+	if namedConnectors(cfg) {
+		l.Notices = append(l.Notices, "account_connectors lists names, which kiro cannot enforce, so the list is not applied")
 	}
 	if cfg.MCP == nil {
 		return l, nil

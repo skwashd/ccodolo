@@ -28,12 +28,15 @@ const antigravityWorkspaceMCP = ".agents/mcp_config.json"
 //     to read a variable from the environment.
 //   - plugins: no documented switch to limit plugins, so plugins stops the
 //     launch.
-//   - account_connectors: no effect.
+//   - account_connectors: a list of names is not enforced, and gets a notice.
 func planAntigravity(in *input) (Launch, error) {
 	cfg := in.cfg
 	var l Launch
 	if cfg.Plugins != nil {
 		return Launch{}, fmt.Errorf("antigravity has no documented way to limit plugins, so plugins cannot be enforced. Remove plugins from ccodolo.toml, or use an agent that supports it")
+	}
+	if namedConnectors(cfg) {
+		l.Notices = append(l.Notices, "account_connectors lists names, which antigravity cannot enforce, so the list is not applied")
 	}
 	if cfg.MCP == nil {
 		return l, nil

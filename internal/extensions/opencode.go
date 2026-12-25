@@ -37,6 +37,9 @@ const opencodeConfigContent = "OPENCODE_CONFIG_CONTENT"
 func planOpenCode(in *input) (Launch, error) {
 	cfg := in.cfg
 	var l Launch
+	if err := opencodeWellKnown(in, &l); err != nil {
+		return Launch{}, err
+	}
 	if cfg.MCP == nil && cfg.Plugins == nil {
 		return l, nil
 	}
@@ -133,6 +136,67 @@ func planOpenCode(in *input) (Launch, error) {
 		}
 	}
 	return l, nil
+}
+
+// opencodeAuthFile is where a project keeps OpenCode logins (agent.go,
+// ExtraDirs for OpenCode).
+func opencodeAuthFile(projectPath string) string {
+	return filepath.Join(projectPath, ".local", "share", "opencode", "auth.json")
+}
+
+// opencodeWellKnown checks auth.json for a login with "type": "wellknown".
+// Its MCP servers load whatever mcp says. account_connectors = true accepts
+// them. Otherwise it is an error when mcp is set or account_connectors lists
+// names, and a warning when not. The file holds credentials: only the type of
+// each entry is read, and no value or parser message reaches a message.
+func opencodeWellKnown(in *input, l *Launch) error {
+	cfg := in.cfg
+	if cfg.AccountConnectors.IsAll() {
+		return nil
+	}
+	restricted := cfg.MCP != nil || namedConnectors(cfg)
+	path := opencodeAuthFile(in.projectPath)
+	found, err := opencodeHasWellKnown(path)
+	if err != nil {
+		if restricted {
+			return fmt.Errorf("%s cannot be read as OpenCode logins, so ccodolo cannot tell whether a .well-known login is saved, and its MCP servers load whatever mcp says. Fix or remove the file, or remove mcp and the list in account_connectors", path)
+		}
+		return nil
+	}
+	if !found {
+		return nil
+	}
+	if restricted {
+		return fmt.Errorf("a .well-known login is saved in %s, and its MCP servers load whatever mcp says and cannot be limited. Log out of it (`opencode auth logout`), or set account_connectors = true to accept its servers", path)
+	}
+	l.Warnings = append(l.Warnings, fmt.Sprintf("a .well-known login is saved in %s, and its MCP servers load and cannot be limited. Log out of it (`opencode auth logout`), or set account_connectors = true to accept its servers", path))
+	return nil
+}
+
+// opencodeHasWellKnown reports whether the file holds an entry whose type is
+// wellknown. A missing file holds none. The error carries no file content.
+func opencodeHasWellKnown(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errors.New("unreadable")
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return false, errors.New("not a JSON object")
+	}
+	found := false
+	for _, raw := range doc {
+		var e struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Type == "wellknown" {
+			found = true
+		}
+	}
+	return found, nil
 }
 
 // opencodeServer renders one server for opencode.json. A credential is the

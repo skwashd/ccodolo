@@ -32,6 +32,9 @@ const copilotIQServer = "githubiq"
 func planCopilot(in *input) (Launch, error) {
 	cfg := in.cfg
 	l := Launch{Args: copilotConnectorArgs(cfg)}
+	if namedConnectors(cfg) {
+		l.Notices = append(l.Notices, "account_connectors lists names, which copilot cannot load one by one, so the list is not applied and the built-in servers stay off. To turn on the GitHub server alone, add github-mcp-server to mcp")
+	}
 	copilotDir := filepath.Join(in.projectPath, ".copilot")
 
 	if cfg.MCP != nil {

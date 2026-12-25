@@ -357,3 +357,89 @@ func TestOpenCodePluginEntryWithReferenceStopsTheLaunchWhenPluginsIsSet(t *testi
 		}
 	}
 }
+
+// A .well-known login, saved in auth.json, loads MCP servers whatever mcp says.
+const authMarker = "ccodolo-auth-marker-5e1d-do-not-leak"
+
+func authJSON(entries string) string { return "{" + entries + "}" }
+
+const wellKnownEntry = `"https://example.com": {"type": "wellknown", "key": "WK", "token": "` + authMarker + `"}`
+const apiEntry = `"anthropic": {"type": "api", "key": "` + authMarker + `"}`
+
+func openCodeAuthCfg(mcp []string, conn *config.AccountConnectors) *config.Config {
+	return &config.Config{Agent: "opencode", MCP: mcp, AccountConnectors: conn, MCPServers: servers()}
+}
+
+func TestOpenCodeWellKnownLogin(t *testing.T) {
+	const authPath = ".local/share/opencode/auth.json"
+	list := config.ConnectorsList("HubSpot")
+	for _, tc := range []struct {
+		name    string
+		auth    string // "" = no file
+		mcp     []string
+		conn    *config.AccountConnectors
+		wantErr string
+		wantWar bool
+	}{
+		{"mcp set", authJSON(wellKnownEntry + "," + apiEntry), []string{}, nil, "a .well-known login is saved in", false},
+		{"mcp filled", authJSON(wellKnownEntry), []string{"local"}, connp(false), "opencode auth logout", false},
+		{"list", authJSON(wellKnownEntry), nil, list, "account_connectors = true", false},
+		{"list and mcp", authJSON(wellKnownEntry), []string{}, list, "cannot be limited", false},
+		{"true with mcp", authJSON(wellKnownEntry), []string{}, connp(true), "", false},
+		{"true", authJSON(wellKnownEntry), nil, connp(true), "", false},
+		{"nothing set", authJSON(wellKnownEntry), nil, nil, "", true},
+		{"false", authJSON(wellKnownEntry), nil, connp(false), "", true},
+		{"empty list", authJSON(wellKnownEntry), nil, config.ConnectorsList(), "", true},
+		{"only other types, mcp set", authJSON(apiEntry + `,"x": {"type": "oauth"}`), []string{}, list, "", false},
+		{"only other types", authJSON(apiEntry), nil, nil, "", false},
+		{"no file, mcp set", "", []string{}, list, "", false},
+		{"list without a login", authJSON(""), nil, list, "", false},
+		{"unparsable, mcp set", "{" + authMarker, []string{}, nil, "auth.json", false},
+		{"unparsable, list", "not json " + authMarker, nil, list, "auth.json", false},
+		{"not an object, mcp set", `["` + authMarker + `"]`, []string{}, nil, "auth.json", false},
+		{"unparsable, nothing set", "{" + authMarker, nil, nil, "", false},
+		{"unparsable, false", "{" + authMarker, nil, connp(false), "", false},
+		{"unparsable, true", "{" + authMarker, []string{}, connp(true), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tc.auth != "" {
+				f.write(t, "project", authPath, tc.auth)
+			}
+			l, err := Plan(agent.OpenCode, openCodeAuthCfg(tc.mcp, tc.conn), f.project, f.workdir)
+			text := strings.Join(l.Notices, "\n") + strings.Join(l.Warnings, "\n")
+			if err != nil {
+				text += err.Error()
+			}
+			if strings.Contains(text, authMarker) || strings.Contains(text, "WK") {
+				t.Errorf("a value from auth.json is in a message: %s", text)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), filepath.Join(f.project, filepath.FromSlash(authPath))) {
+					t.Fatalf("err = %v, want one with %q and the file path", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(l.Warnings) == 1 && strings.Contains(l.Warnings[0], "opencode auth logout"); got != tc.wantWar || len(l.Warnings) > 1 {
+				t.Errorf("warnings = %q, want a warning = %v", l.Warnings, tc.wantWar)
+			}
+			if len(l.Notices) != 0 {
+				t.Errorf("notices = %q", l.Notices)
+			}
+		})
+	}
+}
+
+// Only the error text of the stop needs to be exact; spell it out once.
+func TestOpenCodeWellKnownErrorText(t *testing.T) {
+	f := newFixture(t)
+	p := f.write(t, "project", ".local/share/opencode/auth.json", authJSON(wellKnownEntry))
+	_, err := Plan(agent.OpenCode, openCodeAuthCfg([]string{}, nil), f.project, f.workdir)
+	want := "a .well-known login is saved in " + p + ", and its MCP servers load whatever mcp says and cannot be limited. Log out of it (`opencode auth logout`), or set account_connectors = true to accept its servers"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v", err)
+	}
+}

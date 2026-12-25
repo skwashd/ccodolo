@@ -19,7 +19,7 @@ import (
 // servers in the catalogue do).
 func planError(a agent.Agent, c combo) string {
 	switch {
-	case a == agent.Claude && namedConnectors(c.conn) && c.mcp == nil:
+	case a == agent.Claude && namedList(c.conn) && c.mcp == nil:
 		return "mcp must be set"
 	case (a == agent.Kiro || a == agent.Antigravity) && c.plugins != nil:
 		return "plugins"
@@ -55,8 +55,8 @@ func TestPlanRejectsUndefinedServer(t *testing.T) {
 	}
 }
 
-// namedConnectors reports whether account_connectors is a non-empty list.
-func namedConnectors(c *config.AccountConnectors) bool {
+// namedList reports whether account_connectors is a non-empty list.
+func namedList(c *config.AccountConnectors) bool {
 	return c.IsList() && len(c.Names) > 0
 }
 
@@ -134,13 +134,22 @@ func TestCombinations(t *testing.T) {
 				}
 
 				// Only claude and codex act on a list of names; for every other
-				// agent it gives exactly what false gives.
-				if a != agent.Claude && a != agent.Codex && namedConnectors(c.conn) {
+				// agent it gives what false gives, plus one notice (none for opencode).
+				if a != agent.Claude && a != agent.Codex && namedList(c.conn) {
 					off, err := Plan(a, cfg2(cfg, connp(false)), f.project, f.workdir)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got, want := launchText(l), launchText(off); got != want {
+					withoutNote := l
+					withoutNote.Notices = slices.DeleteFunc(slices.Clone(l.Notices), func(n string) bool { return strings.HasPrefix(n, "account_connectors lists names") })
+					wantNote := a != agent.OpenCode
+					if got := len(withoutNote.Notices) != len(l.Notices); got != wantNote {
+						t.Errorf("list notice present = %v, want %v: %q", got, wantNote, l.Notices)
+					}
+					if len(l.Notices)-len(withoutNote.Notices) > 1 {
+						t.Errorf("more than one list notice: %q", l.Notices)
+					}
+					if got, want := launchText(withoutNote), launchText(off); got != want {
 						t.Errorf("names differ from off:\n%s\n--- off\n%s", got, want)
 					}
 				}
@@ -196,7 +205,7 @@ func launchText(l Launch) string {
 
 func checkClaude(t *testing.T, l Launch, c combo, on bool) {
 	t.Helper()
-	named := namedConnectors(c.conn)
+	named := namedList(c.conn)
 	if named {
 		// The allowlist is in the managed file, and strict mode and the
 		// deny list are not used.
@@ -575,7 +584,7 @@ func TestNeedVars(t *testing.T) {
 func checkCodex(t *testing.T, l Launch, c combo, on bool) {
 	t.Helper()
 	joined := strings.Join(l.Args, " ")
-	named := namedConnectors(c.conn)
+	named := namedList(c.conn)
 	if got := strings.Contains(joined, "--disable apps"); got == (on || named) {
 		t.Errorf("--disable apps present = %v, connectors on = %v, names = %v", got, on, named)
 	}

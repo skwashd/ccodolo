@@ -161,6 +161,11 @@ func Plan(a agent.Agent, cfg *config.Config, projectPath, workdir string) (Launc
 	return l, nil
 }
 
+// namedConnectors reports whether account_connectors is a non-empty list.
+func namedConnectors(cfg *config.Config) bool {
+	return cfg.AccountConnectors.IsList() && len(cfg.AccountConnectors.Names) > 0
+}
+
 // connectorsOn reports whether account_connectors = true.
 func connectorsOn(cfg *config.Config) bool {
 	return cfg.AccountConnectors.IsAll()

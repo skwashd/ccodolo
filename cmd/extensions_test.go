@@ -297,6 +297,7 @@ func TestEveryPlanErrorComesBeforeBuild(t *testing.T) {
 		{"OPENCODE_CONFIG_CONTENT in environment", "agent = \"opencode\"\nmcp = [\"local\"]\n" + local + "[environment]\nOPENCODE_CONFIG_CONTENT = \"{}\"\n", nil, "OPENCODE_CONFIG_CONTENT"},
 		{"OPENCODE_CONFIG_CONTENT in passthrough_vars", "agent = \"opencode\"\nmcp = [\"local\"]\npassthrough_vars = [\"OPENCODE_CONFIG_CONTENT\"]\n" + local, nil, "OPENCODE_CONFIG_CONTENT"},
 		{"opencode file with a variable reference", "agent = \"opencode\"\nmcp = [\"local\"]\n" + local, map[string]string{"r:opencode.json": `{"m{env:NOPE}cp":{}}`}, "opencode.json"},
+		{"opencode with a .well-known login and mcp", "agent = \"opencode\"\nmcp = [\"local\"]\n" + local, map[string]string{"p:.local/share/opencode/auth.json": `{"https://example.com":{"type":"wellknown","key":"WK","token":"t"}}`}, ".well-known login is saved"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec, projectPath := setupLaunch(t, "", tc.project)

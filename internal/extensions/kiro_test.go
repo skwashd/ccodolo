@@ -272,3 +272,23 @@ func symlink(t *testing.T, target, link string, f fixture) {
 		t.Skipf("cannot make a symbolic link here: %v", err)
 	}
 }
+
+func TestKiroAndAntigravityNamesGiveOneNotice(t *testing.T) {
+	for _, a := range []agent.Agent{agent.Kiro, agent.Antigravity} {
+		f := newFixture(t)
+		cfg := &config.Config{Agent: string(a), AccountConnectors: config.ConnectorsList("HubSpot")}
+		l := f.plan(t, a, cfg)
+		if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "not applied") || !strings.Contains(l.Notices[0], string(a)) {
+			t.Errorf("%s: notices = %q", a, l.Notices)
+		}
+		if len(l.Args)+len(l.Mounts)+len(l.Env)+len(l.Changes)+len(l.Warnings) != 0 {
+			t.Errorf("%s: more than a notice: %+v", a, l)
+		}
+		for _, conn := range []*config.AccountConnectors{nil, connp(false), connp(true), config.ConnectorsList()} {
+			cfg.AccountConnectors = conn
+			if l := f.plan(t, a, cfg); len(l.Notices) != 0 {
+				t.Errorf("%s, connectors %+v: notices = %q", a, conn, l.Notices)
+			}
+		}
+	}
+}

@@ -197,3 +197,22 @@ func TestCopilotServerRendering(t *testing.T) {
 		}
 	}
 }
+
+// A list of names cannot be applied by Copilot: the built-in servers stay off
+// as for false, with one notice. No notice for the other values.
+func TestCopilotNamesGiveOneNotice(t *testing.T) {
+	f := newFixture(t)
+	off := f.plan(t, agent.Copilot, copilotCfg(nil, nil, connp(false)))
+	l := f.plan(t, agent.Copilot, copilotCfg(nil, nil, config.ConnectorsList("HubSpot")))
+	if got, want := strings.Join(l.Args, " "), strings.Join(off.Args, " "); got != want || want != "--disable-builtin-mcps" {
+		t.Errorf("args = %q, off = %q", got, want)
+	}
+	if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "github-mcp-server to mcp") || len(l.Warnings) != 0 {
+		t.Errorf("notices = %q, warnings = %q", l.Notices, l.Warnings)
+	}
+	for _, conn := range []*config.AccountConnectors{nil, connp(false), connp(true), config.ConnectorsList()} {
+		if l := f.plan(t, agent.Copilot, copilotCfg(nil, nil, conn)); len(l.Notices) != 0 {
+			t.Errorf("connectors %+v: notices = %q", conn, l.Notices)
+		}
+	}
+}
