@@ -72,52 +72,86 @@ func pin(t *testing.T, a agent.Agent) string {
 // connCell is what a launch loads for one combination.
 type connCell struct {
 	Configured string // "all", "listed" or "none"
-	Connectors bool
+	Connectors string // "" (none), "all" or "listed"
+	Stops      bool   // the launch stops
 }
 
 // text is the cell as the README writes it.
 func (c connCell) text(listed string) string {
 	switch {
-	case c.Configured == "all" && !c.Connectors:
+	case c.Stops:
+		return "The launch stops: set `mcp`"
+	case c.Connectors == "listed" && c.Configured == "none":
+		return "The listed connectors only"
+	case c.Connectors == "listed":
+		return "`" + listed + "`, and the listed connectors"
+	case c.Configured == "all" && c.Connectors == "":
 		return "All configured servers"
 	case c.Configured == "all":
 		return "All configured servers, and account connectors"
-	case c.Configured == "none" && !c.Connectors:
+	case c.Configured == "none" && c.Connectors == "":
 		return "Nothing"
 	case c.Configured == "none":
 		return "Account connectors only"
-	case !c.Connectors:
+	case c.Connectors == "":
 		return "`" + listed + "` only"
 	}
 	return "`" + listed + "`, and account connectors"
 }
 
 var connectorsTable = []struct {
-	Label   string // first column
-	MCP     []string
-	Off, On connCell
+	Label           string // first column
+	MCP             []string
+	Off, On, ByName connCell
 }{
-	{"Not set", nil, connCell{"all", false}, connCell{"all", true}},
-	{"`[]`", []string{}, connCell{"none", false}, connCell{"none", true}},
-	{"`[\"github\"]`", []string{"github"}, connCell{"listed", false}, connCell{"listed", true}},
+	{"Not set", nil, connCell{Configured: "all"}, connCell{"all", "all", false}, connCell{Stops: true}},
+	{"`[]`", []string{}, connCell{Configured: "none"}, connCell{"none", "all", false}, connCell{"none", "listed", false}},
+	{"`[\"github\"]`", []string{"github"}, connCell{Configured: "listed"}, connCell{"listed", "all", false}, connCell{"listed", "listed", false}},
 }
+
+// The connectors the table of a list test holds: HubSpot is listed, Gmail is
+// not and has another URL.
+const (
+	testHubSpotURL = "https://mcp.hubspot.com/anthropic"
+	testGmailURL   = "https://gmailmcp.googleapis.com/mcp/v1"
+	testGitHubURL  = "https://mcp.example.com/mcp"
+)
 
 // claudeLoads works out from a real Plan for Claude Code what the launch
 // loads: servers beyond the listed ones when nothing blocks them, which
-// servers the ccodolo file lists, and whether the connectors can load.
-func claudeLoads(t *testing.T, mcp []string, connectors bool) connCell {
+// servers the ccodolo file lists, and whether the connectors can load. mode
+// is "off", "all" or "list" (the list names HubSpot).
+func claudeLoads(t *testing.T, mcp []string, mode string) connCell {
 	t.Helper()
 	project, workdir := t.TempDir(), t.TempDir()
 	writeFile(t, project, ".claude.json", `{"mcpServers":{"agent-server":{}}}`)
 	writeFile(t, workdir, ".mcp.json", `{"mcpServers":{"repo-server":{}}}`)
 	cfg := &config.Config{
-		MCP:               mcp,
-		AccountConnectors: &config.AccountConnectors{All: connectors},
-		MCPServers:        map[string]config.MCPServer{"github": {URL: "https://mcp.example.com/mcp", BearerTokenEnv: "GITHUB_TOKEN"}},
+		MCP:        mcp,
+		MCPServers: map[string]config.MCPServer{"github": {URL: testGitHubURL, BearerTokenEnv: "GITHUB_TOKEN"}},
+	}
+	switch mode {
+	case "off":
+		cfg.AccountConnectors = config.ConnectorsNone()
+	case "all":
+		cfg.AccountConnectors = config.ConnectorsAll()
+	case "list":
+		cfg.AccountConnectors = config.ConnectorsList("HubSpot")
+		if err := extensions.WriteConnectors(project, agent.Claude, []extensions.Connector{
+			{Name: "HubSpot", URL: testHubSpotURL}, {Name: "Gmail", URL: testGmailURL},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	l, err := extensions.Plan(agent.Claude, cfg, project, workdir)
+	if mode == "list" && mcp == nil {
+		if err == nil || !strings.Contains(err.Error(), "mcp must be set too") {
+			t.Errorf("a list without mcp: Plan gives %v, want an error that says mcp must be set", err)
+		}
+		return connCell{Stops: true}
+	}
 	if err != nil {
-		t.Fatalf("Plan(claude, mcp=%v, connectors=%v): %v", mcp, connectors, err)
+		t.Fatalf("Plan(claude, mcp=%v, connectors=%s): %v", mcp, mode, err)
 	}
 	strict := slices.Contains(l.Args, "--strict-mcp-config")
 	mcpConfig := slices.Contains(l.Args, "--mcp-config=/home/coder/.claude/ccodolo-mcp.json")
@@ -147,9 +181,67 @@ func claudeLoads(t *testing.T, mcp []string, connectors bool) connCell {
 			disabled = doc["disableClaudeAiConnectors"] == true
 		}
 	}
-	got := connCell{Connectors: !strict && !disabled}
+	got := connCell{Connectors: ""}
+	if mode == "list" {
+		// The managed file is the limit: it must be mounted read-only where
+		// Claude Code reads it, and it allows only the URLs it names.
+		if strict {
+			t.Errorf("mcp = %v, a list: strict mode would block the connectors", mcp)
+		}
+		var allowed []string
+		onlyManaged, mounted := false, false
+		for _, f := range l.Files {
+			if filepath.Base(f.Path) != "50-ccodolo.json" {
+				continue
+			}
+			var doc struct {
+				Only    bool `json:"allowManagedMcpServersOnly"`
+				Allowed []struct {
+					URL string `json:"serverUrl"`
+				} `json:"allowedMcpServers"`
+				Denied []struct {
+					Name string `json:"serverName"`
+				} `json:"deniedMcpServers"`
+			}
+			if err := json.Unmarshal(f.Data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			onlyManaged = doc.Only
+			for _, a := range doc.Allowed {
+				allowed = append(allowed, a.URL)
+			}
+			for _, d := range doc.Denied {
+				allowed = append(allowed, "denied:"+d.Name)
+			}
+		}
+		for _, m := range l.Mounts {
+			if m.Container == "/etc/claude-code/managed-settings.d/50-ccodolo.json" && m.ReadOnly {
+				mounted = true
+			}
+		}
+		if !onlyManaged || !mounted {
+			t.Errorf("mcp = %v, a list: managed file only = %v, mounted read-only = %v", mcp, onlyManaged, mounted)
+		}
+		if slices.Contains(allowed, testGmailURL) || slices.Contains(allowed, "repo-server") {
+			t.Errorf("mcp = %v, a list: the allowlist %v names more than the listed servers", mcp, allowed)
+		}
+		if slices.Contains(allowed, testHubSpotURL) && !disabled {
+			got.Connectors = "listed"
+		}
+		got.Configured = "none"
+		if slices.Contains(allowed, testGitHubURL) {
+			got.Configured = "listed"
+		}
+		if mcpConfig && got.Configured == "none" && len(listed) != 0 {
+			t.Errorf("mcp = %v: ccodolo-mcp.json lists %v, the allowlist does not", mcp, listed)
+		}
+		return got
+	}
+	if got.Connectors = ""; !strict && !disabled {
+		got.Connectors = "all"
+	}
 	if mcpConfig && !strict && !denied {
-		t.Errorf("mcp = %v, connectors %v: nothing blocks the servers outside the list", mcp, connectors)
+		t.Errorf("mcp = %v, connectors %v: nothing blocks the servers outside the list", mcp, mode)
 	}
 	switch {
 	case !mcpConfig:
@@ -162,6 +254,21 @@ func claudeLoads(t *testing.T, mcp []string, connectors bool) connCell {
 	return got
 }
 
+// connControl is the table of what the key controls for each agent, as the
+// README writes it: the first column is the agent or agents, then what true
+// and false control, then what a list of names does.
+var connControl = []struct {
+	Agents        string
+	Agent         []agent.Agent
+	Controls, Per string
+}{
+	{"`claude`", []agent.Agent{agent.Claude}, "claude.ai connectors, and plugins synced from your claude.ai account", "Only the listed ones load. Needs `mcp`"},
+	{"`codex`", []agent.Agent{agent.Codex}, "Apps", "Only the listed apps load"},
+	{"`copilot`", []agent.Agent{agent.Copilot}, "The built-in GitHub MCP servers", "Not applied. The built-in servers stay off, and a notice says so"},
+	{"`opencode`", []agent.Agent{agent.OpenCode}, "Servers from a `.well-known` login", "Not applied. With a `.well-known` login saved, the launch stops"},
+	{"`antigravity`, `kiro`", []agent.Agent{agent.Antigravity, agent.Kiro}, "No effect", "Not enforced. A notice says so"},
+}
+
 // The README table of mcp against account_connectors is the one the code
 // gives, and Claude Code's real Plan agrees with each cell.
 func TestREADMEAccountConnectorsTable(t *testing.T) {
@@ -171,50 +278,123 @@ func TestREADMEAccountConnectorsTable(t *testing.T) {
 	}
 	for i, want := range connectorsTable {
 		row := rows[i]
-		if len(row) != 3 || row[0] != want.Label {
-			t.Errorf("row %d: %q, want label %q", i, row, want.Label)
+		if len(row) != 4 || row[0] != want.Label {
+			t.Errorf("row %d: %q, want 4 cells and label %q", i, row, want.Label)
 			continue
 		}
-		if got := want.Off.text("github"); row[1] != got {
-			t.Errorf("row %q, connectors off: README says %q, the code table says %q", want.Label, row[1], got)
-		}
-		if got := want.On.text("github"); row[2] != got {
-			t.Errorf("row %q, connectors on: README says %q, the code table says %q", want.Label, row[2], got)
-		}
-		if got := claudeLoads(t, want.MCP, false); got != want.Off {
-			t.Errorf("row %q, off: Plan gives %+v, the table says %+v", want.Label, got, want.Off)
-		}
-		if got := claudeLoads(t, want.MCP, true); got != want.On {
-			t.Errorf("row %q, on: Plan gives %+v, the table says %+v", want.Label, got, want.On)
+		for c, k := range []struct {
+			cell connCell
+			mode string
+			what string
+		}{{want.Off, "off", "off"}, {want.On, "all", "true"}, {want.ByName, "list", "a list"}} {
+			if got := k.cell.text("github"); row[c+1] != got {
+				t.Errorf("row %q, %s: README says %q, the code table says %q", want.Label, k.what, row[c+1], got)
+			}
+			if got := claudeLoads(t, want.MCP, k.mode); got != k.cell {
+				t.Errorf("row %q, %s: Plan gives %+v, the table says %+v", want.Label, k.what, got, k.cell)
+			}
 		}
 	}
 
-	// The table of what the key controls, per agent.
-	ctl := readmeTable(t, readREADME(t), "| Agent | What the key controls |")
-	byAgent := map[string]string{}
-	for _, r := range ctl {
-		byAgent[strings.Trim(r[0], "`")] = r[1]
+	// The table of what the key controls, per agent. Each cell is exact, and
+	// each statement it makes is checked against Plan.
+	ctl := readmeTable(t, readREADME(t), "| Agent | `true` and `false` control | A list of names |")
+	if len(ctl) != len(connControl) {
+		t.Fatalf("README has %d agent rows, the code table has %d", len(ctl), len(connControl))
 	}
-	for _, a := range []agent.Agent{agent.Claude, agent.Codex, agent.Copilot} {
-		if byAgent[string(a)] == "" || byAgent[string(a)] == "No effect" {
-			t.Errorf("README says the key has no effect for %s, but Plan uses it", a)
+	for i, want := range connControl {
+		if len(ctl[i]) != 3 || ctl[i][0] != want.Agents || ctl[i][1] != want.Controls || ctl[i][2] != want.Per {
+			t.Errorf("row %d: README says %q, the code table says %q", i, ctl[i], []string{want.Agents, want.Controls, want.Per})
 		}
 	}
-	for _, r := range ctl {
-		if strings.Contains(r[0], "antigravity") && r[1] != "No effect" {
-			t.Errorf("README says %q for %s", r[1], r[0])
-		}
-	}
-	for _, a := range []agent.Agent{agent.Antigravity, agent.Kiro, agent.OpenCode} {
-		for _, on := range []bool{false, true} {
-			l, err := extensions.Plan(a, &config.Config{AccountConnectors: &config.AccountConnectors{All: on}}, t.TempDir(), t.TempDir())
+	for _, a := range []agent.Agent{agent.Antigravity, agent.Kiro} {
+		for _, cc := range []*config.AccountConnectors{config.ConnectorsNone(), config.ConnectorsAll()} {
+			l, err := extensions.Plan(a, &config.Config{AccountConnectors: cc}, t.TempDir(), t.TempDir())
 			if err != nil {
 				t.Fatalf("%s: %v", a, err)
 			}
-			if len(l.Args)+len(l.Changes)+len(l.Env)+len(l.Mounts)+len(l.Files) != 0 {
-				t.Errorf("README says account_connectors has no effect for %s, but Plan (on=%v) returns %+v", a, on, l)
+			if len(l.Args)+len(l.Changes)+len(l.Env)+len(l.Mounts)+len(l.Files)+len(l.Notices) != 0 {
+				t.Errorf("README says true and false have no effect for %s, but Plan returns %+v", a, l)
 			}
 		}
+	}
+	for _, a := range []agent.Agent{agent.Claude, agent.Codex, agent.Copilot} {
+		l, err := extensions.Plan(a, &config.Config{AccountConnectors: config.ConnectorsNone()}, t.TempDir(), t.TempDir())
+		if err != nil || len(l.Args)+len(l.Changes) == 0 {
+			t.Errorf("README says false controls something for %s, but Plan returns %+v, %v", a, l, err)
+		}
+	}
+}
+
+// What a list of names does for each agent but Claude Code (whose cells the
+// table above runs): the README's "A list of names" column is true of Plan.
+func TestREADMEAccountConnectorsListPerAgent(t *testing.T) {
+	list := config.ConnectorsList("HubSpot")
+	plan := func(a agent.Agent, cfg *config.Config, setup func(project string)) (extensions.Launch, error) {
+		project := t.TempDir()
+		if setup != nil {
+			setup(project)
+		}
+		return extensions.Plan(a, cfg, project, t.TempDir())
+	}
+	hasNotice := func(l extensions.Launch) bool { return len(l.Notices) > 0 }
+
+	// Codex: only the listed apps load, and mcp is not needed.
+	l, err := plan(agent.Codex, &config.Config{AccountConnectors: list}, func(p string) {
+		if err := extensions.WriteConnectors(p, agent.Codex, []extensions.Connector{{Name: "HubSpot", ID: "app-hubspot"}, {Name: "Gmail", ID: "app-gmail"}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("codex, a list without mcp: %v", err)
+	}
+	joined := strings.Join(l.Args, " ")
+	if !strings.Contains(joined, `apps={_default={enabled=false},"app-hubspot"={enabled=true}}`) || strings.Contains(joined, "app-gmail") || strings.Contains(joined, "--disable") {
+		t.Errorf("codex, a list: args = %q, want only the listed app turned on", l.Args)
+	}
+	// A name that is not in the table leaves apps off, with a notice.
+	l, err = plan(agent.Codex, &config.Config{AccountConnectors: list}, nil)
+	if err != nil || !slices.Contains(l.Args, "apps") || !hasNotice(l) {
+		t.Errorf("codex, a name not in the table: %+v, %v; want apps off and a notice", l, err)
+	}
+
+	// Copilot: not applied, the built-in servers stay off, a notice says so.
+	l, err = plan(agent.Copilot, &config.Config{AccountConnectors: list}, nil)
+	if err != nil || !slices.Contains(l.Args, "--disable-builtin-mcps") || !hasNotice(l) {
+		t.Errorf("copilot, a list: %+v, %v; want --disable-builtin-mcps and a notice", l, err)
+	}
+
+	// Kiro and Antigravity: a notice and nothing else.
+	for _, a := range []agent.Agent{agent.Kiro, agent.Antigravity} {
+		l, err = plan(a, &config.Config{AccountConnectors: list}, nil)
+		if err != nil || !hasNotice(l) || len(l.Args)+len(l.Changes)+len(l.Env)+len(l.Mounts)+len(l.Files) != 0 {
+			t.Errorf("%s, a list: %+v, %v; want a notice and nothing else", a, l, err)
+		}
+	}
+
+	// OpenCode: a saved .well-known login stops the launch when mcp or a list
+	// is set, warns otherwise, and is accepted by true.
+	login := func(p string) {
+		writeFile(t, p, ".local/share/opencode/auth.json", `{"https://corp.example":{"type":"wellknown","key":"k","token":"t"}}`)
+	}
+	for name, c := range map[string]struct {
+		cfg   *config.Config
+		stops bool
+		warns bool
+	}{
+		"a list":    {&config.Config{AccountConnectors: list}, true, false},
+		"mcp = []":  {&config.Config{MCP: []string{}}, true, false},
+		"neither":   {&config.Config{}, false, true},
+		"true":      {&config.Config{AccountConnectors: config.ConnectorsAll(), MCP: []string{}}, false, false},
+		"false, []": {&config.Config{AccountConnectors: config.ConnectorsNone()}, false, true},
+	} {
+		l, err := plan(agent.OpenCode, c.cfg, login)
+		if (err != nil) != c.stops || (len(l.Warnings) > 0) != c.warns {
+			t.Errorf("opencode with a .well-known login, %s: error %v, warnings %v; want stops = %v, warns = %v", name, err, l.Warnings, c.stops, c.warns)
+		}
+	}
+	if l, err := plan(agent.OpenCode, &config.Config{AccountConnectors: list}, nil); err != nil || len(l.Warnings) != 0 {
+		t.Errorf("opencode with no login and a list: %+v, %v", l, err)
 	}
 }
 
@@ -226,12 +406,12 @@ func TestREADMEAccountConnectorsTable(t *testing.T) {
 // workflow below. A cell that says an agent stops the launch is checked
 // against Plan, and so is each cell that says "No effect".
 var supportTable = map[agent.Agent][3]string{
-	agent.Claude:      {"Enforced (tested). With `account_connectors = true`, plugin servers still load unless `plugins` is set", "Enforced (tested)", "Enforced for claude.ai connectors (settings written; untested with a real account)"},
-	agent.Codex:       {"Enforced (tested). Plugin servers still load unless `plugins` is set", "Enforced, per plugin and with `[]` (tested)", "`--disable apps` (flag accepted; untested with a real account)"},
-	agent.Copilot:     {"Enforced (tested). Plugin servers still load unless `plugins` is set", "Enforced (tested)", "`--disable-builtin-mcps` (flag accepted; untested with a real account)"},
-	agent.OpenCode:    {"Enforced (tested)", "Only `[]`, none of the configured ones listed (or none configured), or all listed (tested); otherwise stops the launch", "No effect"},
-	agent.Kiro:        {"Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover", "Stops the launch", "No effect"},
-	agent.Antigravity: {"Same (documented, not tested). Stops the launch for a server that needs a variable", "Stops the launch", "No effect"},
+	agent.Claude:      {"Enforced (tested). With `account_connectors = true`, plugin servers still load unless `plugins` is set", "Enforced (tested)", "Off unless set, and `true` loads all. A list loads only the listed ones and needs `mcp` (tested with a real login outside a container; not in one)"},
+	agent.Codex:       {"Enforced (tested). Plugin servers still load unless `plugins` is set", "Enforced, per plugin and with `[]` (tested)", "`--disable apps`. A list turns on only the listed apps (tested against a fake backend; untested with a real login)"},
+	agent.Copilot:     {"Enforced (tested). Plugin servers still load unless `plugins` is set", "Enforced (tested)", "`--disable-builtin-mcps` (flag accepted; untested with a real account). A list is not applied"},
+	agent.OpenCode:    {"Enforced (tested)", "Only `[]`, none of the configured ones listed (or none configured), or all listed (tested); otherwise stops the launch", "Stops the launch for a saved `.well-known` login when `mcp` or a list is set (tested with fake account servers). Servers from an organisation account are not limited"},
+	agent.Kiro:        {"Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover", "Stops the launch", "A list is not enforced: a notice says so (documented, not tested)"},
+	agent.Antigravity: {"Same (documented, not tested). Stops the launch for a server that needs a variable", "Stops the launch", "A list is not enforced: a notice says so (documented, not tested)"},
 }
 
 // checkTestedStatus checks what the README says about "tested": it names no
@@ -441,8 +621,38 @@ var mergeTable = []mergeRow{
 		m = config.Merge(&config.Config{MCP: []string{}}, &config.Config{})
 		expect(t, "empty global, no project list", m.MCP, []string{})
 	}},
-	{"`account_connectors`", "Project overrides global", func(t *testing.T) {
-		expect(t, "connectors", config.Merge(&config.Config{AccountConnectors: config.ConnectorsAll()}, &config.Config{AccountConnectors: config.ConnectorsNone()}).AccountConnectors.IsAll(), false)
+	{"`account_connectors`", "Project not set: the global value. Project `false` or `[]`: none. Project `true`: all. Names in both: union, global names first. Project names with a global `true`, `false` or nothing: the project's names.", func(t *testing.T) {
+		names := func(c *config.AccountConnectors) []string { return c.List() }
+		merge := func(g, p *config.AccountConnectors) *config.AccountConnectors {
+			return config.Merge(&config.Config{AccountConnectors: g}, &config.Config{AccountConnectors: p}).AccountConnectors
+		}
+		// Project not set: the global value, whatever its form.
+		expect(t, "not set, global names", names(merge(config.ConnectorsList("a"), nil)), []string{"a"})
+		expect(t, "not set, global true", merge(config.ConnectorsAll(), nil).IsAll(), true)
+		if merge(nil, nil) != nil {
+			t.Error("nothing set in either file should stay not set")
+		}
+		// Project false or []: none, global names included.
+		for name, p := range map[string]*config.AccountConnectors{"false": config.ConnectorsNone(), "[]": config.ConnectorsList()} {
+			for gname, g := range map[string]*config.AccountConnectors{"names": config.ConnectorsList("a"), "true": config.ConnectorsAll()} {
+				m := merge(g, p)
+				if m.IsAll() || len(m.List()) != 0 {
+					t.Errorf("project %s, global %s: got %+v, want none", name, gname, m)
+				}
+			}
+		}
+		// Project true: all.
+		expect(t, "project true", merge(config.ConnectorsList("a"), config.ConnectorsAll()).IsAll(), true)
+		// Names in both: union, global first, deduplicated.
+		expect(t, "union", names(merge(config.ConnectorsList("a", "b"), config.ConnectorsList("b", "c"))), []string{"a", "b", "c"})
+		// Project names over a global true, false or nothing: the project's names.
+		for gname, g := range map[string]*config.AccountConnectors{"true": config.ConnectorsAll(), "false": config.ConnectorsNone(), "nothing": nil} {
+			m := merge(g, config.ConnectorsList("c"))
+			if m.IsAll() {
+				t.Errorf("global %s with project names: got all", gname)
+			}
+			expect(t, "project names over global "+gname, names(m), []string{"c"})
+		}
 	}},
 	{"`mcp_servers`", "Union by name.", func(t *testing.T) {
 		g := config.Config{MCPServers: map[string]config.MCPServer{"a": {Command: "x"}}}

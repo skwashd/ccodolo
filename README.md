@@ -319,6 +319,9 @@ ccodolo --project myapp --reconfigure
 # Reconfigure via flags (non-interactive)
 ccodolo --project myapp --reconfigure --agent antigravity --tools python,uv,terraform
 
+# Choose MCP servers and account connectors (non-interactive)
+ccodolo --project myapp --reconfigure --mcps linear,github --connectors HubSpot,Gmail
+
 # Attach to running container
 ccodolo --project myapp --exec
 
@@ -451,7 +454,7 @@ passthrough_vars = [
 # unchanged; [] allows none. Top-level keys: they must come before any [table].
 # mcp = ["github", "aws-docs"]
 # plugins = ["terraform@my-marketplace"]
-# account_connectors = true   # integrations from the agent's signed-in account; off unless set
+# account_connectors = ["HubSpot"]   # integrations from the agent's signed-in account; off unless set. true is all of them
 
 [tools]
 python = ""
@@ -513,7 +516,7 @@ and names the file.
 | `environment` | Merged (project keys override global) |
 | `passthrough_vars` | Union, deduplicated, order preserved. Global entries first. |
 | `mcp`, `plugins` | Union, deduplicated, global entries first. A project list that is present but empty (`mcp = []`) turns everything off, including global entries. An empty global list with no project list stays empty. |
-| `account_connectors` | Project overrides global |
+| `account_connectors` | Project not set: the global value. Project `false` or `[]`: none. Project `true`: all. Names in both: union, global names first. Project names with a global `true`, `false` or nothing: the project's names. |
 | `mcp_servers` | Union by name. A server defined in both files merges field by field, as the next rows say. |
 | `command`, `args`, `url`, `bearer_token_env` (in a server) | Project overrides global |
 | `env`, `headers`, `env_headers` (in a server) | Merged by key; project keys override global. Header names compare case-insensitively. |
@@ -796,7 +799,7 @@ depends on the agent:
 
 | Agent | Repository files read | How the servers are blocked |
 |-------|-----------------------|-----------------------------|
-| `claude` | `.mcp.json` | Strict mode, or `deniedMcpServers` when `account_connectors = true` |
+| `claude` | `.mcp.json` | Strict mode. With `account_connectors = true`, `deniedMcpServers`. With a list, the managed allowlist |
 | `codex` | `<workdir>/.codex/config.toml` | One `-c mcp_servers=...` override with `enabled = false`, which works whether or not Codex trusts the directory yet |
 | `copilot` | `.mcp.json` and `.github/mcp.json` | One `--disable-mcp-server=<name>` argument per server |
 | `opencode` | `opencode.json` or `opencode.jsonc`, in the root and in `.opencode/` | `"enabled": false` in `OPENCODE_CONFIG_CONTENT` |
@@ -1020,26 +1023,86 @@ example, if you connect Gmail in Claude Desktop, Claude Code can use it too.
 key in the global or the project `ccodolo.toml`:
 
 ```toml
-account_connectors = true
+mcp = []
+account_connectors = ["HubSpot", "Gmail"]   # only these
+# account_connectors = true                 # or all of them
 ```
 
-| Agent | What the key controls |
-|-------|-----------------------|
-| `claude` | claude.ai connectors, and plugins synced from your claude.ai account |
-| `codex` | Apps |
-| `copilot` | The built-in GitHub MCP servers |
-| `antigravity`, `kiro`, `opencode` | No effect |
+| `account_connectors` | What loads |
+|----------------------|------------|
+| Not set, `false` or `[]` | No connectors |
+| A list of names | Only these connectors |
+| `true` | All connectors |
+
+Leaving the key out means **no** connectors. This differs from `mcp` and
+`plugins`, where leaving the key out changes nothing.
+
+#### Choosing connectors by name
+
+You write only names. ccodolo keeps a table of what each project's account
+has, in `~/.ccodolo/projects/<project>/connectors.json`: names, with the URL
+or ID the agent needs. It holds no credentials. To fill it:
+
+1. Start a session and log in to the agent.
+2. Run `ccodolo --project <name> --reconfigure`. ccodolo builds the project's
+   image if needed, then the MCP configuration screen opens and asks your
+   account for its connectors. The connector rows show `loading.` until the
+   answer comes.
+3. Tick "Enable claude.ai connectors" (or "Enable ChatGPT apps" for Codex) and
+   "Limit MCPs to the ones I choose". Tick the connectors you want, and press
+   enter.
+
+Press `r` on the screen to ask the account again, for example after you
+connect a new account. Ticks you made stay. With the first box ticked and the
+second one not, the project saves `account_connectors = true`: all connectors.
+With both ticked, it saves the names you ticked. Entries the global config
+already lists are shown in orange and stay on. If you tick nothing and the
+global config lists none, the project saves `[]`.
+
+The lookup builds the project's image if it is not built yet, and runs it
+once without a terminal and without your repository. It gives up after two
+minutes. It needs the login of that project, so a new project has nothing to
+look up until you have logged in. If it finds nothing, it keeps the old table,
+shows the rows of that table, and puts this above them, with the reason on the
+next line:
+
+```
+No connectors found. Start a session, log in to the agent, then run "ccodolo --project <name> --reconfigure".
+```
+
+Codex lists ChatGPT's whole app directory and marks the apps your account
+has linked. When you are logged in and have linked none, the screen says so
+instead:
+
+```
+No apps are linked to your ChatGPT account. Link one in ChatGPT, then press r.
+```
+
+You can also write the names in `ccodolo.toml` by hand, or pass them with
+`--connectors HubSpot,Gmail` (see [Options](#options)). A name that is not in
+the table stays off. The launch continues and prints how to read the list again.
+
+Only `claude` and `codex` can load connectors one by one.
+
+| Agent | `true` and `false` control | A list of names |
+|-------|----------------------------|-----------------|
+| `claude` | claude.ai connectors, and plugins synced from your claude.ai account | Only the listed ones load. Needs `mcp` |
+| `codex` | Apps | Only the listed apps load |
+| `copilot` | The built-in GitHub MCP servers | Not applied. The built-in servers stay off, and a notice says so |
+| `opencode` | Servers from a `.well-known` login | Not applied. With a `.well-known` login saved, the launch stops |
+| `antigravity`, `kiro` | No effect | Not enforced. A notice says so |
 
 #### Using it with `mcp`
 
 `account_connectors` and `mcp` are separate. `mcp` never turns an account
-connector on or off, with one exception for Copilot (see below).
+connector on or off, with one exception for Copilot (see below). The table
+shows Claude Code.
 
-| `mcp` | `account_connectors` not set, or `false` | `account_connectors = true` |
-|-------|------------------------------------------|-----------------------------|
-| Not set | All configured servers | All configured servers, and account connectors |
-| `[]` | Nothing | Account connectors only |
-| `["github"]` | `github` only | `github`, and account connectors |
+| `mcp` | `account_connectors` not set, or `false` | `account_connectors = true` | A list of names |
+|-------|------------------------------------------|-----------------------------|-----------------|
+| Not set | All configured servers | All configured servers, and account connectors | The launch stops: set `mcp` |
+| `[]` | Nothing | Account connectors only | The listed connectors only |
+| `["github"]` | `github` only | `github`, and account connectors | `github`, and the listed connectors |
 
 "Configured servers" are the ones in the agent's own config and in your
 repository, for example `.mcp.json`.
@@ -1052,7 +1115,15 @@ No integrations at all:
 mcp = []
 ```
 
-Only your account connectors, ignoring any servers the repository defines:
+In Claude Code, only HubSpot and one Gmail account, and no server from the
+repository:
+
+```toml
+mcp = []
+account_connectors = ["HubSpot", "Gmail"]
+```
+
+Every account connector, and no server from the repository:
 
 ```toml
 mcp = []
@@ -1066,34 +1137,96 @@ Off everywhere, but on for one project:
 account_connectors = true
 ```
 
-The project value overrides the global value, so a project can also turn
-them off with `account_connectors = false`.
+If both files have a list, the lists combine, global names first. A project
+`true` means all, and a project `false` or `[]` means none. A project list
+replaces a global `true` or `false`. If the project does not set the key, the
+global value stands. See [Merge semantics](#merge-semantics-global--project).
+
+#### How each agent limits a list
+
+- **Claude Code** gets an allowlist in a managed settings file. ccodolo writes
+  it to `<project>/managed/claude/50-ccodolo.json` and mounts it read-only at
+  `/etc/claude-code/managed-settings.d/50-ccodolo.json`. A repository's own
+  settings cannot widen it. The allowlist covers every MCP server, which is
+  why a list needs `mcp`: a server that is not in `mcp` or in the list is
+  blocked. Without `mcp`, the launch stops with
+  `account_connectors lists names, which limits every MCP server for claude,
+  so mcp must be set too`. Set `mcp = []` to allow no other server. Servers
+  passed after `--`, added during a session, brought by a plugin or defined
+  by the repository load only if their command or URL is the same as an
+  allowed one. A `*` in the command, arguments or URL of a server you list
+  stops the launch, because the allowlist reads `*` as a wildcard. In
+  `.claude/settings.json`, ccodolo sets `disableClaudeAiConnectors` and
+  `syncClaudeAiPlugins` to `false`, and plugin sync stays off.
+- **Codex** treats connectors as Apps. A list turns on only the listed apps
+  and does not need `mcp`.
+- **Copilot** cannot load connectors one by one. With a list, the built-in
+  servers stay off and a notice says the list is not applied. To turn on the
+  GitHub server alone, add `github-mcp-server` to `mcp`. You can also use the
+  `gh` tool instead.
+- **Kiro and Antigravity** do not enforce a list. A notice says so.
+- **OpenCode** loads servers from a `.well-known` login whatever `mcp` says.
+  ccodolo finds such a login in the project's `auth.json`
+  (`.local/share/opencode/`). If `mcp` is set or `account_connectors` lists
+  names, the launch stops and says how to log out. With neither, it prints a
+  warning. `account_connectors = true` accepts those servers, and nothing
+  stops. Servers from an organisation account are not limited, and ccodolo
+  does not detect them.
 
 #### Things to know
 
-- **It is all or nothing.** You cannot choose single connectors. To use one
-  service, leave this off and define that service in `[mcp_servers]`.
-- **Copilot and GitHub.** To turn on only the GitHub server, add
-  `github-mcp-server` to `mcp`. You can also use the `gh` tool instead.
-- **Synced plugins.** To keep one claude.ai plugin while this is off, add it
-  to `plugins` as `<name>@synced`.
-- **Claude Code settings.** With the key off, ccodolo sets
+- **A name that is not in the table stays off.** If no listed name is in
+  it, the connectors are off as for `false`.
+- **Two accounts on one service.** Claude Code names them, for example,
+  `Gmail` and `Gmail 1a2b3c4d`, without the address. `/mcp` may help to tell
+  them apart. Both have the same URL, so ccodolo blocks the one you did not
+  list by name. Whether the suffix stays the same is unknown. If two names
+  swap, the wrong account loads. Disconnecting the account you do not want in
+  claude.ai is the only certain fix. Codex cannot separate two accounts of
+  one app, and a notice says so.
+- **A new account on an allowed service loads** until you refresh the list,
+  because it has the URL of an allowed one. A new connector on any other URL
+  stays off.
+- **Synced plugins.** To keep one claude.ai plugin while connectors are off,
+  add it to `plugins` as `<name>@synced`.
+- **Plugin servers in Claude Code.** With `mcp` set and
+  `account_connectors = true`, MCP servers that belong to a listed plugin
+  also load. With `account_connectors` off, they do not. With a list, they
+  load only if their command or URL is allowed.
+- **Claude Code settings.** With connectors off, ccodolo sets
   `disableClaudeAiConnectors: true` and `syncClaudeAiPlugins: false` in the
   project's `.claude/settings.json`, so a second `claude` started inside the
   container follows them too. Setting the key to `true` undoes this, but
   only if those settings are in the file. If the repository's own settings
   turn connectors off, they stay off.
-- **Strict mode.** With `mcp` set and the key off, Claude Code runs in strict
-  mode, which also blocks connectors. With the key on, ccodolo cannot use
-  strict mode, so it denies by name every server from `.claude.json` and the
-  repository's `.mcp.json` that `mcp` does not list.
-- **It is not a security boundary.** The agent can change its own settings.
-  To make sure Claude Code cannot reach your connectors, sign in with a token
-  from `claude setup-token`, which cannot fetch them. See
+- **Strict mode.** With `mcp` set and connectors off, Claude Code runs in
+  strict mode, which also blocks connectors. With `true` or a list, ccodolo
+  cannot use strict mode. With `true` it denies by name every server from
+  `.claude.json` and the repository's `.mcp.json` that `mcp` does not list.
+  With a list, the allowlist does that job.
+- **Claude Code's own tools still load.** Some MCP servers are part of
+  Claude Code itself, for example `easel` and `claude-artifacts` in a
+  signed-in session. They are not started by a command or a URL, so `mcp`,
+  `account_connectors` and the allowlist do not limit them. `/mcp` lists
+  them under "Plugin MCPs" and "Other MCPs". ccodolo has no setting that
+  turns them off.
+- **It is not a security boundary.** The agent can change its own settings,
+  and it can start another copy of itself without the limits. To make sure
+  Claude Code cannot reach your connectors, sign in with a token from
+  `claude setup-token`, which cannot fetch them. See
   [Authentication](#authentication). ccodolo warns when it finds a saved
   Claude Code login in the project.
 - **It applies only inside ccodolo.** For Claude Code on your own machine, set
   `"disableClaudeAiConnectors": true` in `~/.claude/settings.json`.
+
+**What is tested.** With a real claude.ai login, run outside a container, the
+pinned Claude Code loads only the listed connectors, also when the
+repository's settings allow every URL. Not tested: the same inside a real
+container (the read-only mount), an interactive session, and the refresh
+inside a container. The Codex list is tested against a fake ChatGPT backend,
+not with a real login: the refresh and the app names are untested. OpenCode
+is tested with fake account servers. Copilot, Kiro and Antigravity are not
+tested with real logins.
 
 To check what a session loaded, run `/mcp` in Claude Code. To see the
 merged setting and which file it came from, run
@@ -1114,12 +1247,12 @@ so nothing tests them against the real agent.
 
 | Agent | `mcp` | `plugins` | `account_connectors` |
 |-------|-------|-----------|----------------------|
-| `claude` | Enforced (tested). With `account_connectors = true`, plugin servers still load unless `plugins` is set | Enforced (tested) | Enforced for claude.ai connectors (settings written; untested with a real account) |
-| `codex` | Enforced (tested). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested) | `--disable apps` (flag accepted; untested with a real account) |
-| `copilot` | Enforced (tested). Plugin servers still load unless `plugins` is set | Enforced (tested) | `--disable-builtin-mcps` (flag accepted; untested with a real account) |
-| `opencode` | Enforced (tested) | Only `[]`, none of the configured ones listed (or none configured), or all listed (tested); otherwise stops the launch | No effect |
-| `kiro` | Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover | Stops the launch | No effect |
-| `antigravity` | Same (documented, not tested). Stops the launch for a server that needs a variable | Stops the launch | No effect |
+| `claude` | Enforced (tested). With `account_connectors = true`, plugin servers still load unless `plugins` is set | Enforced (tested) | Off unless set, and `true` loads all. A list loads only the listed ones and needs `mcp` (tested with a real login outside a container; not in one) |
+| `codex` | Enforced (tested). Plugin servers still load unless `plugins` is set | Enforced, per plugin and with `[]` (tested) | `--disable apps`. A list turns on only the listed apps (tested against a fake backend; untested with a real login) |
+| `copilot` | Enforced (tested). Plugin servers still load unless `plugins` is set | Enforced (tested) | `--disable-builtin-mcps` (flag accepted; untested with a real account). A list is not applied |
+| `opencode` | Enforced (tested) | Only `[]`, none of the configured ones listed (or none configured), or all listed (tested); otherwise stops the launch | Stops the launch for a saved `.well-known` login when `mcp` or a list is set (tested with fake account servers). Servers from an organisation account are not limited |
+| `kiro` | Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover | Stops the launch | A list is not enforced: a notice says so (documented, not tested) |
+| `antigravity` | Same (documented, not tested). Stops the launch for a server that needs a variable | Stops the launch | A list is not enforced: a notice says so (documented, not tested) |
 
 ### A covered repository file
 
@@ -1258,8 +1391,10 @@ in its environment, not in its arguments, and is never written to a file.
 
 The `mcp`, `plugins` and `account_connectors` settings are not a security
 boundary either. The agent runs with a shell, so it can start another copy of
-itself without the limits. Access control belongs in the credentials and
-volumes you give the container.
+itself without the limits. This holds for a list of connectors too: Claude
+Code's allowlist sits in a read-only managed file, but it limits only Claude
+Code, and the agent can run anything else the container has. Access control
+belongs in the credentials and volumes you give the container.
 
 ### Container memory
 
@@ -1587,8 +1722,14 @@ saves a `<file>.bak.<time>` backup beside it: see
 `covers/<agent>/` (an empty server list and a git attributes file) when it
 covers a repository file: see
 [A covered repository file](#a-covered-repository-file). Those two files
-never change and get no backup. OpenCode keeps its sign-ins (`auth.json`) and
-session data in `.local/share/opencode/`, which ccodolo mounts at
+never change and get no backup. A list in `account_connectors` adds two more
+files. `connectors.json` is the table that `--reconfigure` fills from your account: names
+with URLs or IDs, no credentials, written without a backup and replaced on
+each refresh. For Claude Code, `managed/claude/50-ccodolo.json` is the
+allowlist that ccodolo writes at each launch, with no backup, and mounts
+read-only in the container. See [Account connectors](#account-connectors).
+
+OpenCode keeps its sign-ins (`auth.json`) and session data in `.local/share/opencode/`, which ccodolo mounts at
 `~/.local/share/opencode`, so they should survive the container (untested
 in a container).
 
@@ -1598,6 +1739,8 @@ in a container).
 │   ├── settings.json
 │   ├── settings.json.bak.20261224050900   # a backup
 │   └── ccodolo-mcp.json                   # Claude Code, when mcp is set
+├── managed/claude/50-ccodolo.json         # Claude Code, with a list of account connectors
+├── connectors.json                        # account connectors found by --reconfigure
 ├── covers/kiro/                           # Kiro or Antigravity, when a file is covered
 │   ├── empty.json
 │   └── attributes
@@ -1881,7 +2024,13 @@ it. Reinstall the 1Password app.
 
 ### A connector or server is missing, or a launch stops on `mcp`
 
-- **A claude.ai connector is gone after upgrading.** Account connectors are off by default. Set `account_connectors = true`: see [Account connectors](#account-connectors).
+- **A claude.ai connector is gone after upgrading.** Account connectors are off by default. List the ones you want in `account_connectors`, or set it to `true`: see [Account connectors](#account-connectors).
+- **A listed connector does not load.** Check that its name is in the saved list (`~/.ccodolo/projects/<project>/connectors.json`) and is spelled the same. A name that is not there stays off, and the launch prints a note. Run `ccodolo --project <name> --reconfigure`, which reads the list from your account again, or press `r` on its screen. Name suffixes such as `Gmail 1a2b3c4d` come from the agent: read the list again after you connect or remove an account.
+- **`No apps are linked to your ChatGPT account. Link one in ChatGPT, then press r.`** Codex is logged in, and the account has no app. Link an app in ChatGPT, then press `r` on the screen. The old list is kept.
+- **`No connectors found. Start a session, log in to the agent, then run "ccodolo --project <name> --reconfigure".`** The lookup found no connectors. It needs a login saved in that project, and it keeps the old list. Start a session, log in, and run `--reconfigure` again.
+- **`account_connectors lists names, which limits every MCP server for claude, so mcp must be set too`.** In Claude Code a list limits every MCP server, so `mcp` must be set. Add `mcp = []` for no other server, or list the servers you want.
+- **`a .well-known login is saved in ...` stops an OpenCode launch.** That login loads its MCP servers whatever `mcp` says. Log out with `opencode auth logout`, or set `account_connectors = true` to accept them.
+- **The launch stops on a `*` in a server you listed** (Claude Code, with a list). The allowlist reads `*` as a wildcard. Change the server, or do not list connectors.
 - **A TOML error such as `incompatible types` for `tools.mcp`.** `mcp`, `plugins` and `account_connectors` are top-level keys. After a `[table]` header, TOML reads them as part of the table. Move them above the first header.
 - **`mcp names "x", which is not defined`.** Add `[mcp_servers.x]`, in the global or the project file. `ccodolo dump --project <name>` shows the merged result.
 - **`<agent> cannot ... plugins`.** Kiro and Antigravity cannot limit plugins. Remove `plugins` from the config: see [Agent support](#agent-support).
