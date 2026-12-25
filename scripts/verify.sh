@@ -3,6 +3,7 @@
 #
 #   scripts/verify.sh quick      vet, tests and lint with and without secrets_1password, Windows build
 #   scripts/verify.sh agents     real pinned agents against dummy MCP servers (no Docker, no credentials)
+#                                --allow-not-run=NAME[,NAME...] makes every other NOT RUN a FAIL (for CI)
 #   scripts/verify.sh container  build an image and run basic checks inside it (needs Docker)
 #
 # Every check prints PASS, FAIL or NOT RUN with a reason. The exit status is
@@ -15,6 +16,11 @@
 #   CCODOLO_VERIFY_ONLY        comma-separated agents to run in the agents mode, e.g. claude,codex
 set -u
 
+# With --allow-not-run, a NOT RUN whose name is not in the list is a FAIL.
+# A listed NAME also covers every NAME/... below it.
+strict=0
+allowed=""
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/ccodolo-verify
 LOG=$(mktemp)
@@ -26,7 +32,23 @@ passes=0
 
 pass()    { printf 'PASS    %s\n' "$1"; passes=$((passes + 1)); }
 fail()    { printf 'FAIL    %s%s\n' "$1" "${2:+ - $2}"; fails=$((fails + 1)); }
-not_run() { printf 'NOT RUN %s - %s\n' "$1" "$2"; notrun=$((notrun + 1)); }
+not_run() {
+  if [ "$strict" -eq 1 ] && ! is_allowed "$1"; then
+    fail "$1" "NOT RUN is not allowed here: $2"
+    return
+  fi
+  printf 'NOT RUN %s - %s\n' "$1" "$2"
+  notrun=$((notrun + 1))
+}
+
+is_allowed() {
+  local a
+  for a in ${allowed//,/ }; do
+    [ "$1" = "$a" ] && return 0
+    case "$1" in "$a"/*) return 0 ;; esac
+  done
+  return 1
+}
 
 # check NAME CMD...: run CMD, PASS on success, FAIL (with the tail of its output) otherwise.
 check() {
@@ -148,10 +170,21 @@ mode_agents() {
   local out status=0
   out=$(node "$ROOT/scripts/verify/agents.js" "$dir/node_modules/.bin" "$work" "$planbin") || status=$?
   printf '%s\n' "$out"
-  # Fold the helper's results into the totals.
+  # Fold the helper's results into the totals. In strict mode a NOT RUN that
+  # is not allowed counts as a FAIL.
   passes=$((passes + $(printf '%s\n' "$out" | grep -c '^PASS')))
-  notrun=$((notrun + $(printf '%s\n' "$out" | grep -c '^NOT RUN')))
   fails=$((fails + $(printf '%s\n' "$out" | grep -c '^FAIL')))
+  local line name
+  while IFS= read -r line; do
+    name=${line#NOT RUN }
+    name=${name%% *}
+    if [ "$strict" -eq 1 ] && ! is_allowed "$name"; then
+      printf 'FAIL    %s - NOT RUN is not allowed here: %s\n' "$name" "${line#*" - "}"
+      fails=$((fails + 1))
+    else
+      notrun=$((notrun + 1))
+    fi
+  done < <(printf '%s\n' "$out" | grep '^NOT RUN ')
   if [ "$status" -ne 0 ] && ! printf '%s\n' "$out" | grep -q '^FAIL'; then
     fail "agents/helper" "scripts/verify/agents.js exited $status without a result"
   fi
@@ -227,7 +260,22 @@ mode_container() {
   not_run "container/launch with MCP and plugin limits" "needs a login-free agent run in a container; do it by hand with the steps in the README"
 }
 
-case "${1:-}" in
+mode=${1:-}
+[ $# -gt 0 ] && shift
+for arg in "$@"; do
+  case "$arg" in
+    --allow-not-run=*)
+      strict=1
+      allowed=${arg#--allow-not-run=}
+      ;;
+    *)
+      echo "unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$mode" in
   quick) mode_quick ;;
   agents) mode_agents ;;
   container) mode_container ;;
