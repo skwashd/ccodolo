@@ -21,12 +21,22 @@ var (
 )
 
 // checkOpenCodeText applies the text rules to a file's raw bytes:
-//  1. every {env:...} holds a plain variable name;
-//  2. after those are removed, no {file:...} holds a double quote, a
+//  1. no comment holds a reference: the text a reference becomes can end the
+//     comment (a file that holds "*/"), and OpenCode skips {file:...} only on
+//     a line that starts with //, but not {env:...};
+//  2. every {env:...} holds a plain variable name;
+//  3. after those are removed, no {file:...} holds a double quote, a
 //     backslash or a line break, so it cannot reach outside its string.
 //
 // The messages name the file and the rule, and quote nothing from it.
 func checkOpenCodeText(path string, data []byte) error {
+	if _, comments, err := stripJSONC(data); err == nil {
+		for _, c := range comments {
+			if hasOpenCodeRef(string(c)) {
+				return fmt.Errorf("%s has an {env:...} or {file:...} reference inside a comment. OpenCode substitutes in the raw text of the file before it parses it, and what a reference becomes can end the comment, so ccodolo cannot tell what the file defines. Remove the reference from the comment", path)
+			}
+		}
+	}
 	text := string(data)
 	for _, m := range opencodeEnvRef.FindAllStringSubmatch(text, -1) {
 		if !opencodeVarName.MatchString(m[1]) {
@@ -95,8 +105,13 @@ func checkOpenCodePlugins(path string, doc map[string]any) error {
 		if t, ok := e.([]any); ok && len(t) > 0 {
 			e = t[0]
 		}
-		if s, ok := e.(string); ok && hasOpenCodeRef(s) {
-			return fmt.Errorf("%s has a plugin entry with an {env:...} or {file:...} reference, so ccodolo cannot tell which plugin it is. Write the plugin's name out", path)
+		if s, ok := e.(string); ok {
+			if hasOpenCodeRef(s) {
+				return fmt.Errorf("%s has a plugin entry with an {env:...} or {file:...} reference, so ccodolo cannot tell which plugin it is. Write the plugin's name out", path)
+			}
+			if err := checkNameChars(path, s); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

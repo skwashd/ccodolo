@@ -5,6 +5,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/skwashd/ccodolo/internal/config"
 )
@@ -41,6 +42,9 @@ func planCopilot(in *input) (Launch, error) {
 		for _, name := range slices.Sorted(maps.Keys(repoServers)) {
 			if name == "" {
 				return Launch{}, fmt.Errorf("%s defines a server with an empty name, which cannot be turned off", repoServers[name])
+			}
+			if strings.ContainsRune(name, 0) {
+				return Launch{}, fmt.Errorf("%s defines a server whose name holds a NUL character, which cannot be passed as an argument", repoServers[name])
 			}
 			if slices.Contains(cfg.MCP, name) || copilotKeptBuiltin(cfg, name) {
 				return Launch{}, fmt.Errorf("mcp server %q is also defined in %s, and the repository's definition would replace the one from ccodolo.toml (or turn off the built-in one). Rename or remove one of them", name, repoServers[name])
@@ -192,6 +196,9 @@ func copilotInstalledPlugins(copilotDir string) (map[string]string, error) {
 			continue
 		}
 		name, _ := p["name"].(string)
+		if err := checkNameChars(filepath.Join(copilotDir, "config.json"), name); err != nil {
+			return nil, err
+		}
 		dir, _ := p["cache_path"].(string)
 		if name == "" || dir == "" {
 			continue

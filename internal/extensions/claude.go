@@ -191,37 +191,63 @@ func claudeServer(s config.MCPServer) map[string]any {
 // listed name must never be denied, because the denial would win over
 // --mcp-config.
 func claudeDeniedServers(in *input) ([]string, error) {
-	names := make(map[string]bool)
+	names := make(map[string]string) // name -> first file that defines it
 
 	claudeJSON := filepath.Join(in.projectPath, ".claude.json")
 	doc, err := readOptionalObject(claudeJSON)
 	if err != nil {
 		return nil, err
 	}
+	add := func(n, file string) {
+		if _, seen := names[n]; !seen {
+			names[n] = file
+		}
+	}
 	for _, n := range objectKeys(doc["mcpServers"]) {
-		names[n] = true
+		add(n, claudeJSON)
 	}
 	projects, _ := doc["projects"].(map[string]any)
 	for _, p := range projects {
 		if pm, ok := p.(map[string]any); ok {
 			for _, n := range objectKeys(pm["mcpServers"]) {
-				names[n] = true
+				add(n, claudeJSON)
 			}
 		}
 	}
 
-	repo, err := readOptionalObject(filepath.Join(in.workdir, ".mcp.json"))
+	repoFile := filepath.Join(in.workdir, ".mcp.json")
+	repo, err := readOptionalObject(repoFile)
 	if err != nil {
 		return nil, err
 	}
 	for _, n := range objectKeys(repo["mcpServers"]) {
-		names[n] = true
+		add(n, repoFile)
 	}
 
 	for _, n := range in.cfg.MCP {
 		delete(names, n)
 	}
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		// Claude Code 2.1.356 loads a server whose name is empty or has
+		// leading or trailing whitespace even when deniedMcpServers names
+		// it exactly (tested: it drops an empty entry, and no entry
+		// matched the others).
+		if n == "" || n != strings.TrimFunc(n, isJSSpace) {
+			return nil, fmt.Errorf("%s defines an MCP server whose name is empty or starts or ends with whitespace. Claude Code cannot deny such a name, so account_connectors = true could not keep it from loading. Rename it, or set account_connectors = false", names[n])
+		}
+	}
 	return slices.Sorted(maps.Keys(names)), nil
+}
+
+// isJSSpace reports whether r is white space or a line terminator for
+// JavaScript's String.prototype.trim: this is not the set Go's unicode.IsSpace
+// uses (U+FEFF is in it, U+0085 is not).
+func isJSSpace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
+		return true
+	}
+	return r >= '\u2000' && r <= '\u200a'
 }
 
 // claudePlugins returns enabledPlugins for --settings: each listed plugin

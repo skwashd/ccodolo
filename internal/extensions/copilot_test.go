@@ -147,6 +147,14 @@ func TestCopilotHostileRepoNames(t *testing.T) {
 	}
 }
 
+func TestCopilotNulInRepoNameStopsTheLaunch(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"a\u0000b":{}}}`)
+	if _, err := Plan(agent.Copilot, copilotCfg([]string{"local"}, nil, nil), f.project, f.workdir); err == nil {
+		t.Error("want an error")
+	}
+}
+
 func TestCopilotEmptyRepoNameStopsTheLaunch(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "repo", ".mcp.json", `{"mcpServers":{"":{}}}`)

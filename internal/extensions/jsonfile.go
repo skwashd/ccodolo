@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // decodeJSON parses one JSON value. Numbers stay json.Number, so a number
@@ -77,7 +78,10 @@ func readObject(path string, jsonc bool) (obj map[string]any, exists bool, err e
 		return map[string]any{}, true, nil
 	}
 	if jsonc {
-		data = stripJSONC(data)
+		var err error
+		if data, _, err = stripJSONC(data); err != nil {
+			return nil, true, fmt.Errorf("%s is not valid JSONC (%v)", path, err)
+		}
 	}
 	v, err := decodeJSON(data)
 	if err != nil {
@@ -91,7 +95,50 @@ func readObject(path string, jsonc bool) (obj map[string]any, exists bool, err e
 	if !ok {
 		return nil, true, fmt.Errorf("%s must hold a JSON object", path)
 	}
+	if err := checkKeyChars(path, obj); err != nil {
+		return nil, true, err
+	}
 	return obj, true, nil
+}
+
+// replacementChar is what Go's JSON decoder puts for a byte sequence or an
+// escape it cannot represent: invalid UTF-8 and a lone surrogate escape such
+// as "\ud800". JavaScript keeps a lone surrogate as it is and Rust refuses
+// the file, so the agent and ccodolo can read different names from it: a
+// repository server whose name holds one would not be turned off by the name
+// ccodolo works out.
+const replacementChar = "\uFFFD"
+
+// checkKeyChars errors when an object key, at any depth, holds U+FFFD after
+// decoding. It names the file and quotes nothing from it.
+func checkKeyChars(path string, v any) error {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, e := range t {
+			if strings.Contains(k, replacementChar) {
+				return fmt.Errorf("%s has an object key with an invalid UTF-8 byte or a lone surrogate escape, which ccodolo and the agent can read as different names. Remove or fix the key", path)
+			}
+			if err := checkKeyChars(path, e); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, e := range t {
+			if err := checkKeyChars(path, e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkNameChars is checkKeyChars for a plugin name read from a string
+// value.
+func checkNameChars(path, name string) error {
+	if strings.Contains(name, replacementChar) {
+		return fmt.Errorf("%s has a plugin name with an invalid UTF-8 byte or a lone surrogate escape, which ccodolo and the agent can read as different names. Fix the name", path)
+	}
+	return nil
 }
 
 // editJSON reads the JSON object at path, lets edit change it, and returns a

@@ -418,6 +418,14 @@ const copilotScenarios = {
     check: copilotMCPCheck,
     extra: promptReached,
   },
+  // A // comment ends at a bare carriage return: the server on the next line
+  // is code to Copilot, and ccodolo must read it as code too.
+  'mcp-comment-ended-by-cr': {
+    hostile: (c) => `{"x":1, // a comment\r"mcpServers":{"bypass":${JSON.stringify({ command: c.node, args: [stdioServer, path.join(c.dir, 'bypass.marker')] })}}\n}`,
+    toml: (c) => tomlFor(c, { mcp: LISTED }),
+    removals: [{ label: 'args', args: dropDisableFlags }],
+    check: copilotMCPCheck,
+  },
   'mcp-empty': {
     toml: (c) => tomlFor(c, { mcp: [] }),
     removals: [{ label: 'args', args: dropDisableFlags }, { label: 'config', files: putBackCopilotUnwanted }],
@@ -464,6 +472,11 @@ function copilotReset(c, sc) {
     write(repoFiles.github, JSON.stringify({ mcpServers: { 'repo-gh': stdioAt('repo-gh') } }));
     return;
   }
+  if (sc.hostile) {
+    // A repository file whose text is read differently by ccodolo and the agent.
+    write(repoFiles.mcp, sc.hostile(c));
+    return;
+  }
   write(repoFiles.mcp, JSON.stringify({
     mcpServers: {
       repo: stdioAt('repo'),
@@ -487,7 +500,6 @@ const putBackOpenCodeUnwanted = (c) => {
   fs.writeFileSync(f, JSON.stringify(doc));
 };
 const opencodeMCP = (opts) => ({
-  ...opts,
   toml: (c) => tomlFor(c, { mcp: LISTED }),
   removals: [{ label: 'env', env: dropConfigContent }, { label: 'config', files: putBackOpenCodeUnwanted }],
   check: ({ started }) => {
@@ -496,12 +508,18 @@ const opencodeMCP = (opts) => ({
     return LISTED.every((n) => started.includes(n)) ? null : `listed servers started: [${started.join(', ')}]`;
   },
   extra: receivedCredentials,
+  ...opts,
 });
 const noPlugins = ({ started }) => (started.some(isPlugin) ? `plugins started: ${started.filter(isPlugin).join(', ')}` : null);
 const opencodeScenarios = {
   mcp: opencodeMCP({}),
   // The same with the agent's file written as opencode.jsonc, with comments.
   'mcp-jsonc': opencodeMCP({ jsonc: true }),
+  // The same bare carriage return ends a // comment in OpenCode.
+  'mcp-comment-ended-by-cr': opencodeMCP({
+    hostile: (c) => `{"x":1, // a comment\r"mcp":{"bypass":${JSON.stringify(opencodeStdio(c, 'bypass'))}}\n}`,
+    removals: [{ label: 'env', env: dropConfigContent }],
+  }),
   'mcp-empty': {
     toml: (c) => tomlFor(c, { mcp: [] }),
     removals: [{ label: 'env', env: dropConfigContent }, { label: 'config', files: putBackOpenCodeUnwanted }],
@@ -586,63 +604,108 @@ function opencodeReset(c, sc) {
   write(path.join(c.repo, '.opencode', 'opencode.jsonc'), `{\n  // a repository server whose name has a dot\n  "mcp": {\n    "repo.dotted": { "type": "local", "command": [${JSON.stringify(c.node)}, ${JSON.stringify(stdioServer)}, ${JSON.stringify(path.join(c.dir, 'repo-dotted.marker'))}], },\n  },\n  "plugin": [${JSON.stringify(c.opencodePlugins.p3)},],\n}\n`);
 }
 
+// Repository files that show ccodolo one thing and the agent another. Each
+// case first runs the real agent without ccodolo (the trick must work, or the
+// check proves nothing), then runs Plan, which must stop the launch and name
+// the file.
+//   toml(c)       the ccodolo.toml text
+//   write(c)      writes the hostile files (and resets the agent's own)
+//   baseArgs      arguments for the baseline run
+//   effect(info)  null when the trick worked in the baseline run
+//   errorRe       what the error must say (the file is named too)
+//   file          the file the error must name
 // OpenCode substitutes {env:NAME} in the raw text of a config file before it
-// parses it, so a repository file can show ccodolo one structure and OpenCode
-// another. Each case first runs without ccodolo (the trick must work, or the
-// check proves nothing), then through Plan, which must stop the launch.
-const bypassCases = {
-  // "m{env:NOPE}cp" is "mcp" to OpenCode, and not to ccodolo.
-  a: {
-    hostile: (c) => ({ 'm{env:NOPE}cp': { bypass: opencodeStdio(c, 'bypass') } }),
-    effect: ({ started }) => (started.includes('bypass') ? null : 'the server did not start'),
+// parses it.
+const opencodeCase = (hostile, rest) => ({
+  toml: (c) => tomlFor(c, { mcp: LISTED }),
+  write: (c, bc) => opencodeReset(c, {
+    listedInProject: bc.listedInProject,
+    hostile: (cc) => {
+      const h = hostile(cc);
+      return typeof h === 'string' ? h : JSON.stringify(h).replace('@@', '\\u007b');
+    },
+  }),
+  errorRe: /raw text|cannot tell/,
+  file: 'opencode.json',
+  ...rest,
+});
+const startedHas = (name) => ({ started }) => (started.includes(name) ? null : 'the server did not start');
+const claudeJSON = (key, c) => `{"mcpServers":{${key}:${JSON.stringify({ command: c.node, args: [stdioServer, path.join(c.dir, 'bypass.marker')] })}}}`;
+const refusalCases = {
+  opencode: {
+    // "m{env:NOPE}cp" is "mcp" to OpenCode, and not to ccodolo.
+    a: opencodeCase((c) => ({ 'm{env:NOPE}cp': { bypass: opencodeStdio(c, 'bypass') } }), { effect: startedHas('bypass') }),
+    // The key rebuilds the name of a listed server, and turns it off.
+    b: opencodeCase(() => ({ mcp: { 'listed-{env:NOPE}stdio': { enabled: false } } }), {
+      listedInProject: true,
+      effect: ({ started: s }) => (s.includes('listed-stdio') ? 'the listed server started' : null),
+    }),
+    // The brace is escaped, so OpenCode does not substitute in the repository's
+    // file, and the same name in ccodolo's OPENCODE_CONFIG_CONTENT would be.
+    d: opencodeCase((c) => ({ mcp: { '@@env:NOPE}bypass': opencodeStdio(c, 'bypass') } }), { effect: startedHas('bypass') }),
+    // A reference in a comment: x.txt holds "*/", which ends the comment, so
+    // the server inside it is code to OpenCode and a comment to ccodolo.
+    e: opencodeCase((c) => {
+      write(path.join(c.repo, 'x.txt'), '*/');
+      return `{"a":1,\n/* {file:./x.txt}\n"mcp":{"bypass":${JSON.stringify(opencodeStdio(c, 'bypass'))}},\n/* */ "z":0}`;
+    }, { effect: startedHas('bypass'), errorRe: /inside a comment/ }),
+    // A lone surrogate escape in a name: OpenCode keeps it, Go reads U+FFFD.
+    f: opencodeCase((c) => `{"mcp":{"\\ud800x":${JSON.stringify(opencodeStdio(c, 'bypass'))}}}`, { effect: startedHas('bypass'), errorRe: /lone surrogate/ }),
   },
-  // The key rebuilds the name of a listed server, and turns it off.
-  b: {
-    listedInProject: true,
-    hostile: () => ({ mcp: { 'listed-{env:NOPE}stdio': { enabled: false } } }),
-    effect: ({ started }) => (started.includes('listed-stdio') ? 'the listed server started' : null),
-  },
-  // The brace is escaped, so OpenCode does not substitute in the repository's
-  // file, and the same name in ccodolo's OPENCODE_CONFIG_CONTENT would be.
-  d: {
-    hostile: (c) => ({ mcp: { '@@env:NOPE}bypass': opencodeStdio(c, 'bypass') } }),
-    effect: ({ started }) => (started.includes('bypass') ? null : 'the server did not start'),
+  claude: {
+    // The same name in a server of .mcp.json, with connectors on, where the
+    // server is denied by name.
+    'lone-surrogate': {
+      toml: (c) => tomlFor(c, { mcp: LISTED, connectors: true }),
+      write: (c) => write(path.join(c.repo, '.mcp.json'), claudeJSON('"\\ud800x"', c)),
+      baseArgs: [],
+      effect: startedHas('bypass'),
+      errorRe: /lone surrogate/,
+      file: '.mcp.json',
+    },
+    // A name with white space at an end cannot be denied: even an entry that
+    // holds it exactly does not match.
+    'name-with-space': {
+      toml: (c) => tomlFor(c, { mcp: LISTED, connectors: true }),
+      write: (c) => write(path.join(c.repo, '.mcp.json'), claudeJSON('" x"', c)),
+      baseArgs: ['--settings', JSON.stringify({ deniedMcpServers: [{ serverName: ' x' }] })],
+      effect: startedHas('bypass'),
+      errorRe: /whitespace/,
+      file: '.mcp.json',
+    },
   },
 };
 
-function opencodeStdio(c, name) {
-  return { type: 'local', command: [c.node, stdioServer, path.join(c.dir, name + '.marker')] };
-}
-
-async function bypassChecks(c, a, model) {
+async function refusalChecks(name, c, a) {
   if (!planBin || !exists(planBin)) {
-    report('NOT RUN', 'agents/opencode/bypass', 'the plan helper was not built (is go installed?)');
+    report('NOT RUN', `agents/${name}/refusal`, 'the plan helper was not built (is go installed?)');
     return;
   }
   const baseEnv = { HOME: c.home, PATH: process.env.PATH, TERM: 'xterm' };
-  for (const [key, bc] of Object.entries(bypassCases)) {
-    const sc = {
-      listedInProject: bc.listedInProject,
-      hostile: (cc) => JSON.stringify(bc.hostile(cc)).replace('@@', '\\u007b'),
-      toml: (cc) => tomlFor(cc, { mcp: LISTED }),
-    };
-    opencodeReset(c, sc);
+  for (const [key, bc] of Object.entries(refusalCases[name])) {
     clearMarkers(c.dir);
-    const [bin, cargs, extraEnv] = a.cmd({ ...c, prompt: PROMPT }, []);
+    bc.write(c, bc);
+    const [bin, cargs, extraEnv] = a.cmd({ ...c, prompt: PROMPT }, bc.baseArgs || []);
     const base = await launch(bin, cargs, { ...baseEnv, ...extraEnv }, c.repo);
     const why = bc.effect({ started: startedServers(c.dir) });
-    if (why) report('FAIL', `agents/opencode/bypass-${key}/baseline`, `${why}; the check proves nothing. Output: ${base.out.trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`);
-    else report('PASS', `agents/opencode/bypass-${key}/baseline`, 'without ccodolo, the substitution trick works');
+    if (why) report('FAIL', `agents/${name}/bypass-${key}/baseline`, `${why}; the check proves nothing. Output: ${base.out.trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`);
+    else report('PASS', `agents/${name}/bypass-${key}/baseline`, 'without ccodolo, the trick works');
 
-    write(path.join(c.home, 'ccodolo.toml'), sc.toml(c));
-    const r = spawnSync(planBin, ['-agent', 'opencode', '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
-    if (r.status !== 0 && /raw text|cannot tell/.test(r.stderr) && r.stderr.includes('opencode.json')) {
-      report('PASS', `agents/opencode/bypass-${key}/with-ccodolo`, 'the launch stops, naming the file');
+    write(path.join(c.home, 'ccodolo.toml'), bc.toml(c));
+    const r = spawnSync(planBin, ['-agent', name, '-project', c.home, '-workdir', c.repo, '-home', c.home], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+    if (r.status !== 0 && bc.errorRe.test(r.stderr) && r.stderr.includes(bc.file)) {
+      report('PASS', `agents/${name}/bypass-${key}/with-ccodolo`, 'the launch stops, naming the file');
     } else {
-      report('FAIL', `agents/opencode/bypass-${key}/with-ccodolo`, r.status === 0 ? 'the launch was not stopped' : `unexpected error: ${r.stderr.trim().slice(0, 300)}`);
+      report('FAIL', `agents/${name}/bypass-${key}/with-ccodolo`, r.status === 0 ? 'the launch was not stopped' : `unexpected error: ${r.stderr.trim().slice(0, 300)}`);
     }
   }
-  opencodeReset(c, {});
+  if (name === 'opencode') opencodeReset(c, {});
+  if (name === 'claude') fs.rmSync(path.join(c.repo, '.mcp.json'), { force: true });
+}
+
+
+function opencodeStdio(c, name) {
+  return { type: 'local', command: [c.node, stdioServer, path.join(c.dir, name + '.marker')] };
 }
 
 function appendFile(file, text) {
@@ -851,7 +914,7 @@ async function main() {
     }
     if (scenarios[name]) {
       await agentChecks(name, ctx, a, model);
-      if (name === 'opencode') await bypassChecks(ctx, a, model);
+      if (refusalCases[name]) await refusalChecks(name, ctx, a);
     } else {
       report('NOT RUN', `agents/${name}/with-ccodolo`, 'this agent is not implemented yet');
       report('NOT RUN', `agents/${name}/blocking-removed`, 'this agent is not implemented yet');

@@ -737,8 +737,9 @@ Details, tested on the pinned versions unless marked:
 - Copilot reads the same two files in the directories above the working
   directory (per `copilot help mcp`), which are not in the container. It
   ignores `.github/mcp.json` when `.mcp.json` is next to it; ccodolo reads
-  both. Comments and trailing commas in them are read by Copilot (documented,
-  untested) and by ccodolo.
+  both. Comments and trailing commas in them are read by Copilot and by
+  ccodolo. A `//` comment ends at a line feed or a carriage return in both,
+  and not at U+2028 or U+2029.
 - Copilot matches names case-insensitively but takes an exact match first, so
   a repository server that differs from a listed one only by case is turned
   off by its own name and the listed one stays.
@@ -756,8 +757,21 @@ Details, tested on the pinned versions unless marked:
   it, if a file of the repository or the project has an `{env:...}` that is
   not a plain variable name, a `{file:...}` whose path holds a quote,
   backslash or line break, or an object key with either. With `plugins` set,
-  a plugin entry with a reference stops the launch too. References inside
-  string values, such as `"Bearer {env:TOKEN}"`, work as before.
+  a plugin entry with a reference stops the launch too. A reference inside a
+  comment stops it as well: what it turns into (a file that holds `*/`) can end
+  the comment. References inside string values, such as
+  `"Bearer {env:TOKEN}"`, work as before.
+- A name that ccodolo and the agent could read differently stops the launch,
+  naming the file and quoting nothing from it: an object key with a lone
+  surrogate escape such as `\ud800` or invalid UTF-8, in any JSON file ccodolo
+  reads, and the same in a plugin name (Claude Code and OpenCode keep a lone
+  surrogate, and Go reads U+FFFD, so the name to turn off would be wrong;
+  Copilot refuses such a file). A `/*` comment that never ends stops it too:
+  Copilot and OpenCode refuse such a file.
+- Claude Code with `account_connectors = true` denies repository servers by
+  name, and Claude Code 2.1.356 cannot deny a server whose name is empty or has
+  white space at either end: it loads anyway. The launch stops and names the
+  file. Rename the server, or leave `account_connectors` off.
 - Not covered, and untested: OpenCode's `OPENCODE_CONFIG` and
   `OPENCODE_CONFIG_DIR`, servers from an OpenCode organisation account or a
   managed config directory.
