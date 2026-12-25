@@ -587,3 +587,43 @@ func TestMergeEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestRunArgsOpenCodeDataDir(t *testing.T) {
+	a, _ := agent.Parse("opencode")
+	meta, err := agent.Get(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectPath := t.TempDir()
+	workdir := t.TempDir()
+	run := func() []string {
+		t.Helper()
+		args, err := runArgs(RuntimeDocker, &config.Config{Agent: "opencode"}, meta, "proj", projectPath, workdir,
+			"test-name", "/workspace/proj/wd", "ccodolo:proj-opencode-abcd1234", nil, nil)
+		if err != nil {
+			t.Fatalf("runArgs error: %v", err)
+		}
+		return args
+	}
+	dataDir := filepath.Join(projectPath, ".local", "share", "opencode")
+	want := wantMount(RuntimeDocker, dataDir, "/home/coder/.local/share/opencode", false)
+	if containsSeq(run(), want) {
+		t.Error("data dir mounted although it does not exist on the host")
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !containsSeq(run(), want) {
+		t.Errorf("expected mount %v in args once the directory exists", want)
+	}
+}
+
+// containsSeq reports whether sub appears as a contiguous run in args.
+func containsSeq(args, sub []string) bool {
+	for i := 0; i+len(sub) <= len(args); i++ {
+		if slices.Equal(args[i:i+len(sub)], sub) {
+			return true
+		}
+	}
+	return false
+}

@@ -143,3 +143,21 @@ func TestKiroExtraEnv(t *testing.T) {
 		t.Errorf("kiro Q_FAKE_IS_REMOTE should be '1', got %q", meta.ExtraEnv["Q_FAKE_IS_REMOTE"])
 	}
 }
+
+func TestLaunchDirs(t *testing.T) {
+	oc, _ := Get(OpenCode)
+	if got := oc.LaunchDirs(); len(got) != 1 || got[0] != ".local/share/opencode" {
+		t.Errorf("opencode LaunchDirs = %v, want [.local/share/opencode]", got)
+	}
+	// Claude's .claude-plugin is mounted only when the user created it.
+	cl, _ := Get(Claude)
+	if got := cl.LaunchDirs(); len(got) != 0 {
+		t.Errorf("claude LaunchDirs = %v, want none", got)
+	}
+	for _, a := range All() {
+		m, _ := Get(a)
+		if a != OpenCode && len(m.LaunchDirs()) != 0 {
+			t.Errorf("agent %q should not create extra dirs, got %v", a, m.LaunchDirs())
+		}
+	}
+}

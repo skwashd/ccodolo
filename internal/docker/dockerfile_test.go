@@ -572,3 +572,17 @@ func TestRenderStartupHookStepEscapesSingleQuotes(t *testing.T) {
 		t.Errorf("expected the hook's own printf format specifier to survive untouched, got:\n%s", out)
 	}
 }
+
+// A bind mount below ~/.local/share (OpenCode's data directory) makes Docker
+// create missing parents as root, which breaks other tools that write there.
+func TestRenderDockerfileLocalShareOwnedByCoder(t *testing.T) {
+	result, err := RenderDockerfile(&config.Config{Agent: "opencode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdir := strings.Index(result, "/home/coder/.local/share")
+	chown := strings.Index(result, "chown -R coder:coder /workspace /home/coder")
+	if mkdir < 0 || chown < mkdir {
+		t.Errorf("want mkdir of /home/coder/.local/share before the chown of /home/coder (mkdir=%d chown=%d)", mkdir, chown)
+	}
+}

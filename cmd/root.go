@@ -285,7 +285,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	}
 
 	// Ensure project directories exist.
-	if err := project.EnsureDirs(projectPath, meta.ConfigDir); err != nil {
+	if err := project.EnsureDirs(projectPath, meta.ConfigDir, meta.LaunchDirs()...); err != nil {
 		return fmt.Errorf("setting up project directories: %w", err)
 	}
 

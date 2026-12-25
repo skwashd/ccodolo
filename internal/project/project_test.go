@@ -76,3 +76,39 @@ func TestCopyTemplate(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestEnsureDirsExtraDirs(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := EnsureDirs(dir, ".opencode", ".local/share/opencode"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, ".local", "share", "opencode"))
+	if err != nil || !info.IsDir() {
+		t.Errorf("expected .local/share/opencode directory, err=%v", err)
+	}
+	// Idempotent, and leaves existing contents alone.
+	auth := filepath.Join(dir, ".local", "share", "opencode", "auth.json")
+	if err := os.WriteFile(auth, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureDirs(dir, ".opencode", ".local/share/opencode"); err != nil {
+		t.Fatalf("second call error: %v", err)
+	}
+	if _, err := os.Stat(auth); err != nil {
+		t.Errorf("auth.json lost: %v", err)
+	}
+}
+
+func TestEnsureDirsNoExtraDirsByDefault(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureDirs(dir, ".claude"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".claude-plugin")); !os.IsNotExist(err) {
+		t.Error(".claude-plugin must not be created for everyone")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".local")); !os.IsNotExist(err) {
+		t.Error(".local must not be created without extra dirs")
+	}
+}

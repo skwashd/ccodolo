@@ -53,6 +53,7 @@ type Meta struct {
 	ConfigDir  string            // project-relative config directory, e.g. ".claude"
 	ExtraFiles []string          // extra files to mount, e.g. ".claude.json"
 	ExtraDirs  []string          // extra directories to mount, e.g. ".claude-plugin"
+	CreateDirs bool              // create ExtraDirs on launch; otherwise mount them only if they exist
 	InstallCmd string            // Dockerfile RUN instruction to install the agent
 	Entrypoint []string          // container ENTRYPOINT
 	ExtraEnv   map[string]string // extra env vars for the container
@@ -110,8 +111,19 @@ var registry = map[Agent]Meta{
 		ConfigDir:  ".opencode",
 		InstallCmd: `RUN npm install -g opencode-ai@v1.19.6 && node "$(npm root -g)/opencode-ai/postinstall.mjs" && "$(npm root -g)/opencode-ai/bin/opencode.exe" --version`,
 		Entrypoint: []string{"opencode", "--yolo"},
+		// Sign-ins live in auth.json here, not under ConfigDir.
+		ExtraDirs:  []string{".local/share/opencode"},
+		CreateDirs: true,
 		DependsOn:  []string{"nodejs"},
 	},
+}
+
+// LaunchDirs returns the ExtraDirs that must exist on the host before launch.
+func (m Meta) LaunchDirs() []string {
+	if m.CreateDirs {
+		return m.ExtraDirs
+	}
+	return nil
 }
 
 // Get returns the metadata for the given agent.

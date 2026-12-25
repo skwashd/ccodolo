@@ -917,6 +917,15 @@ Code, ccodolo also creates `.claude.json`. If `.claude-plugin/` or
 `.claude.json` already exist in the project directory, ccodolo mounts them
 into the container.
 
+For OpenCode, ccodolo also creates `.local/share/opencode/` and mounts it at
+`~/.local/share/opencode` in the container. OpenCode keeps its sign-ins
+(`auth.json`) and session data there, so they survive the container.
+
+```
+~/.ccodolo/projects/myapp/
+└── .local/share/opencode/   # OpenCode data (OpenCode only)
+```
+
 ### Common Directory
 
 ccodolo mounts `common/` to `~/project` in the container, for **all**
@@ -1064,7 +1073,11 @@ checks both before it builds the image.
 
 ### OpenCode AI
 - **Config directory**: `.opencode/`
-- **Setup**: Authenticate within the container on first run
+- **Data directory**: `.local/share/opencode/`
+- **Setup**: Authenticate within the container on first run. The sign-in is
+  stored in the project's `.local/share/opencode/auth.json`, so it should survive
+  the container (untested in a container). Projects created before this
+  change sign in once more.
 - **Documentation**: https://opencode.ai
 
 ## Project Templates
