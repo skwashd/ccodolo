@@ -44,6 +44,8 @@ var (
 	flagDashboard   bool
 	flagSecrets     []string
 	flagNoSecrets   bool
+	flagMCPs        string
+	flagConnectors  string
 )
 
 // runRoot reaches the container runtime and the secrets providers only
@@ -87,7 +89,9 @@ func init() {
 	rootCmd.Flags().BoolVar(&flagExec, "exec", false, "Attach to existing container instead of creating new one")
 	rootCmd.Flags().BoolVar(&flagRebuild, "rebuild", false, "Force image rebuild")
 	rootCmd.Flags().BoolVar(&flagBuildOnly, "build-only", false, "Build the image but don't launch a container")
-	rootCmd.Flags().BoolVar(&flagReconfigure, "reconfigure", false, "Update agent and tools for an existing project")
+	rootCmd.Flags().BoolVar(&flagReconfigure, "reconfigure", false, "Update agent, tools, MCP servers and account connectors for an existing project")
+	rootCmd.Flags().StringVar(&flagMCPs, "mcps", "", "Comma-separated MCP servers to load, saved as the project's mcp; servers must be defined under [mcp_servers]. Empty means none. For a new project or with --reconfigure")
+	rootCmd.Flags().StringVar(&flagConnectors, "connectors", "", "Comma-separated account connectors to turn on, saved as the project's account_connectors; names may contain spaces. Empty means none. For a new project or with --reconfigure")
 	rootCmd.Flags().StringArrayVar(&flagSecrets, "secrets", nil, "Secrets source as <provider>:<ref>, for this run only; repeatable. Replaces [secrets] from config")
 	rootCmd.Flags().BoolVar(&flagNoSecrets, "no-secrets", false, "Skip the secrets sources in config for this run")
 	// Deprecated in favour of the dashboard subcommand; hidden from help but
@@ -130,6 +134,18 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		}
 		if flagBuildOnly {
 			return fmt.Errorf("--reconfigure and --build-only are mutually exclusive")
+		}
+	}
+
+	// --mcps and --connectors save to the project file, so they need a run
+	// that can write it.
+	ef := readExtFlags(cmd)
+	if ef.any() {
+		switch {
+		case flagExec:
+			return fmt.Errorf("%s cannot be used with --exec: it saves a setting of the project, and --exec only attaches to a running container", ef.given())
+		case flagBuildOnly:
+			return fmt.Errorf("%s cannot be used with --build-only: it saves a setting of the project, and --build-only only builds the image", ef.given())
 		}
 	}
 
@@ -177,6 +193,9 @@ func runRoot(cmd *cobra.Command, args []string) error {
 
 	// Check if project exists (for new-project detection).
 	projectExists := dirExists(projectPath)
+	if ef.any() && projectExists && !flagReconfigure {
+		return fmt.Errorf("%s cannot change the existing project %q without --reconfigure: add --reconfigure", ef.given(), flagProject)
+	}
 
 	// Load config: global merged with project (with migration).
 	cfg, err := config.Load(projectPath)
@@ -211,12 +230,24 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		cfg.Agent = "claude"
 	}
 
+	// A new project's --mcps and --connectors are checked before anything is
+	// created or asked.
+	if !projectExists && !flagReconfigure && ef.any() {
+		global, err := config.LoadGlobalOnly()
+		if err != nil {
+			return fmt.Errorf("loading global config: %w", err)
+		}
+		if err := dryRunExtFlags(global, cfg.Agent, ef); err != nil {
+			return err
+		}
+	}
+
 	// Handle --reconfigure mode.
 	if flagReconfigure {
 		if !projectExists {
 			return fmt.Errorf("project %q does not exist; use --create-new to create it", flagProject)
 		}
-		if err := runReconfigure(projectPath, cfg); err != nil {
+		if err := runReconfigure(projectPath, cfg, ef); err != nil {
 			if errors.Is(err, errAborted) {
 				return nil
 			}
@@ -258,15 +289,16 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		// Tool selection for new projects. A new project has no config
 		// file yet, so every tool in cfg so far came from the global config.
 		inheritedTools := maps.Clone(cfg.Tools)
+		toolScreen := flagTools == "" && isInteractive()
 		if flagTools != "" {
 			tools, err := parseToolFlag(flagTools)
 			if err != nil {
 				return err
 			}
 			cfg.SetTools(tools)
-		} else if isInteractive() {
+		} else if toolScreen {
 			// Launch interactive TUI for tool selection.
-			selected, err := runToolTUI(cfg)
+			selected, err := toolTUI(cfg)
 			if err != nil {
 				return fmt.Errorf("tool selection: %w", err)
 			}
@@ -278,8 +310,42 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		// into the project file: build steps would then run twice, and
 		// [secrets], volumes and the rest would stop following later
 		// changes to the global file.
-		if err := config.Save(newProjectConfig(cfg, inheritedTools), config.ProjectConfigPath(projectPath)); err != nil {
+		newCfg := newProjectConfig(cfg, inheritedTools)
+
+		// mcp and account_connectors: the flags, then the screens for the
+		// keys without a flag, which follow the tools screen.
+		global, err := config.LoadGlobalOnly()
+		if err != nil {
+			return fmt.Errorf("loading global config: %w", err)
+		}
+		if err := runExtSetup(extSetup{
+			// The screen follows the tools screen, and only when no flag
+			// names a key it would change.
+			flags: ef, screens: toolScreen && !ef.any(), isNew: true,
+			project: flagProject, projectPath: projectPath,
+			global: global, projectCfg: newCfg,
+		}); err != nil {
+			if errors.Is(err, errAborted) {
+				// Nothing is deleted: the directory stays, as it does when
+				// the tools screen is aborted, with no ccodolo.toml in it.
+				fmt.Fprintf(os.Stderr, "Aborted. No config was saved in %s.\n", projectPath)
+				return nil
+			}
+			return err
+		}
+
+		if err := config.Save(newCfg, config.ProjectConfigPath(projectPath)); err != nil {
 			return fmt.Errorf("saving config: %w", err)
+		}
+		if newCfg.MCP != nil || newCfg.AccountConnectors != nil || len(newCfg.MCPServers) > 0 {
+			// The merged config the launch uses must have the new keys.
+			cfg, err = config.Load(projectPath)
+			if err != nil {
+				return fmt.Errorf("reloading config: %w", err)
+			}
+			if cfg.Agent == "" {
+				cfg.Agent = "claude"
+			}
 		}
 	}
 
@@ -547,9 +613,16 @@ func runToolTUI(cfg *config.Config) ([]config.ToolEntry, error) {
 // stdout (a log file, `op run --`) must not silently skip a confirmation.
 // term.IsTerminal rather than os.File.Stat because the latter does not
 // reliably report the character-device bit on Windows (golang/go#23123).
-func isInteractive() bool {
+var isInteractive = func() bool {
 	return term.IsTerminal(os.Stdin.Fd())
 }
+
+// toolTUI and agentToolTUI are the huh screens for tools, and for agent and
+// tools. Variables so tests can run the flows without a terminal.
+var (
+	toolTUI      = runToolTUI
+	agentToolTUI = runAgentAndToolTUI
+)
 
 // warnIfMinTTY prints a hint when ccodolo runs under Git Bash / MSYS2
 // (MSYSTEM is set) without a Windows console on stdin. MinTTY exposes a
@@ -595,7 +668,7 @@ type reconfigResult struct {
 }
 
 // runReconfigure handles the --reconfigure flow.
-func runReconfigure(projectPath string, mergedCfg *config.Config) error {
+func runReconfigure(projectPath string, mergedCfg *config.Config, ef extFlags) error {
 	// Load only the project-level config so we don't write global values back.
 	projectCfg, err := config.LoadProjectOnly(projectPath)
 	if err != nil {
@@ -605,28 +678,53 @@ func runReconfigure(projectPath string, mergedCfg *config.Config) error {
 	// Keep a copy of the original for diff display.
 	originalAgent := projectCfg.Agent
 	originalTools := projectCfg.ToolEntries()
+	originalExt := snapshotExt(projectCfg)
+	global, err := config.LoadGlobalOnly()
+	if err != nil {
+		return fmt.Errorf("loading global config: %w", err)
+	}
+	wizard := false
 
 	if flagAgent != "" {
 		projectCfg.Agent = flagAgent
 	}
 
 	if flagTools != "" {
-		// Non-interactive: parse --tools flag with version support.
+		// Parse --tools flag with version support.
 		tools, err := parseToolFlag(flagTools)
 		if err != nil {
 			return err
 		}
 		projectCfg.SetTools(tools)
-	} else if isInteractive() {
+	}
+	// Any of the four flags means no screens, in a terminal or not: the
+	// flags are applied, and a key without a flag is never changed.
+	if flagAgent == "" && flagTools == "" && !ef.any() {
+		if !isInteractive() {
+			return fmt.Errorf("--reconfigure requires --agent, --tools, --mcps and/or --connectors in non-interactive mode, or run interactively")
+		}
 		// Interactive: launch TUI with current values pre-selected.
-		result, err := runAgentAndToolTUI(mergedCfg)
+		result, err := agentToolTUI(mergedCfg)
 		if err != nil {
 			return fmt.Errorf("reconfigure: %w", err)
 		}
 		projectCfg.Agent = result.agent
 		projectCfg.SetTools(result.tools)
-	} else if flagAgent == "" {
-		return fmt.Errorf("--reconfigure requires --agent and/or --tools flags in non-interactive mode, or run interactively")
+		wizard = true
+	}
+
+	// mcp and account_connectors: the flags, then the screens for the keys
+	// without a flag, after the agent and tools screens. A key without a
+	// flag is never changed without a terminal.
+	if err := runExtSetup(extSetup{
+		flags: ef, screens: wizard,
+		project: flagProject, projectPath: projectPath,
+		global: global, projectCfg: projectCfg,
+	}); err != nil {
+		if errors.Is(err, errAborted) {
+			fmt.Fprintln(os.Stderr, "Aborted.")
+		}
+		return err
 	}
 
 	// Validate before saving.
@@ -636,6 +734,11 @@ func runReconfigure(projectPath string, mergedCfg *config.Config) error {
 
 	// Show diff and confirm.
 	hasChanges := showConfigDiff(originalAgent, originalTools, projectCfg)
+	extLines, extChanged := extDiffLines(originalExt, projectCfg, global)
+	for _, l := range extLines {
+		fmt.Fprintln(os.Stderr, l)
+	}
+	hasChanges = hasChanges || extChanged
 	if !hasChanges {
 		fmt.Fprintln(os.Stderr, "No changes detected, launching with current config.")
 		return nil

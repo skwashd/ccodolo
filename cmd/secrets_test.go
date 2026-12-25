@@ -86,6 +86,7 @@ func setupLaunch(t *testing.T, globalToml, projectToml string) (*launchRecorder,
 	flagCreateNew, flagExec, flagRebuild, flagBuildOnly = false, false, false, false
 	flagReconfigure, flagDashboard = false, false
 	flagSecrets, flagNoSecrets = nil, false
+	resetExtFlags(t)
 
 	rec := &launchRecorder{}
 	oldExec, oldBuild, oldRun := dockerExec, dockerBuild, dockerRun

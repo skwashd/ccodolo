@@ -159,7 +159,9 @@ ccodolo --project <project-name> [OPTIONS] [-- extra-agent-args]
 | `--agent <name>` | Agent to use | `claude` (or from configuration) |
 | `--tools <list>` | Comma-separated dev tools (supports version pinning: `python:3.12-slim`) | Interactive TUI |
 | `--create-new` | Skip confirmation for new project | — |
-| `--reconfigure` | Update agent and tools for existing project | — |
+| `--reconfigure` | Update agent, tools, MCP servers and account connectors for existing project | — |
+| `--mcps <list>` | Comma-separated MCP servers to load. Saved as the project's `mcp`. Each must be defined under `[mcp_servers]` (or be `github-mcp-server`). An empty value (`--mcps=`) saves `mcp = []`, no servers. For a new project or with `--reconfigure` | Interactive screen |
+| `--connectors <list>` | Comma-separated account connectors to turn on. Saved as the project's `account_connectors`. Names may contain spaces (`Google Calendar`). An empty value saves `[]`, none. For a new project or with `--reconfigure` | Interactive screen |
 | `--exec` | Attach to existing container | — |
 | `--rebuild` | Force image rebuild | — |
 | `--build-only` | Build image without launching | — |
@@ -221,7 +223,80 @@ already running, and `--build-only` never starts one.
 
 `--reconfigure` cannot combine with `--create-new`, `--exec`, or
 `--build-only`. If you run `--reconfigure` with no terminal attached, for
-example inside a script, you must also pass `--agent`, `--tools`, or both.
+example inside a script, you must also pass `--agent`, `--tools`, `--mcps`,
+`--connectors`, or any of them.
+
+`--reconfigure` with any of `--agent`, `--tools`, `--mcps` or `--connectors`
+shows no screens, in a terminal or not. ccodolo applies the flags you gave,
+shows the summary, and in a terminal asks you to confirm. A key without a flag
+is never changed. With none of the four flags, in a terminal, `--reconfigure`
+shows the agent screen, the tools screen and the MCP configuration screen, in
+that order. A new project shows the MCP configuration screen after the tools
+screen, unless you gave `--tools`, `--mcps` or `--connectors`.
+
+`--mcps` and `--connectors` change only their own key. They cannot combine
+with `--exec` or `--build-only`, and on an existing project they need
+`--reconfigure`. A project list only adds to a list in the global config. The
+flag's names are added to the global entries, and entries the global config
+already has are not written to the project file. An empty value turns the
+global entries off too. For Claude Code, connector names also need `mcp` to
+be set: add `--mcps` (`--mcps=` for no servers). `account_connectors = true`
+is set by the screen (tick the first box and leave the limit off) or in the
+config file, not by a flag.
+
+The **MCP configuration** screen sets `mcp`, `account_connectors` and the
+servers you add, for this project only:
+
+```
+MCP configuration
+
+[x] Enable claude.ai connectors
+[x] Limit MCPs to the ones I choose
+
+    ✓ Server: glob   (from global config, always on)
+    [x] Connector: Gmail
+    [ ] Connector: HubSpot
+    [ ] Server: linear   (from global config)
+    + Add a server…
+
+↑/↓: move   space: tick   r: refresh   enter: save   esc: leave unchanged
+```
+
+- The first box is there for `claude` ("Enable claude.ai connectors") and
+  `codex` ("Enable ChatGPT apps") only. Ticked, the agent loads connectors.
+  Leave the second box off and it loads all of them. See
+  [Account connectors](#account-connectors).
+- The second box limits the MCP servers to the ones you tick. Unticked, the
+  project sets no `mcp`, and the agent loads every server it finds. The list
+  of servers, and of connectors when the first box is ticked, shows only while
+  this box is ticked.
+- Entries that the global config's lists already have come first, in orange,
+  as `✓ ... (from global config, always on)`. You cannot untick them, because
+  a project list only adds to the global one. When the global config sets
+  `mcp` at all, the second box is ticked, orange and locked too: a project
+  cannot lift that limit.
+- A server that only the global config defines is a checkbox marked `(from
+  global config)`. A connector the project lists that is not in the saved
+  table is marked `(not in your account's list)`, and a server that is not
+  defined is marked `(not defined under [mcp_servers])`.
+- **Add a server…** opens three fields under the row: a name, a URL or a
+  command, and the *name* of the variable that holds a bearer token (for a
+  URL) or the names of the variables to pass on (for a command), never a
+  secret. Tab and shift+tab move between the fields, enter adds the server,
+  and esc closes the fields. The new server shows as a ticked row.
+- Keys: up and down (or `k` and `j`) move, space ticks, `r` asks the account
+  for the connectors again and reads the server definitions in the config
+  files again, enter saves, esc leaves these settings as they were, and
+  ctrl+c stops ccodolo. A long list scrolls.
+
+Enter with no change leaves the project's file as it was.
+
+The connector rows come from the project's saved table. With `--reconfigure`
+the screen reads the table from your account each time it opens: ccodolo
+builds the image first, then asks the agent while the screen is open, and the
+connector rows show `loading.` until the answer comes. A new project has no
+login yet, so it has no connectors to choose from: the screen says to log in
+to the agent in a session, then run `ccodolo --project <name> --reconfigure`.
 
 ### Examples
 
@@ -655,6 +730,10 @@ env_vars = ["AWS_PROFILE"]
 | Not set | MCP loading is unchanged |
 | `[]` | No servers |
 | `["a", "b"]` | Only these servers |
+
+Servers that are part of the agent itself are not limited. In Claude Code,
+`easel` and `claude-artifacts` still load with `mcp = []`: see
+[Account connectors](#account-connectors).
 
 A server has either `command` (it runs in the container) or `url` (a
 streamable HTTP address). These fields exist:
