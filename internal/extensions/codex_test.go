@@ -204,3 +204,26 @@ func TestCodexIgnoresNestedRepoConfig(t *testing.T) {
 		t.Errorf("args = %v", l.Args)
 	}
 }
+
+// A plugin the repository's .codex/config.toml enables loads its servers
+// too, so the notice names it, once, next to the project's own.
+func TestCodexPluginsNoticeNamesRepositoryPlugins(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "project", ".codex/config.toml", "[plugins.\"p1@mk\"]\nenabled = true\n")
+	f.write(t, "repo", ".codex/config.toml", "[plugins.\"p1@mk\"]\nenabled = true\n\n[plugins.\"p9@other\"]\nenabled = true\n\n[plugins.\"off@mk\"]\nenabled = false\n")
+	l := f.plan(t, agent.Codex, codexCfg([]string{"local"}, nil, nil))
+	if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "codex plugins p1@mk, p9@other are enabled") || strings.Contains(l.Notices[0], "off@mk") {
+		t.Errorf("notices = %v", l.Notices)
+	}
+	// Only the repository enables one.
+	g := newFixture(t)
+	g.write(t, "repo", ".codex/config.toml", "[plugins.\"p9@other\"]\nenabled = true\n")
+	l = g.plan(t, agent.Codex, codexCfg([]string{"local"}, nil, nil))
+	if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "codex plugins p9@other are enabled") {
+		t.Errorf("notices = %v", l.Notices)
+	}
+	// plugins set: no notice.
+	if l := g.plan(t, agent.Codex, codexCfg([]string{"local"}, []string{"p9@other"}, nil)); len(l.Notices) != 0 {
+		t.Errorf("notices = %v", l.Notices)
+	}
+}

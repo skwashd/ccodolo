@@ -71,9 +71,21 @@ func planCopilot(in *input) (Launch, error) {
 		}
 	}
 
-	installed, err := copilotInstalledPlugins(copilotDir)
-	if err != nil {
-		return Launch{}, err
+	// Only mcp and plugins need the installed plugins. A project that sets
+	// neither launches whatever its config.json holds.
+	var installed map[string]string
+	if cfg.MCP != nil || cfg.Plugins != nil {
+		var err error
+		if installed, err = copilotInstalledPlugins(copilotDir); err != nil {
+			return Launch{}, err
+		}
+	}
+	var enabled map[string]string
+	if cfg.Plugins == nil && cfg.MCP != nil {
+		var err error
+		if enabled, err = copilotEnabledPlugins(copilotDir, in.workdir, installed); err != nil {
+			return Launch{}, err
+		}
 	}
 	switch {
 	case cfg.Plugins != nil:
@@ -86,8 +98,8 @@ func planCopilot(in *input) (Launch, error) {
 			}
 			l.Args = append(l.Args, "--plugin-dir="+dir)
 		}
-	case cfg.MCP != nil && len(installed) > 0:
-		l.Notices = append(l.Notices, fmt.Sprintf("copilot plugins %s are installed and load their own MCP servers, which mcp does not limit. Set plugins to choose which ones load", joinSorted(installed)))
+	case len(enabled) > 0:
+		l.Notices = append(l.Notices, fmt.Sprintf("copilot plugins %s are installed or enabled and load their own MCP servers, which mcp does not limit. Set plugins to choose which ones load", joinSorted(enabled)))
 	}
 	return l, nil
 }
@@ -206,6 +218,53 @@ func copilotInstalledPlugins(copilotDir string) (map[string]string, error) {
 			name += "@" + mk
 		}
 		out[name] = dir
+	}
+	return out, nil
+}
+
+// copilotSettingsFiles lists the files Copilot reads enabledPlugins from,
+// checked against the pinned CLI with a marketplace plugin: the user's
+// settings.json in the agent's own directory, and the repository's
+// .github/copilot/settings.json, .github/copilot/settings.local.json,
+// .claude/settings.json and .claude/settings.local.json. It does not read
+// enabledPlugins from the agent's config.json or from ~/.claude.
+func copilotSettingsFiles(copilotDir, workdir string) []string {
+	return []string{
+		filepath.Join(copilotDir, "settings.json"),
+		filepath.Join(workdir, ".github", "copilot", "settings.json"),
+		filepath.Join(workdir, ".github", "copilot", "settings.local.json"),
+		filepath.Join(workdir, ".claude", "settings.json"),
+		filepath.Join(workdir, ".claude", "settings.local.json"),
+	}
+}
+
+// copilotEnabledPlugins is what the notice names: the installed plugins, and
+// each plugin that enabledPlugins sets to true in one of the settings files.
+// The value is the source. A file that must be read and cannot be parsed is
+// an error that names it.
+func copilotEnabledPlugins(copilotDir, workdir string, installed map[string]string) (map[string]string, error) {
+	out := maps.Clone(installed)
+	if out == nil {
+		out = make(map[string]string)
+	}
+	for _, path := range copilotSettingsFiles(copilotDir, workdir) {
+		doc, err := readOptionalJSONC(path)
+		if err != nil {
+			return nil, err
+		}
+		// Another type is not a list of plugins to Copilot either.
+		plugins, _ := doc["enabledPlugins"].(map[string]any)
+		for name, v := range plugins {
+			if v != true {
+				continue
+			}
+			if err := checkNameChars(path, name); err != nil {
+				return nil, err
+			}
+			if _, seen := out[name]; !seen {
+				out[name] = path
+			}
+		}
 	}
 	return out, nil
 }

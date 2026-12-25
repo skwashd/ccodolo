@@ -216,3 +216,80 @@ func TestCopilotNamesGiveOneNotice(t *testing.T) {
 		}
 	}
 }
+
+// Copilot also loads the plugins that enabledPlugins turns on in its settings
+// files (the form a marketplace install uses), so the notice names them. Each
+// source is checked against the pinned CLI by hand: see copilotSettingsFiles.
+func TestCopilotNoticeNamesEnabledPluginsFromEachSettingsFile(t *testing.T) {
+	for _, tc := range []struct{ base, rel string }{
+		{"project", ".copilot/settings.json"},
+		{"repo", ".github/copilot/settings.json"},
+		{"repo", ".github/copilot/settings.local.json"},
+		{"repo", ".claude/settings.json"},
+		{"repo", ".claude/settings.local.json"},
+	} {
+		f := newFixture(t)
+		f.write(t, tc.base, tc.rel, "{\n  // comment\n  \"enabledPlugins\": {\"p5@mk\": true, \"off@mk\": false, \"str@mk\": \"true\"},\n}")
+		l := f.plan(t, agent.Copilot, copilotCfg([]string{"local"}, nil, nil))
+		if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "copilot plugins p5@mk are installed or enabled") || strings.Contains(l.Notices[0], "off@mk") || strings.Contains(l.Notices[0], "str@mk") {
+			t.Errorf("%s: notices = %v", tc.rel, l.Notices)
+		}
+		// plugins set: no notice. mcp unset: no notice.
+		if l := f.plan(t, agent.Copilot, copilotCfg([]string{"local"}, []string{}, nil)); len(l.Notices) != 0 {
+			t.Errorf("%s: plugins set: notices = %v", tc.rel, l.Notices)
+		}
+		if l := f.plan(t, agent.Copilot, copilotCfg(nil, nil, nil)); len(l.Notices) != 0 {
+			t.Errorf("%s: mcp unset: notices = %v", tc.rel, l.Notices)
+		}
+	}
+}
+
+func TestCopilotNoticeJoinsInstalledAndEnabledPlugins(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "project", ".copilot/config.json", copilotPluginsJSON)
+	f.write(t, "project", ".copilot/settings.json", `{"enabledPlugins":{"p1@mk":true,"p7@mk":true}}`)
+	f.write(t, "repo", ".claude/settings.json", `{"enabledPlugins":{"p8@mk":true}}`)
+	l := f.plan(t, agent.Copilot, copilotCfg([]string{"local"}, nil, nil))
+	if len(l.Notices) != 1 || !strings.Contains(l.Notices[0], "copilot plugins direct, p1@mk, p2@mk, p7@mk, p8@mk are installed or enabled") {
+		t.Errorf("notices = %v", l.Notices)
+	}
+}
+
+// The agent's config.json and a wrong-typed value name nothing.
+func TestCopilotNoticeIgnoresWhatCopilotDoesNotRead(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "project", ".copilot/config.json", `{"enabledPlugins":{"p5@mk":true}}`)
+	f.write(t, "repo", ".claude/settings.json", `{"enabledPlugins":["p6@mk"]}`)
+	if l := f.plan(t, agent.Copilot, copilotCfg([]string{"local"}, nil, nil)); len(l.Notices) != 0 {
+		t.Errorf("notices = %v", l.Notices)
+	}
+}
+
+func TestCopilotUnparsableSettingsFileNamesItWithoutEchoing(t *testing.T) {
+	const secret = "ghp_secretvalue123"
+	for _, tc := range []struct{ base, rel string }{
+		{"project", ".copilot/settings.json"},
+		{"repo", ".github/copilot/settings.json"},
+		{"repo", ".claude/settings.local.json"},
+	} {
+		f := newFixture(t)
+		path := f.write(t, tc.base, tc.rel, `{"token": "`+secret+`" "broken"`)
+		_, err := Plan(agent.Copilot, copilotCfg([]string{"local"}, nil, nil), f.project, f.workdir)
+		if err == nil || !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: err = %v", tc.rel, err)
+		}
+	}
+}
+
+// A project that sets neither mcp nor plugins launches whatever its
+// config.json holds: the file is not read.
+func TestCopilotNothingSetDoesNotReadConfigJSON(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "project", ".copilot/config.json", `{"installedPlugins": [`)
+	if _, err := Plan(agent.Copilot, &config.Config{Agent: "copilot"}, f.project, f.workdir); err != nil {
+		t.Errorf("nothing set: %v", err)
+	}
+	if _, err := Plan(agent.Copilot, &config.Config{Agent: "copilot", MCP: []string{}}, f.project, f.workdir); err == nil {
+		t.Error("with mcp set the file must be read, and it does not parse")
+	}
+}

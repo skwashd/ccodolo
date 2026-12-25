@@ -112,7 +112,7 @@ func planCodex(in *input) (Launch, error) {
 			}
 			pluginArgs = codexRepoPluginArgs(repo, listed, append(slices.Clone(inConfig), installed...))
 		}
-	} else if enabled := codexEnabledPlugins(current); len(enabled) > 0 && cfg.MCP != nil {
+	} else if enabled := codexNoticePlugins(current, repo); len(enabled) > 0 && cfg.MCP != nil {
 		l.Notices = append(l.Notices, fmt.Sprintf("codex plugins %s are enabled and load their own MCP servers, which mcp does not limit. Set plugins to choose which ones load", strings.Join(enabled, ", ")))
 	}
 
@@ -254,6 +254,20 @@ func codexInstalledPlugins(codexDir string) []string {
 			if p.IsDir() {
 				out = append(out, p.Name()+"@"+m.Name())
 			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// codexNoticePlugins is the plugins the notice names: those the project's
+// config enables and those the repository's .codex/config.toml enables, each
+// once. repo is read when mcp or plugins is set, and the notice needs mcp.
+func codexNoticePlugins(current, repo map[string]any) []string {
+	out := codexEnabledPlugins(current)
+	for _, n := range codexEnabledPlugins(repo) {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
 		}
 	}
 	slices.Sort(out)
