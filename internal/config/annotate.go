@@ -29,6 +29,12 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writeScalar(&b, "memory", global.Memory, project.Memory, merged.Memory, "")
 	writeOptional(&b, "cpus", global.CPUs, project.CPUs, merged.CPUs)
 	writeOptional(&b, "tmux", global.Tmux, project.Tmux, merged.Tmux)
+	writeNameList(&b, "ports", global.Ports, project.Ports, merged.Ports, func(i int) StepOrigin {
+		if slices.Contains(project.Ports, merged.Ports[i]) {
+			return OriginProject
+		}
+		return OriginGlobal
+	})
 	writePassthrough(&b, global, merged)
 	writeNameList(&b, "mcp", global.MCP, project.MCP, merged.MCP, merged.MCPOrigin)
 	writeNameList(&b, "plugins", global.Plugins, project.Plugins, merged.Plugins, merged.PluginOrigin)
@@ -94,7 +100,7 @@ func writePassthrough(b *strings.Builder, global, merged *Config) {
 	b.WriteString("]\n")
 }
 
-// writeNameList writes the mcp or plugins list. A list that is present but
+// writeNameList writes the mcp, plugins or ports list. A list that is present but
 // empty is written as [], since it means "none", not "unchanged".
 func writeNameList(b *strings.Builder, key string, global, project, merged []string, origin func(int) StepOrigin) {
 	if merged == nil {

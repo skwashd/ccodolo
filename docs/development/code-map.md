@@ -40,6 +40,7 @@ ccodolo/
 │   │   ├── config.go                # TOML struct, Load/Save, merge, validate
 │   │   ├── config_test.go
 │   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
+│   │   ├── ports.go                 # Port parsing, validation and merge
 │   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
 │   │   └── migrate_test.go
 │   ├── dashboard/                   # `ccodolo dashboard` TUI (bubbletea)
@@ -61,7 +62,7 @@ ccodolo/
 │   │   ├── hash_test.go
 │   │   ├── hooks.go                 # Host-side startup-hook pre-flight warning
 │   │   ├── hooks_test.go
-│   │   ├── limits.go                # Hardening flags, CPU limit
+│   │   ├── limits.go                # Hardening flags, CPU limit, published ports
 │   │   ├── lookup.go                # Lookup: one non-interactive run of the project's image (argv, stdin kept open until answered, timeout)
 │   │   ├── lookup_test.go
 │   │   ├── run.go                   # docker run / docker exec argv (--mount binds, env, secrets, TERM defaults), mergeEnv

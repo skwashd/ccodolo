@@ -345,6 +345,12 @@ func runArgs(
 	args = append(args, cpuArgs(cpus)...)
 	args = append(args, hardeningArgs(rt)...)
 
+	ports, err := portArgs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, ports...)
+
 	// Container name.
 	args = append(args, "--name", containerName)
 

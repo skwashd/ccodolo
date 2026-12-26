@@ -30,6 +30,10 @@ type Config struct {
 	Environment     map[string]string `toml:"environment"`
 	PassthroughVars []string          `toml:"passthrough_vars"`
 
+	// Ports lists the container ports to publish on the host's loopback
+	// address. Nil and empty differ, as they do for MCP: see mergePorts.
+	Ports []string `toml:"ports"`
+
 	// MCP and Plugins name the servers and plugins the agent may load. Nil
 	// (key absent) leaves loading unchanged; an empty list allows none. They
 	// carry no omitempty, and nil stays distinct from empty through Merge,
@@ -448,6 +452,7 @@ func Save(cfg *Config, path string) error {
 // - memory: project overrides global
 // - cpus: project overrides global
 // - tmux: project overrides global (unset in both means enabled)
+// - ports: see mergePorts in ports.go
 // - tools: union (deduplicated by name; project version overrides)
 // - build.custom_steps: concatenated (global first, then project)
 // - build.root_steps: concatenated (global first, then project)
@@ -490,6 +495,8 @@ func Merge(global, project *Config) *Config {
 	if project.CPUs != nil {
 		result.CPUs = project.CPUs
 	}
+
+	result.Ports = mergePorts(global.Ports, project.Ports)
 
 	// Tools: union; project version overrides global.
 	result.Tools = make(map[string]string)
@@ -631,6 +638,10 @@ func Validate(cfg *Config) error {
 
 	if cfg.CPUs != nil && *cfg.CPUs < 1 {
 		return fmt.Errorf("invalid cpus %d: must be a whole number, 1 or more", *cfg.CPUs)
+	}
+
+	if err := validatePorts(cfg.Ports); err != nil {
+		return err
 	}
 
 	for name := range cfg.Tools {

@@ -17,6 +17,7 @@ agent = "claude"
 # memory = "8g"      # container memory limit; unset means no limit (docker) or 4g (apple)
 # cpus = 4           # CPU limit; the default is 2
 # tmux = false       # run the agent directly instead of in a detachable tmux session
+# ports = ["3000", "8081:8080"]  # publish container ports on localhost
 passthrough_vars = [
     "GITHUB_TOKEN",
     "AWS_SECRET_ACCESS_KEY",
@@ -78,7 +79,7 @@ and names the file.
 - `agent`: [Agent Support](agent-support.md) and [Authentication](authentication.md)
 - `[tools]`: [Dev Tools](dev-tools.md)
 - `[build]`: [Image Builds](image-builds.md#custom-build-steps)
-- `passthrough_vars`, `[environment]`, `[[volumes]]`, `memory`, `cpus`, `runtime`: this page
+- `passthrough_vars`, `[environment]`, `[[volumes]]`, `ports`, `memory`, `cpus`, `runtime`: this page
 - `tmux`: [Sessions and Dashboard](sessions.md)
 - `[secrets]`: [Secrets](secrets.md)
 - `mcp`, `[mcp_servers]`: [MCP Servers](mcp-servers.md)
@@ -93,6 +94,7 @@ and names the file.
 | `runtime` | Project overrides global |
 | `memory` | Project overrides global |
 | `cpus` | Project overrides global |
+| `ports` | Union, global entries first. A project entry replaces a global one with the same host or container port. A project list that is present but empty (`ports = []`) turns the global entries off. |
 | `tmux` | Project overrides global |
 | `tools` | Union, deduplicated by name. Project version overrides. |
 | `build.root_steps` | Concatenated (global first, then project) |
@@ -140,6 +142,36 @@ A `[[volumes]]` host path must already exist; ccodolo does not create an
 empty directory for it. With the Docker runtime neither path may contain a
 comma or a double quote, which the `--mount` syntax cannot express. ccodolo
 checks both before it builds the image.
+
+## Ports
+
+`ports` publishes container ports on the host, so you can open the agent's
+dev server in your browser:
+
+```toml
+ports = ["1234", "1235:1234"]
+```
+
+- `"1234"` makes port 1234 in the container answer on `127.0.0.1:1234`.
+- `"1235:1234"` makes the same container port answer on `127.0.0.1:1235`. The
+  host port comes first, as in Docker.
+
+Ports are TCP, and always bound to `127.0.0.1`. An entry cannot name another
+address, so nothing else on your network can connect. There is one exception:
+Docker Engine on Linux before 28.0.0 lets hosts on the same network segment
+reach ports published to localhost. Upgrade if you use one on a shared
+network.
+
+The server in the container must listen on `0.0.0.0`, not on `localhost`. Many
+dev servers listen on `localhost` by default and need a flag, for example
+`vite --host 0.0.0.0`.
+
+Two containers cannot use the same host port. A second session of the same
+project fails to start with "port is already allocated". Ports are set when a
+container starts, so a change needs a new session.
+
+`ports` is a top level key. It must appear *before* any `[table]` header, or
+TOML scopes it inside that table.
 
 ## Container Memory
 

@@ -31,6 +31,7 @@ runs six agents:
 - A say in what the agent loads: MCP servers, plugins and account connectors,
   set per project.
 - Secrets fetched from 1Password at launch and never written to a file.
+- Dev server ports published on localhost, and nowhere else.
 - Linux, macOS and Windows. Docker by default, or Apple's `container` CLI if
   you like your runtimes experimental.
 

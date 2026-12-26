@@ -48,6 +48,20 @@ func cpuArgs(cpus int) []string {
 	return []string{"--cpus", strconv.Itoa(cpus)}
 }
 
+// portArgs returns a --publish flag for each entry of ports, always on the
+// loopback address: a bare port would listen on every interface.
+func portArgs(cfg *config.Config) ([]string, error) {
+	var args []string
+	for _, entry := range cfg.Ports {
+		p, err := config.ParsePort(entry)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--publish", fmt.Sprintf("127.0.0.1:%d:%d", p.Host, p.Container))
+	}
+	return args, nil
+}
+
 // CPULimit returns the CPU limit for a container. A configured value is used
 // as it is, and the engine refuses one it cannot give. The default must never
 // stop a launch, so it shrinks to fit a one core engine, and it is dropped,

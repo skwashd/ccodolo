@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/skwashd/ccodolo/internal/config"
@@ -31,5 +32,16 @@ func TestCPULimitConfiguredWins(t *testing.T) {
 	}
 	if got := CPULimit(RuntimeApple, &config.Config{}, t.Output()); got != defaultCPUs {
 		t.Errorf("apple default: got %d, want %d", got, defaultCPUs)
+	}
+}
+
+func TestPortArgsBindLoopback(t *testing.T) {
+	got, err := portArgs(&config.Config{Ports: []string{"1234", "1235:1234"}})
+	want := []string{"--publish", "127.0.0.1:1234:1234", "--publish", "127.0.0.1:1235:1234"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %q, %v; want %q", got, err, want)
+	}
+	if _, err := portArgs(&config.Config{Ports: []string{"0.0.0.0:1:1"}}); err == nil {
+		t.Error("an address must be an error")
 	}
 }
