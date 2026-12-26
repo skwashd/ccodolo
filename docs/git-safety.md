@@ -100,3 +100,53 @@ git config --global diff.ignoreSubmodules dirty
 
 If you do not trust what the agent was working on, do not run git on the host
 in that directory. Push from the container, and fetch into another clone.
+
+## CI Pipelines
+
+The agent can edit your pipeline files, on purpose. Fixing CI is ordinary
+work, and ccodolo does not know which forge you use or where it keeps its
+pipelines.
+
+A pipeline runs with whatever your forge gives it: deploy keys, cloud roles,
+package tokens. So a changed pipeline can reach things that the container
+never could. If the agent has a token that can push, the pipeline can run
+before you have read it.
+
+- Read every change to pipeline files, and to the scripts they call, before
+  it is pushed. `.github/`, `.gitlab-ci.yml`, `.circleci/`,
+  `bitbucket-pipelines.yml`, `Jenkinsfile` and `buildspec.yml` are the usual
+  places.
+- Give the agent a token that cannot change pipelines, if your forge has one.
+  A GitHub token without the workflow permission cannot push a change to
+  `.github/workflows/`.
+- Protect your main branch, and require a review for pipeline files.
+- Keep deploy credentials behind an approval step or a protected environment,
+  so a pipeline on a branch cannot use them.
+
+## Editor and Project Files
+
+Your editor and your shell also run things they find in the working
+directory. The agent can edit all of these:
+
+- `.vscode/tasks.json` can hold a task that runs when the folder opens.
+  `.vscode/settings.json` can name the programs that extensions start.
+- `.idea/` holds run configurations.
+- `.devcontainer/` holds commands that run on your host before the container
+  starts (`initializeCommand`).
+- `.envrc` and `mise.toml` run or set things when you enter the directory.
+- `package.json` scripts, a `Makefile` and a `conftest.py` run when you
+  install, build or test on the host.
+
+What helps:
+
+- Leave your editor's workspace trust feature on, and open an agent's work in
+  restricted mode until you have read the changes.
+- Build and test in the container, not on the host.
+- Read the changes to these files first:
+
+```bash
+git diff -- .vscode .idea .devcontainer .envrc mise.toml package.json Makefile
+git status --short --ignored
+```
+
+The second command matters. An ignored or untracked file is in no diff.

@@ -29,8 +29,8 @@ does not keep anything in the container away from the agent.
 - **Anything you put in the container.** The agent can read every file you
   mount and every variable you pass. The next section has the detail.
 - **The working directory.** It is mounted writable. That is the point. Your
-  host can later run what the agent wrote there: see
-  [What the Agent Can Leave Behind](git-safety.md).
+  host can later run what the agent wrote there, through git, your editor or
+  your CI service: see [What the Agent Can Leave Behind](git-safety.md).
 - **Against a container escape.** The boundary is the container runtime's.
   [Container Hardening](#container-hardening) lists what ccodolo adds.
 - **The network.** The container can reach anything your host can.

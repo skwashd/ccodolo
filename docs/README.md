@@ -21,7 +21,7 @@ Each page covers one topic and stands on its own. Start with the
 - [Image Builds](image-builds.md): how an image is put together, custom build steps, shells
 - [Projects](projects.md): what is in a project directory, the common directory, templates
 - [Git Worktrees](git-worktrees.md): where to put worktrees so they survive the container
-- [What the Agent Can Leave Behind](git-safety.md): `protect_git`, what it covers, and how the agent can still get your host to run something
+- [What the Agent Can Leave Behind](git-safety.md): `protect_git`, and the git, CI and editor files to read before your host runs them
 
 ## Limiting What the Agent Loads
 
