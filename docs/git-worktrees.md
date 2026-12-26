@@ -55,3 +55,7 @@ linked worktree, and restores the relative `.git` pointer that
 Do **not** run `git worktree prune` on the host before repairing — git
 would treat the worktrees that hold container paths as missing and discard their
 metadata. Files under `.worktrees/` are never deleted by any of this.
+
+**Be careful with git in a worktree the agent used.** ccodolo protects the main
+repository's config and hooks, but the agent can change where a worktree's
+`.git` file points: see [What the Agent Can Leave Behind](git-safety.md).

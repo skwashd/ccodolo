@@ -590,6 +590,10 @@ var mergeTable = []mergeRow{
 		expect(t, "cpus", *config.Merge(&config.Config{CPUs: &two}, &config.Config{CPUs: &four}).CPUs, 4)
 		expect(t, "cpus kept", *config.Merge(&config.Config{CPUs: &two}, &config.Config{}).CPUs, 2)
 	}},
+	{"`protect_git`", "Project overrides global", func(t *testing.T) {
+		expect(t, "protect_git", config.Merge(&config.Config{ProtectGit: bp(false)}, &config.Config{ProtectGit: bp(true)}).GitProtected(), true)
+		expect(t, "protect_git unset", config.Merge(&config.Config{}, &config.Config{}).GitProtected(), true)
+	}},
 	{"`ports`", "Union, global entries first. A project entry replaces a global one with the same host or container port. A project list that is present but empty", func(t *testing.T) {
 		merge := func(g, p []string) []string {
 			return config.Merge(&config.Config{Ports: g}, &config.Config{Ports: p}).Ports

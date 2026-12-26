@@ -29,6 +29,7 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writeScalar(&b, "memory", global.Memory, project.Memory, merged.Memory, "")
 	writeOptional(&b, "cpus", global.CPUs, project.CPUs, merged.CPUs)
 	writeOptional(&b, "tmux", global.Tmux, project.Tmux, merged.Tmux)
+	writeOptional(&b, "protect_git", global.ProtectGit, project.ProtectGit, merged.ProtectGit)
 	writeNameList(&b, "ports", global.Ports, project.Ports, merged.Ports, func(i int) StepOrigin {
 		if slices.Contains(project.Ports, merged.Ports[i]) {
 			return OriginProject

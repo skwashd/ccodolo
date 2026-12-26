@@ -437,6 +437,11 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if err := docker.CheckMounts(rt, cfg, workdir, projectPath); err != nil {
 		return err
 	}
+	if !flagBuildOnly {
+		if n := docker.GitGuardNotice(cfg, workdir); n != "" {
+			fmt.Fprintln(os.Stderr, "Note:", n)
+		}
+	}
 
 	// Build image.
 	imageTag, err := dockerBuild(rt, cfg, flagProject, projectPath, flagRebuild)

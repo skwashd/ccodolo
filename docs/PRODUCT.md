@@ -41,6 +41,10 @@ ccodolo reads the agent config files in your repository. It does not change
 them. What it has to change goes in the agent's arguments, in the project
 directory under `~/.ccodolo`, or in a mount over the file.
 
+There is one exception. ccodolo creates `.git/hooks`, empty, when a repository
+has none, so there is something to mount read only: see
+[What the Agent Can Leave Behind](git-safety.md).
+
 ### Say What Is Tested
 
 The agents release often enough that a job checks for new versions every

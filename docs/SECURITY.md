@@ -18,6 +18,9 @@ does not keep anything in the container away from the agent.
   `[environment]`, or fetch it with `[secrets]`.
 - **Other projects.** Each project has its own agent config, logins and shell
   history. One project does not see another's.
+- **Git's own hooks and config.** `.git/hooks` and `.git/config` are read
+  only, because git on your host runs commands from them: see
+  [What the Agent Can Leave Behind](git-safety.md).
 - **Your account's integrations.** Account connectors are off until you turn
   them on: see [Account Connectors](account-connectors.md).
 
@@ -25,7 +28,9 @@ does not keep anything in the container away from the agent.
 
 - **Anything you put in the container.** The agent can read every file you
   mount and every variable you pass. The next section has the detail.
-- **The working directory.** It is mounted writable. That is the point.
+- **The working directory.** It is mounted writable. That is the point. Your
+  host can later run what the agent wrote there: see
+  [What the Agent Can Leave Behind](git-safety.md).
 - **Against a container escape.** The boundary is the container runtime's.
   [Container Hardening](#container-hardening) lists what ccodolo adds.
 - **The network.** The container can reach anything your host can.

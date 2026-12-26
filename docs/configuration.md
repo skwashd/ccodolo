@@ -17,6 +17,7 @@ agent = "claude"
 # memory = "8g"      # container memory limit; unset means no limit (docker) or 4g (apple)
 # cpus = 4           # CPU limit; the default is 2
 # tmux = false       # run the agent directly instead of in a detachable tmux session
+# protect_git = false  # let the agent change .git/hooks and .git/config
 # ports = ["3000", "8081:8080"]  # publish container ports on localhost
 passthrough_vars = [
     "GITHUB_TOKEN",
@@ -80,6 +81,7 @@ and names the file.
 - `[tools]`: [Dev Tools](dev-tools.md)
 - `[build]`: [Image Builds](image-builds.md#custom-build-steps)
 - `passthrough_vars`, `[environment]`, `[[volumes]]`, `ports`, `memory`, `cpus`, `runtime`: this page
+- `protect_git`: [What the Agent Can Leave Behind](git-safety.md)
 - `tmux`: [Sessions and Dashboard](sessions.md)
 - `[secrets]`: [Secrets](secrets.md)
 - `mcp`, `[mcp_servers]`: [MCP Servers](mcp-servers.md)
@@ -94,6 +96,7 @@ and names the file.
 | `runtime` | Project overrides global |
 | `memory` | Project overrides global |
 | `cpus` | Project overrides global |
+| `protect_git` | Project overrides global |
 | `ports` | Union, global entries first. A project entry replaces a global one with the same host or container port. A project list that is present but empty (`ports = []`) turns the global entries off. |
 | `tmux` | Project overrides global |
 | `tools` | Union, deduplicated by name. Project version overrides. |

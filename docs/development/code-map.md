@@ -58,6 +58,7 @@ ccodolo/
 │   │   ├── dockerfile_test.go
 │   │   ├── exec_unix.go             # execCLI: replace the process via execve (see Architecture Notes)
 │   │   ├── exec_windows.go          # execCLI: child process with inherited console (no execve on Windows)
+│   │   ├── gitguard.go              # Read only mounts of .git/hooks and .git/config, notice about hooks the agent can change
 │   │   ├── hash.go                  # SHA-256 image tag computation
 │   │   ├── hash_test.go
 │   │   ├── hooks.go                 # Host-side startup-hook pre-flight warning

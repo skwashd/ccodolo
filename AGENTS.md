@@ -49,6 +49,7 @@ Each of these has a reason, and the linked page gives it.
 - Do not change the trap and background `wait` shape of `embedded/scripts/session.sh`, call tmux from the host without `-f /etc/ccodolo/tmux.conf`, or remove the fallback that finds containers from before the labels. [Design](docs/DESIGN.md#sessions)
 - Do not put a secret's value in argv, a file, `os.Setenv` or an error message. Functions get names, never values. [Security](docs/SECURITY.md#rules-the-code-keeps)
 - Do not read the environment in `extensions.Plan`, and do not write a file from it. `Apply` writes. [Extensions](docs/development/extensions.md#plan-and-apply)
+- Do not remove the writable mount of `.git` on itself, or mount anything at a path in `.git` that does not exist. [Design](docs/DESIGN.md#the-git-mounts)
 - Do not edit a file in the user's repository. [Product](docs/PRODUCT.md#the-repository-is-read-never-edited)
 - Do not add an entitlement to the macOS 1Password build, drop its hardened runtime, give the default build the entitlement, or add a switch that skips the library check. [Secrets build](docs/development/secrets.md#the-one-entitlement)
 - Do not remove `-linkmode=internal` from the macOS 1Password builds. [Secrets build](docs/development/secrets.md#linking-the-macos-build)

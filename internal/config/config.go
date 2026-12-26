@@ -24,6 +24,7 @@ type Config struct {
 	Memory          string            `toml:"memory,omitempty"`
 	CPUs            *int              `toml:"cpus,omitempty"`
 	Tmux            *bool             `toml:"tmux,omitempty"`
+	ProtectGit      *bool             `toml:"protect_git,omitempty"`
 	Tools           map[string]string `toml:"tools"`
 	Build           BuildConfig       `toml:"build"`
 	Volumes         []Volume          `toml:"volumes"`
@@ -159,6 +160,12 @@ func ValidRuntime(name string) bool {
 // means enabled; tmux = false opts out.
 func (cfg *Config) TmuxEnabled() bool {
 	return cfg.Tmux == nil || *cfg.Tmux
+}
+
+// GitProtected reports whether the repository's hooks and config are mounted
+// read only. Unset means they are; protect_git = false opts out.
+func (cfg *Config) GitProtected() bool {
+	return cfg.ProtectGit == nil || *cfg.ProtectGit
 }
 
 // ToolEntry represents a tool selection used internally.
@@ -452,6 +459,7 @@ func Save(cfg *Config, path string) error {
 // - memory: project overrides global
 // - cpus: project overrides global
 // - tmux: project overrides global (unset in both means enabled)
+// - protect_git: project overrides global (unset in both means enabled)
 // - ports: see mergePorts in ports.go
 // - tools: union (deduplicated by name; project version overrides)
 // - build.custom_steps: concatenated (global first, then project)
@@ -494,6 +502,12 @@ func Merge(global, project *Config) *Config {
 	result.CPUs = global.CPUs
 	if project.CPUs != nil {
 		result.CPUs = project.CPUs
+	}
+
+	// ProtectGit: project overrides global.
+	result.ProtectGit = global.ProtectGit
+	if project.ProtectGit != nil {
+		result.ProtectGit = project.ProtectGit
 	}
 
 	result.Ports = mergePorts(global.Ports, project.Ports)

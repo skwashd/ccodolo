@@ -45,6 +45,17 @@ Bind mounts use `--mount type=bind,source=,target=` and not `-v`, because a
 Windows drive letter makes the colon form ambiguous, and both backends accept
 the same keys.
 
+## The Git Mounts
+
+`.git` is mounted on itself, writable, below the read only mounts of
+`.git/config` and `.git/hooks`. It looks redundant. Without it,
+`mv .git x && git init` gets around the other two, because Linux renames a
+directory that contains mount points but not one that is a mount point.
+
+Do not mount anything at a path in `.git` that does not exist. The runtime
+creates the path on the host first, and an empty `.git/commondir` breaks the
+repository.
+
 ## Two Runtimes
 
 `internal/docker` supports two backends through the `Runtime` enum: `docker`

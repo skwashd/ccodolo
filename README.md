@@ -79,7 +79,9 @@ nothing inside the container from the agent. Whatever you mount or pass in,
 the agent can read and use. Hand over credentials with a narrow scope and a
 short life.
 
-[Security](docs/SECURITY.md) says what is protected and what is not.
+[Security](docs/SECURITY.md) says what is protected and what is not. Read
+[What the Agent Can Leave Behind](docs/git-safety.md) before you run git on an
+agent's work.
 
 ## Documentation
 
@@ -101,6 +103,7 @@ Set it up:
 - [Dev Tools](docs/dev-tools.md) and [Custom Tools](docs/custom-tools.md)
 - [Image Builds](docs/image-builds.md)
 - [Projects](docs/projects.md) and [Git Worktrees](docs/git-worktrees.md)
+- [What the Agent Can Leave Behind](docs/git-safety.md)
 
 Limit what the agent loads:
 
