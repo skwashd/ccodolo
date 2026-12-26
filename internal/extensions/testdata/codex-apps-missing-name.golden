@@ -1,0 +1,4 @@
+args:
+  -c
+  apps={_default={enabled=false},"connector_hubspot"={enabled=true}}
+notice: account connector "Slack" is not in the saved list for codex and stays off. Log in to the agent, then run `ccodolo --project myproject --reconfigure`, which reads the list again

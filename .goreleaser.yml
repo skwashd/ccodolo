@@ -115,10 +115,12 @@ archives:
       - ccodolo-universal
     formats: [tar.gz]
     # Setting files replaces GoReleaser's default list, so keep LICENSE and
-    # README alongside the completions.
+    # README alongside the completions. The README links to docs/, so the
+    # pages it links to ship too.
     files:
       - LICENSE
       - README.md
+      - docs/*.md
       - completions/*
     format_overrides:
       - goos: windows
@@ -132,6 +134,7 @@ archives:
     files:
       - LICENSE
       - README.md
+      - docs/*.md
       - completions/*
     format_overrides:
       - goos: windows

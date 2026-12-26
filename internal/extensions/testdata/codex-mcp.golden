@@ -1,0 +1,25 @@
+args:
+  --disable
+  apps
+  -c
+  mcp_servers={"a.b"={command="ccodolo-disabled",enabled=false},"repo-local"={command="ccodolo-disabled",enabled=false},"repo-remote"={url="http://ccodolo-disabled.invalid",enabled=false}}
+file /.codex/config.toml (exists=true removed=[hand-added]):
+model = "gpt-5"
+
+[mcp_servers]
+[mcp_servers.local]
+args = ["example-server"]
+command = "uvx"
+env_vars = ["AWS_PROFILE"]
+[mcp_servers.local.env]
+MODE = "ro"
+[mcp_servers.remote]
+bearer_token_env_var = "GITHUB_TOKEN"
+url = "https://mcp.example.com/mcp"
+[mcp_servers.remote.env_http_headers]
+X-Api-Key = "API_KEY"
+[mcp_servers.remote.http_headers]
+X-Team = "core"
+
+[tui]
+notifications = true

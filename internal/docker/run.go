@@ -38,8 +38,7 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 	if err != nil {
 		return fmt.Errorf("getting home directory: %w", err)
 	}
-	workdirBase := filepath.Base(workdir)
-	containerWorkspace := fmt.Sprintf("/workspace/%s/%s", project, workdirBase)
+	containerWorkspace := WorkspacePath(project, workdir)
 	name := containerName(project, workdir, time.Now())
 
 	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, secrets.Names(secretVars), extraArgs)
@@ -250,6 +249,69 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 	return nil
 }
 
+// bindMount is one bind mount of a container.
+type bindMount struct {
+	src, dst string
+	readOnly bool
+}
+
+// agentMounts returns the mounts of the agent's own state in the project:
+// its config directory, and the extra files and directories that exist.
+func agentMounts(projectPath string, meta agent.Meta) []bindMount {
+	mounts := []bindMount{
+		{src: filepath.Join(projectPath, meta.ConfigDir), dst: "/home/coder/" + meta.ConfigDir},
+	}
+	for _, f := range meta.ExtraFiles {
+		filePath := filepath.Join(projectPath, f)
+		if _, err := os.Stat(filePath); err == nil {
+			mounts = append(mounts, bindMount{src: filePath, dst: "/home/coder/" + f})
+		}
+	}
+	for _, d := range meta.ExtraDirs {
+		dirPath := filepath.Join(projectPath, d)
+		if info, err := os.Stat(dirPath); err == nil && info.IsDir() {
+			mounts = append(mounts, bindMount{src: dirPath, dst: "/home/coder/" + d})
+		}
+	}
+	return mounts
+}
+
+// memoryArgs returns the --memory flag: the configured size, or the
+// default for the apple runtime, and nothing for docker when unset.
+func memoryArgs(rt Runtime, cfg *config.Config) []string {
+	memory := cfg.Memory
+	if memory == "" && rt == RuntimeApple {
+		memory = defaultAppleMemory
+	}
+	if memory == "" {
+		return nil
+	}
+	return []string{"--memory", memory}
+}
+
+// environmentArgs returns a -e flag for each [environment] entry.
+func environmentArgs(cfg *config.Config) []string {
+	var args []string
+	for k, v := range cfg.Environment {
+		args = append(args, "-e", fmt.Sprintf("%s=%s", k, v))
+	}
+	return args
+}
+
+// passthroughArgs returns a bare -e NAME for each passthrough_vars entry
+// that is set on the host, and warns about the others.
+func passthroughArgs(cfg *config.Config) []string {
+	var args []string
+	for _, name := range cfg.PassthroughVars {
+		if _, ok := os.LookupEnv(name); !ok {
+			fmt.Fprintf(os.Stderr, "Warning: passthrough_vars entry %q is not set on host; skipping\n", name)
+			continue
+		}
+		args = append(args, "-e", name)
+	}
+	return args
+}
+
 // runArgs assembles the argv after the binary name for launching a
 // container. containerName and containerWorkspace are precomputed by Run so
 // this stays deterministic under test (the timestamped name is the only
@@ -278,13 +340,7 @@ func runArgs(
 	// is emitted when memory is unset; the apple runtime boots each container
 	// in its own VM that defaults to 1GB — too small for an agent plus its
 	// toolchain — so that backend always gets an explicit size.
-	memory := cfg.Memory
-	if memory == "" && rt == RuntimeApple {
-		memory = defaultAppleMemory
-	}
-	if memory != "" {
-		args = append(args, "--memory", memory)
-	}
+	args = append(args, memoryArgs(rt, cfg)...)
 
 	// Container name.
 	args = append(args, "--name", containerName)
@@ -297,28 +353,12 @@ func runArgs(
 
 	// Host paths go through filepath.Join so they are native on every
 	// platform; container paths are always Linux paths.
-	type bindMount struct {
-		src, dst string
-		readOnly bool
-	}
 	mounts := []bindMount{
 		{src: workdir, dst: containerWorkspace},
 		{src: filepath.Join(projectPath, "commandhistory"), dst: "/commandhistory"},
 		{src: filepath.Join(projectPath, "common"), dst: "/home/coder/project"},
-		{src: filepath.Join(projectPath, meta.ConfigDir), dst: "/home/coder/" + meta.ConfigDir},
 	}
-	for _, f := range meta.ExtraFiles {
-		filePath := filepath.Join(projectPath, f)
-		if _, err := os.Stat(filePath); err == nil {
-			mounts = append(mounts, bindMount{src: filePath, dst: "/home/coder/" + f})
-		}
-	}
-	for _, d := range meta.ExtraDirs {
-		dirPath := filepath.Join(projectPath, d)
-		if info, err := os.Stat(dirPath); err == nil && info.IsDir() {
-			mounts = append(mounts, bindMount{src: dirPath, dst: "/home/coder/" + d})
-		}
-	}
+	mounts = append(mounts, agentMounts(projectPath, meta)...)
 	for _, v := range cfg.Volumes {
 		hostPath, err := config.ExpandHome(v.Host)
 		if err != nil {
@@ -335,9 +375,7 @@ func runArgs(
 	}
 
 	// Config-defined environment variables.
-	for k, v := range cfg.Environment {
-		args = append(args, "-e", fmt.Sprintf("%s=%s", k, v))
-	}
+	args = append(args, environmentArgs(cfg)...)
 
 	// tmux = false: session.sh execs the agent directly, as before tmux.
 	if !cfg.TmuxEnabled() {
@@ -350,13 +388,7 @@ func runArgs(
 	// https://github.com/apple/container/blob/main/docs/command-reference.md
 	// A bare name keeps the value out of argv, where any local user could
 	// read it with ps.
-	for _, name := range cfg.PassthroughVars {
-		if _, ok := os.LookupEnv(name); !ok {
-			fmt.Fprintf(os.Stderr, "Warning: passthrough_vars entry %q is not set on host; skipping\n", name)
-			continue
-		}
-		args = append(args, "-e", name)
-	}
+	args = append(args, passthroughArgs(cfg)...)
 
 	// Secrets. Run puts each value in the environment handed to the runtime
 	// CLI, which resolves a bare name from there on both runtimes.
@@ -521,4 +553,11 @@ func Exec(rt Runtime, project, workdir string) error {
 	fmt.Fprintf(os.Stderr, "Attaching to container: %s\n", match.ID)
 	setTerminalTitle(project)
 	return execCLI(rt, []string{"exec", "-it", match.ID, "/bin/zsh"}, nil)
+}
+
+// WorkspacePath is where Run mounts the working directory in the container.
+// The covers for Kiro and Antigravity (internal/extensions) mount over files
+// below it.
+func WorkspacePath(project, workdir string) string {
+	return fmt.Sprintf("/workspace/%s/%s", project, filepath.Base(workdir))
 }

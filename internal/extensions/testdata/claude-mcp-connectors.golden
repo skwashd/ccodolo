@@ -1,0 +1,19 @@
+args:
+  --mcp-config=/home/coder/.claude/ccodolo-mcp.json
+  --settings={"deniedMcpServers":[{"serverName":"repo"},{"serverName":"scoped"},{"serverName":"user"}]}
+file /.claude/ccodolo-mcp.json (exists=false removed=[]):
+{
+  "mcpServers": {
+    "local": {
+      "args": [
+        "example-server"
+      ],
+      "command": "uvx",
+      "env": {
+        "AWS_PROFILE": "${AWS_PROFILE}",
+        "MODE": "ro"
+      },
+      "type": "stdio"
+    }
+  }
+}

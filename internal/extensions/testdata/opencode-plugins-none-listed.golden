@@ -1,0 +1,3 @@
+args:
+  --pure
+notice: plugin "other-pkg" is listed in plugins but is not configured for opencode; it is ignored

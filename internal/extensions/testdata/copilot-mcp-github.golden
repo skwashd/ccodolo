@@ -1,0 +1,19 @@
+args:
+  --disable-mcp-server
+  githubiq
+file /.copilot/mcp-config.json (exists=false removed=[]):
+{
+  "mcpServers": {
+    "local": {
+      "args": [
+        "example-server"
+      ],
+      "command": "uvx",
+      "env": {
+        "AWS_PROFILE": "${AWS_PROFILE}",
+        "MODE": "ro"
+      },
+      "type": "local"
+    }
+  }
+}

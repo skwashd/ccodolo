@@ -32,9 +32,11 @@ RUN apt update && apt upgrade -y \
   && dpkg-reconfigure locales \
   && update-locale LANG=en_US.UTF-8 \
   && adduser coder --shell /bin/zsh --disabled-password \
-  && mkdir -p /workspace /home/coder/.local/bin /commandhistory \
+  && mkdir -p /workspace /home/coder/.local/bin /home/coder/.local/share /commandhistory \
   && touch /commandhistory/.bash_history /commandhistory/.zsh_history \
   && chown -R coder:coder /workspace /home/coder /commandhistory
+# ~/.local/share must exist and belong to coder: a bind mount below it (OpenCode's
+# data directory) would otherwise make Docker create the parents as root.
 
 # Bind-mounted files can arrive owned by a uid other than coder's — on
 # Docker Desktop for Windows in particular — and git then refuses to touch

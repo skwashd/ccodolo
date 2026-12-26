@@ -29,11 +29,15 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writeScalar(&b, "memory", global.Memory, project.Memory, merged.Memory, "")
 	writeTmux(&b, global.Tmux, project.Tmux, merged.Tmux)
 	writePassthrough(&b, global, merged)
+	writeNameList(&b, "mcp", global.MCP, project.MCP, merged.MCP, merged.MCPOrigin)
+	writeNameList(&b, "plugins", global.Plugins, project.Plugins, merged.Plugins, merged.PluginOrigin)
+	writeAccountConnectors(&b, global.AccountConnectors, project.AccountConnectors, merged)
 	writeTools(&b, global.Tools, project.Tools, merged.Tools)
 	writeBuild(&b, merged)
 	writeVolumes(&b, global.Volumes, project.Volumes, merged.Volumes)
 	writeEnvironment(&b, global.Environment, merged)
 	writeSecrets(&b, global.Secrets, merged)
+	writeMCPServers(&b, global.MCPServers, project.MCPServers, merged)
 
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -86,6 +90,147 @@ func writePassthrough(b *strings.Builder, global, merged *Config) {
 		writeLine(b, "  ", quote(name)+",", string(origin))
 	}
 	b.WriteString("]\n")
+}
+
+// writeNameList writes the mcp or plugins list. A list that is present but
+// empty is written as [], since it means "none", not "unchanged".
+func writeNameList(b *strings.Builder, key string, global, project, merged []string, origin func(int) StepOrigin) {
+	if merged == nil {
+		return
+	}
+	if len(merged) == 0 {
+		note := string(OriginGlobal)
+		if project != nil {
+			note = string(OriginProject)
+			if len(global) > 0 {
+				note += " (turns off global entries: " + quoteList(global) + ")"
+			}
+		}
+		writeLine(b, "", key+" = []", note)
+		return
+	}
+	b.WriteString(key + " = [\n")
+	for i, name := range merged {
+		writeLine(b, "  ", quote(name)+",", string(origin(i)))
+	}
+	b.WriteString("]\n")
+}
+
+// connectorsText is how a global value reads in an "overrides global" note.
+func connectorsText(c *AccountConnectors) string {
+	if c.IsList() {
+		return "[" + quoteList(c.Names) + "]"
+	}
+	return strconv.FormatBool(c.IsAll())
+}
+
+// writeAccountConnectors writes account_connectors: true or false on one line,
+// a list like writeNameList writes mcp, with the origin of each entry.
+func writeAccountConnectors(b *strings.Builder, global, project *AccountConnectors, merged *Config) {
+	ac := merged.AccountConnectors
+	if ac == nil {
+		return
+	}
+	const key = "account_connectors"
+	note := string(OriginGlobal)
+	if project != nil {
+		note = overrideNote(OriginProject, global != nil, connectorsText(global))
+	}
+	if !ac.IsList() {
+		writeLine(b, "", key+" = "+strconv.FormatBool(ac.IsAll()), note)
+		return
+	}
+	if len(ac.Names) == 0 {
+		if project != nil && global.IsList() && len(global.Names) > 0 {
+			note = string(OriginProject) + " (turns off global entries: " + quoteList(global.Names) + ")"
+		}
+		writeLine(b, "", key+" = []", note)
+		return
+	}
+	// Each entry carries its origin. The first line only says when a project
+	// list replaces a global true or false.
+	if project == nil || global == nil || global.IsList() {
+		note = ""
+	}
+	writeLine(b, "", key+" = [", note)
+	for i, name := range ac.Names {
+		writeLine(b, "  ", quote(name)+",", string(merged.ConnectorOrigin(i)))
+	}
+	b.WriteString("]\n")
+}
+
+// writeMCPServers writes each merged server as a table, with its keys that
+// are not tables first, then its env, headers and env_headers tables.
+func writeMCPServers(b *strings.Builder, global, project map[string]MCPServer, merged *Config) {
+	for _, name := range sortedKeys(merged.MCPServers) {
+		s, o := merged.MCPServers[name], merged.MCPServerFieldOrigins(name)
+		g, inGlobal := global[name]
+		note := ""
+		if p, inProject := project[name]; inGlobal && inProject && startsAfresh(g, p) {
+			note = "project changes command or url: nothing inherited from the global entry"
+		}
+		table := "mcp_servers." + bareOrQuoted(name)
+		b.WriteString("\n")
+		writeLine(b, "", "["+table+"]", note)
+
+		writeServerScalar(b, "command", s.Command, g.Command, o.Command)
+		if s.Args != nil {
+			prev := "[]"
+			if len(g.Args) > 0 {
+				prev = "[" + quoteList(g.Args) + "]"
+			}
+			note := overrideNote(o.Args, o.Args == OriginProject && g.Args != nil, prev)
+			if len(s.Args) == 0 {
+				writeLine(b, "", "args = []", note)
+			} else {
+				writeLine(b, "", "args = [", note)
+				for _, a := range s.Args {
+					writeLine(b, "  ", quote(a)+",", "")
+				}
+				b.WriteString("]\n")
+			}
+		}
+		if len(s.EnvVars) > 0 {
+			b.WriteString("env_vars = [\n")
+			for _, v := range s.EnvVars {
+				writeLine(b, "  ", quote(v)+",", string(o.EnvVars[v]))
+			}
+			b.WriteString("]\n")
+		}
+		writeServerScalar(b, "url", s.URL, g.URL, o.URL)
+		writeServerScalar(b, "bearer_token_env", s.BearerTokenEnv, g.BearerTokenEnv, o.BearerTokenEnv)
+
+		writeServerMap(b, table+".env", s.Env, g.Env, o.Env, false)
+		writeServerMap(b, table+".headers", s.Headers, g.Headers, o.Headers, true)
+		writeServerMap(b, table+".env_headers", s.EnvHeaders, g.EnvHeaders, o.EnvHeaders, true)
+	}
+}
+
+func writeServerScalar(b *strings.Builder, key, merged, global string, origin StepOrigin) {
+	if merged == "" {
+		return
+	}
+	writeLine(b, "", key+" = "+quote(merged), overrideNote(origin, origin == OriginProject && global != "", quote(global)))
+}
+
+// writeServerMap writes one server map as a table. foldCase makes the lookup
+// of the replaced global value ignore case, as Merge does for header names.
+func writeServerMap(b *strings.Builder, table string, merged, global map[string]string, origins map[string]StepOrigin, foldCase bool) {
+	if len(merged) == 0 {
+		return
+	}
+	b.WriteString("\n[" + table + "]\n")
+	for _, k := range sortedKeys(merged) {
+		origin := origins[k]
+		var prev string
+		var had bool
+		for gk, gv := range global {
+			if gk == k || (foldCase && strings.EqualFold(gk, k)) {
+				prev, had = gv, true
+			}
+		}
+		writeLine(b, "", bareOrQuoted(k)+" = "+quote(merged[k]), overrideNote(origin, origin == OriginProject && had, quote(prev)))
+	}
 }
 
 func writeTools(b *strings.Builder, global, project, merged map[string]string) {

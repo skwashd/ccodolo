@@ -1,0 +1,18 @@
+args:
+  --disable
+  apps
+  -c
+  plugins={"p2@mk"={enabled=false},"p3@mk"={enabled=true},"p9@other"={enabled=false}}
+file /.codex/config.toml (exists=true removed=[]):
+[plugins]
+[plugins."p1@mk"]
+enabled = false
+[plugins."p2@mk"]
+enabled = false
+extra = "kept"
+[plugins."p3@mk"]
+enabled = true
+[plugins."p4@mk"]
+enabled = true
+notice: plugin "nope@mk" is listed in plugins but is not installed for codex; it is ignored
+notice: plugin "linear@openai-curated" is listed in plugins but is not installed for codex; it is ignored

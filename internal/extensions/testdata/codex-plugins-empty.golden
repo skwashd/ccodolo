@@ -1,0 +1,5 @@
+args:
+  --disable
+  apps
+  --disable
+  plugins

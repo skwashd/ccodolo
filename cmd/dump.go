@@ -18,6 +18,9 @@ var dumpCmd = &cobra.Command{
 	Short: "Print a project's merged config as TOML",
 	Long: "Prints the config a launch of --project would use: the global\n" +
 		"~/.ccodolo/ccodolo.toml merged with the project's ccodolo.toml.\n" +
+		"Each entry says which file it came from, down to each field of an\n" +
+		"mcp_servers entry and each name in mcp and plugins, and shows the\n" +
+		"value a project entry replaced.\n" +
 		"It does not build an image, start a container or change any file.\n" +
 		"An invalid config is still printed, then reported as an error.",
 	Args: cobra.NoArgs,
@@ -86,7 +89,7 @@ func dumpConfig(w io.Writer, name string) error {
 		return fmt.Errorf("writing config: %w", err)
 	}
 
-	if err := config.Validate(cfg); err != nil {
+	if err := config.ValidateMerged(cfg); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	return nil

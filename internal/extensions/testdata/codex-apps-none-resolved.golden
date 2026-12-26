@@ -1,0 +1,4 @@
+args:
+  --disable
+  apps
+notice: account connector "Slack" is not in the saved list for codex and stays off. Log in to the agent, then run `ccodolo --project myproject --reconfigure`, which reads the list again

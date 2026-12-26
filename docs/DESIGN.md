@@ -1,0 +1,169 @@
+# Design
+
+The decisions in the code that carry weight. Most of them look like something
+you would tidy up. Read the reason first.
+
+What ccodolo is for is in [Product](PRODUCT.md). What it protects is in
+[Security](SECURITY.md). Where the code lives is in the
+[Code Map](development/code-map.md).
+
+## The Shape
+
+`ccodolo` is one cross platform Go binary (Linux, macOS, Windows). It builds
+an image, then hands your terminal to the `docker` or `container` CLI. There
+is no daemon and no service of its own.
+
+Flags are cobra. The agent and tools screens are charmbracelet/huh. The MCP
+configuration screen and the dashboard are bubbletea models, written
+directly, so tests can drive them with key messages.
+
+Each image holds exactly one agent. There is no dispatch script that picks an
+agent at start.
+
+## Handing Over the Terminal
+
+`execCLI` hands the terminal to `docker` or `container`. It is split by build
+tag.
+
+`exec_unix.go` replaces the process with execve. This is load bearing, not a
+style choice: running the CLI as a child with forwarded stdio made agent TUIs
+unresponsive under Ghostty
+([#29](https://github.com/skwashd/ccodolo/issues/29), commit `559c549`). Do
+not "unify" it back to `exec.Command`.
+
+`exec_windows.go` has no execve to use and runs a child. It is the one place
+that class of bug can recur, and CI cannot exercise it, so a real Windows
+launch is part of the release check: see [Testing](development/testing.md).
+
+## Host Paths and Container Paths
+
+They are different things. Container paths are always Linux paths, so inspect
+them with `path`, never `path/filepath`: `filepath.IsAbs("/home/coder")` is
+false on Windows. Host paths go through `filepath`.
+
+Bind mounts use `--mount type=bind,source=,target=` and not `-v`, because a
+Windows drive letter makes the colon form ambiguous, and both backends accept
+the same keys.
+
+## Two Runtimes
+
+`internal/docker` supports two backends through the `Runtime` enum: `docker`
+(the default) and `apple` (experimental, Apple's `container` CLI on macOS 26
+with Apple Silicon, chosen with `runtime = "apple"`).
+
+The apple path cannot run in CI. So backend argv construction stays in pure,
+unit tested functions: `buildArgs`, `runArgs`, `parse*ContainerList`,
+`matchContainer`. Keep new backend logic in that shape.
+
+## Images
+
+The Dockerfile is rendered from `embedded/Dockerfile.tmpl` with
+`text/template`. The layout (multistage `COPY --from`, a `FROM scratch`
+squash, content addressed tags) is described in
+[Image Builds](image-builds.md#image-architecture).
+
+The squash keeps files and drops metadata. Two rules follow:
+
+- `ENV`, `USER`, `WORKDIR` and `ENTRYPOINT` must be declared again after the
+  `FROM scratch` line.
+- Custom steps may only be `RUN`, `COPY` and `ADD`. Any other instruction is
+  lost.
+
+Tool source images are pinned in `internal/tool/tool.go`. Agent versions are
+pinned in `internal/agent/agent.go`.
+
+## Sessions
+
+`embedded/scripts/session.sh` is PID 1 (the startup runner execs it) and runs
+the agent in the `agent` tmux session. What a user sees is in
+[Sessions and Dashboard](sessions.md).
+
+Its trap and background `wait` shape is load bearing. PID 1 has no default
+SIGTERM action, and sh defers traps until a foreground child exits, so a
+foreground wait would make `docker stop` hang until SIGKILL. `validate.yml`
+smoke tests the exit status and the stop latency. That is the only coverage
+the tmux path has.
+
+Every tmux call from the host passes `-f /etc/ccodolo/tmux.conf`. Whichever
+call starts the server decides its config, and Ctrl+] detaching depends on
+it.
+
+Sessions are found by the `ccodolo.*` labels that `runArgs` sets
+(`internal/docker/sessions.go`). Containers from before the labels are
+recovered from the `ccodolo-` name prefix, the `/workspace/<project>/…`
+mount and the image tag. Keep that fallback: those containers can still be
+running.
+
+## The Dashboard
+
+The dashboard must stay cheap on the host. It refreshes every second for as
+long as it is open.
+
+- Long lived `docker stats` and `docker events` streams, not a process per
+  tick.
+- tmux state is read when a session is selected, not per tick.
+- Streams pause during `tea.ExecProcess`.
+
+Attaching runs `docker exec` as a child of the Go process, which is the shape
+behind #29. If a terminal breaks there, the Unix fix is to hand off through
+`execCLI` and exec `ccodolo dashboard` again afterwards.
+
+## Configuration
+
+Two TOML files, global and project, merged at load. The rules are in
+[Configuration](configuration.md#merge-semantics-global--project), and the
+code is in `internal/config/`.
+
+Project isolation is critical. A config, a login or a
+history file must not leak from one project to another. Test for it when you
+touch project setup.
+
+Both shells, zsh and bash, get the same features: see
+[Shell Support](image-builds.md#shell-support).
+
+## Secrets
+
+Secrets providers are opt in at build time: one build tag and one release
+build per provider. The default build has no provider, does not use cgo, and
+must still validate a config that has `[secrets]`.
+
+The detail, including why 1Password is its own build and how the macOS build
+is linked and signed, is in
+[Secrets Providers and the 1Password Build](development/secrets.md).
+
+## MCP Servers, Plugins and Account Connectors
+
+`internal/extensions` turns the three keys into a launch for each agent. Four
+rules hold for every agent:
+
+- `Plan` reads files and changes none. `Apply` runs just before the
+  container starts and does every edit again on the file as it is then.
+- Both get names, never values.
+- Repository files are read, never edited. What they define goes in
+  arguments.
+- An agent that cannot enforce a key stops the launch from its own planner.
+
+Each agent needs its own mechanism. The reasons are in
+[MCP Servers, Plugins and Account Connectors](development/extensions.md) and
+[The MCP Configuration Screen](development/mcp-screen.md).
+
+## The Docs Are Tested
+
+`internal/doccheck` fails when the docs drift from the code:
+
+- a config key that `README.md` and `docs/*.md` never mention;
+- a `toml` block that does not load and validate. A block is one project
+  file, or several when it has `# ~/.ccodolo/...ccodolo.toml` header lines.
+  A fragment gets another fence language;
+- a link to a heading or a file that does not exist, in any page, including
+  `AGENTS.md` and `docs/development/`;
+- a merge, agent support or account connectors table that differs from the
+  table in the test. The account connectors tests run `Plan` for each cell.
+
+`internal/tool/docs_test.go` does the same for the Dev Tools table.
+
+The user docs repeat no pinned agent version. They say "the pinned version",
+and `doccheck` fails when a pin appears in `README.md` or `docs/*.md`. A bump
+PR from `updates.yml` changes only `internal/agent/agent.go`, so a version in
+the docs would fail every bump. The pages under `docs/development/` may name
+the version something was tested on.

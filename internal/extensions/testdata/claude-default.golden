@@ -1,0 +1,6 @@
+args:
+file /.claude/settings.json (exists=false removed=[]):
+{
+  "disableClaudeAiConnectors": true,
+  "syncClaudeAiPlugins": false
+}

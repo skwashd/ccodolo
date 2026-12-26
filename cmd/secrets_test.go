@@ -26,6 +26,12 @@ type launchRecorder struct {
 
 	resolveSources []secrets.Source // what resolve was asked for
 	runVars        []secrets.Var    // what run was given
+	runArgs        []string         // the arguments run was given
+	runCfg         *config.Config   // the config run was given
+	sessions       []docker.Session // returned by the session listing
+	sessionsErr    error
+	listed         int    // how many times sessions were listed
+	onRun          func() // called inside run, before it returns
 }
 
 // setupLaunch points HOME at a temp dir holding an existing project named
@@ -80,13 +86,14 @@ func setupLaunch(t *testing.T, globalToml, projectToml string) (*launchRecorder,
 	flagCreateNew, flagExec, flagRebuild, flagBuildOnly = false, false, false, false
 	flagReconfigure, flagDashboard = false, false
 	flagSecrets, flagNoSecrets = nil, false
+	resetExtFlags(t)
 
 	rec := &launchRecorder{}
 	oldExec, oldBuild, oldRun := dockerExec, dockerBuild, dockerRun
-	oldLookup, oldResolve := secretsLookup, secretsResolve
+	oldLookup, oldResolve, oldList := secretsLookup, secretsResolve, listSessions
 	t.Cleanup(func() {
 		dockerExec, dockerBuild, dockerRun = oldExec, oldBuild, oldRun
-		secretsLookup, secretsResolve = oldLookup, oldResolve
+		secretsLookup, secretsResolve, listSessions = oldLookup, oldResolve, oldList
 	})
 	dockerExec = func(docker.Runtime, string, string) error {
 		rec.calls = append(rec.calls, "exec")
@@ -96,10 +103,17 @@ func setupLaunch(t *testing.T, globalToml, projectToml string) (*launchRecorder,
 		rec.calls = append(rec.calls, "build")
 		return "ccodolo:test", nil
 	}
-	dockerRun = func(_ docker.Runtime, _ *config.Config, _, _, _ string, _ []string, vars []secrets.Var) error {
+	dockerRun = func(_ docker.Runtime, c *config.Config, _, _, _ string, a []string, vars []secrets.Var) error {
 		rec.calls = append(rec.calls, "run")
-		rec.runVars = vars
+		rec.runVars, rec.runArgs, rec.runCfg = vars, a, c
+		if rec.onRun != nil {
+			rec.onRun()
+		}
 		return nil
+	}
+	listSessions = func(context.Context, docker.Runtime) ([]docker.Session, error) {
+		rec.listed++
+		return rec.sessions, rec.sessionsErr
 	}
 	secretsLookup = func(name string) (secrets.Provider, error) {
 		rec.calls = append(rec.calls, "lookup:"+name)

@@ -214,3 +214,40 @@ jobs:
           elapsed=$(( $(date +%s) - start ))
           docker rm "$CID" >/dev/null
           [ "$elapsed" -lt 5 ] || { echo "docker stop took ${elapsed}s: session.sh did not handle SIGTERM"; exit 1; }
+
+  # Starts the real pinned Claude Code, Codex, Copilot CLI and OpenCode against
+  # dummy MCP servers and a fake model endpoint, with the arguments and files
+  # from the real extensions.Plan and Apply. It needs no secrets and no
+  # Docker. A flag that still exists but stops working fails here. The agent
+  # pins live in internal/agent/agent.go, so a bump PR from updates.yml runs
+  # this job (that workflow opens its PRs with a PAT, which starts workflows).
+  #
+  # Kiro and Antigravity need a login and are not pinned, so they are the only
+  # NOT RUN results allowed. Any other NOT RUN fails the job. OpenCode installs
+  # its plugin package from the npm registry on its first start, and
+  # verify.sh waits up to five minutes for that, hence the long limit.
+  agents:
+    name: Real agents
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Run the real agents
+        run: scripts/verify.sh agents --allow-not-run=agents/kiro,agents/antigravity

@@ -1,12 +1,12 @@
 # Custom Tools
 
-You can add your own tools, override a built-in tool, or remove a built-in
+You can add your own tools, override a built in tool, or remove a built in
 tool entirely. Create `~/.ccodolo/custom-tools.json`. ccodolo reads this
 file on every invocation. If the file does not exist, nothing happens. If
 the file exists but fails to parse, ccodolo prints a warning to stderr and
-ignores the file. Your build still proceeds with the built-in catalog.
+ignores the file. Your build still proceeds with the built in catalog.
 
-## File format
+## File Format
 
 ```json
 {
@@ -45,36 +45,36 @@ ignores the file. Your build still proceeds with the built-in catalog.
 }
 ```
 
-Top-level keys:
+Top level keys:
 
 | Key | Type | Description |
 |-----|------|-------------|
 | `tools` | array | Custom tool definitions to add to the catalog. |
-| `ignore` | array of strings | Names of built-in tools to remove from the catalog. |
+| `ignore` | array of strings | Names of built in tools to remove from the catalog. |
 
 Tool entry fields (all snake_case in JSON):
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `name` | yes | Unique identifier. If it matches a built-in, your entry overrides the built-in. |
+| `name` | yes | Unique identifier. If it matches a built in tool, your entry overrides that tool. |
 | `description` | no | Shown in the TUI. |
-| `source_image` | no | Docker image to multi-stage `COPY --from`. Required if any instruction uses `%s`. |
-| `default_tag` | no | Tag for `source_image`, for example `3.13`. If `tag_suffix` is set, ccodolo appends the suffix automatically at render time — store the suffix-free version here. |
-| `tag_suffix` | no | Suffix appended to `default_tag` and to user-supplied versions when pinning, for example `-slim`. |
+| `source_image` | no | Docker image to multistage `COPY --from`. Required if any instruction uses `%s`. |
+| `default_tag` | no | Tag for `source_image`, for example `3.13`. If `tag_suffix` is set, ccodolo appends the suffix automatically at render time — store the version without the suffix here. |
+| `tag_suffix` | no | Suffix appended to `default_tag` and to user supplied versions when pinning, for example `-slim`. |
 | `instructions` | yes, unless `startup_hook` is set | List of Dockerfile lines (`RUN ...`, `COPY --from=%s ...`). Supports the placeholders documented in [Template Placeholders](#template-placeholders) below. |
 | `dependencies` | no | Other tool names to install automatically when this tool is selected. |
 | `path_entries` | no | Paths to prepend to `PATH` in the final image. |
 | `env_vars` | no | Map of environment variables set in the final image. |
-| `update_source` | no | The upstream registry the tool updater queries for new versions (`docker-hub`, `github-releases`, `npm`, `pypi`, `quay`). Leave unset to skip auto-updates for this tool. |
+| `update_source` | no | The upstream registry the tool updater queries for new versions (`docker-hub`, `github-releases`, `npm`, `pypi`, `quay`). Leave unset to skip automatic updates for this tool. |
 | `update_ref` | no | The identifier to query at `update_source`, for example an `owner/repo` for GitHub Releases or a package name for npm/PyPI. |
 | `startup_hook` | no | Shell command run once, inside the container, before the agent launches. See [Startup hooks](#startup-hooks) below. |
-| `startup_hook_vars` | no | Environment variable names that must be present (and non-empty) in the container for `startup_hook` to run. Empty or omitted means the hook runs unconditionally. |
+| `startup_hook_vars` | no | Environment variable names that must be present (and not empty) in the container for `startup_hook` to run. Empty or omitted means the hook runs unconditionally. |
 
 ccodolo parses a `category` field but always discards it. Every custom tool
 appears under the `Custom` category in the TUI, including overrides of
-built-in tools.
+built in tools.
 
-## Adding a tool
+## Adding a Tool
 
 ```json
 {
@@ -90,16 +90,16 @@ built-in tools.
 }
 ```
 
-## Overriding a built-in tool
+## Overriding a Built In Tool
 
-A custom entry whose `name` matches a built-in tool **fully replaces** the
-built-in. The example above pins Python to 3.11 by giving the same name as
-the built-in `python` tool, with a different `default_tag` and matching
+A custom entry whose `name` matches a built in tool **fully replaces** the
+built in tool. The example above pins Python to 3.11 by giving the same name as
+the built in `python` tool, with a different `default_tag` and matching
 `instructions`. ccodolo prints an informational message to stderr
 (`custom-tools.json: overriding built-in tool "python"`), so the override is
 visible in the build output.
 
-## Removing built-in tools
+## Removing Built In Tools
 
 ```json
 { "ignore": ["ruby", "php"] }
@@ -113,11 +113,11 @@ If you ignore a tool that another tool depends on, the build fails at
 resolve time. For example, ignoring `nodejs` while keeping `yarn` produces:
 `tool "yarn" depends on "nodejs": unknown tool "nodejs"`. Either also ignore
 the dependent tool, or supply a custom replacement with the same name as
-the ignored built-in.
+the ignored built in tool.
 
-## Pulling from an internal registry
+## Pulling from an Internal Registry
 
-The `internal-cli` example in the file format above shows the multi-stage
+The `internal-cli` example in the file format above shows the multistage
 pattern:
 
 - Set `source_image` to your private registry image.
@@ -126,7 +126,7 @@ pattern:
 
 ccodolo substitutes `%s` with `source_image:default_tag` at render time.
 
-## Startup hooks
+## Startup Hooks
 
 A tool can declare a `startup_hook`: a shell command run once, inside the
 container, before the agent launches — for example, logging a CLI in with a
@@ -147,8 +147,8 @@ environment variables being present:
 
 If any variable in `startup_hook_vars` is missing or empty in the container,
 ccodolo skips the hook and warns on stderr before launching the agent. If
-`startup_hook_vars` is empty or omitted, the hook always runs. A
-`startup_hook`-only entry (no `instructions`) is valid — use it to
+`startup_hook_vars` is empty or omitted, the hook always runs. An
+entry with only `startup_hook` (no `instructions`) is valid — use it to
 authenticate something already present in the base image.
 
 `startup_hook` is **not** run through the template pass described in
@@ -159,8 +159,8 @@ in a `printf '%s\n' ...` call.
 
 ccodolo does not add passthrough, mounts, or any other plumbing for these
 variables — getting them into the container is still up to
-`passthrough_vars` or `[environment]`. See [README → Startup
-hooks](../README.md#startup-hooks) for the full runtime behavior (where
+`passthrough_vars` or `[environment]`. See [Startup
+Hooks](dev-tools.md#startup-hooks) for the full runtime behaviour (where
 hooks run, failure handling, logging).
 
 ## Template Placeholders
@@ -175,9 +175,9 @@ the tool's resolved tag. The following placeholders are available:
 | `%s` | `source_image:tag` | Classic positional substitution, applied **after** the template pass. Only meaningful inside `COPY --from=%s ...`. Requires `source_image` to be set. |
 | `{{.ImageRef}}` | `source_image:tag` | Same value as `%s`, but usable anywhere in a line, for example in shell interpolation. Requires `source_image` to be set. |
 | `{{.Tag}}` | The full resolved tag, for example `3.13-slim` or `1.5.0` | Use when templating version numbers into `RUN` commands that install or download by version. |
-| `{{.Version}}` | `{{.Tag}}` with `tag_suffix` stripped | Use when only the version number is needed, for example a path or package-name component. Identical to `{{.Tag}}` if `tag_suffix` is unset. |
+| `{{.Version}}` | `{{.Tag}}` with `tag_suffix` stripped | Use when only the version number is needed, for example a path or package name component. Identical to `{{.Tag}}` if `tag_suffix` is unset. |
 
-The resolved tag is `default_tag` by default, or the user-supplied version
+The resolved tag is `default_tag` by default, or the user supplied version
 (passed via `--tools <name>:<version>` on the CLI, or the TUI version
 picker), with `tag_suffix` appended when present. User overrides flow through
 these placeholders automatically, so a tool whose `instructions` use
@@ -218,20 +218,20 @@ custom tool must fetch what it needs over the network, for example with
 `curl`, `wget`, or `apt`. It can also pull the file from a Docker image
 with `COPY --from=`.
 
-If you need a build-time secret or a local file, use `build.custom_steps`
+If you need a build time secret or a local file, use `build.custom_steps`
 instead — see
-[README → Custom Build Steps](../README.md#custom-build-steps).
+[Custom Build Steps](image-builds.md#custom-build-steps).
 
-## Failure modes
+## Failure Modes
 
-| Situation | Behavior |
+| Situation | Behaviour |
 |-----------|----------|
-| File missing | Silent no-op. |
+| File missing | Nothing happens, and nothing is printed. |
 | File present but corrupt JSON | ccodolo prints a warning on stderr. It ignores the whole file. |
 | File present but empty | ccodolo prints a warning on stderr (`file ... is empty`). It ignores the whole file. |
 | Entry with empty `name` | ccodolo prints a warning. It skips that entry. The others still load. |
 | Entry with empty `instructions` and no `startup_hook` | ccodolo prints a warning. It skips that entry. The others still load. |
 | Entry with an invalid `startup_hook_vars` name (not a valid POSIX env var name) | ccodolo prints a warning naming the bad entry. It skips the whole tool. The others still load. |
 | Same `name` twice in `tools` | ccodolo prints a warning. The last definition wins. |
-| `ignore` entry that matches no built-in | ccodolo prints a warning. It drops that ignore entry. |
+| `ignore` entry that matches no built in tool | ccodolo prints a warning. It drops that ignore entry. |
 | `ignore` removes a tool that another tool depends on | The dependent build fails at resolve time with a clear error. |

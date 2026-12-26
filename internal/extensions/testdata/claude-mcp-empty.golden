@@ -1,0 +1,12 @@
+args:
+  --mcp-config=/home/coder/.claude/ccodolo-mcp.json
+  --strict-mcp-config
+file /.claude/settings.json (exists=false removed=[]):
+{
+  "disableClaudeAiConnectors": true,
+  "syncClaudeAiPlugins": false
+}
+file /.claude/ccodolo-mcp.json (exists=false removed=[]):
+{
+  "mcpServers": {}
+}

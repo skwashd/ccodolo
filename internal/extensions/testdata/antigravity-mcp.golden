@@ -1,0 +1,28 @@
+args:
+file /.gemini/config/mcp_config.json (exists=true removed=[hand-added]):
+{
+  "mcpServers": {
+    "local": {
+      "args": [
+        "example-server"
+      ],
+      "command": "uvx",
+      "env": {
+        "MODE": "ro"
+      }
+    },
+    "remote": {
+      "headers": {
+        "X-Team": "core"
+      },
+      "serverUrl": "https://mcp.example.com/mcp"
+    }
+  },
+  "other": 1
+}
+mount: <project>/covers/antigravity/empty.json -> /workspace/<project>/<workdir>/.agents/mcp_config.json (readonly=true)
+static <project>/covers/antigravity/empty.json:
+{
+  "mcpServers": {}
+}
+notice: .agents/mcp_config.json in the repository is covered by an empty server list, so its servers do not load
