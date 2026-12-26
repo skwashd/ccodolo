@@ -13,7 +13,7 @@ Each page covers one topic and stands on its own. Start with the
 
 ## Setting It Up
 
-- [Configuration](configuration.md): the global and project `ccodolo.toml`, how they merge, passthrough variables, volumes, memory, the container runtime
+- [Configuration](configuration.md): the global and project `ccodolo.toml`, how they merge, passthrough variables, volumes, memory, CPU, the container runtime
 - [Authentication](authentication.md): logging each agent in, and the tokens to use instead of a browser
 - [Secrets](secrets.md): fetching variables from 1Password at launch
 - [Dev Tools](dev-tools.md): the tool catalog, tool dependencies, startup hooks

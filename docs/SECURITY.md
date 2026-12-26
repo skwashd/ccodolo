@@ -34,14 +34,15 @@ does not keep anything in the container away from the agent.
 
 ## Container Hardening
 
-Every container starts with these. You can change the memory limit, and
-nothing else.
+Every container starts with these. You can change the CPU and memory limits,
+and nothing else.
 
 | | Docker | Apple runtime |
 |---|---|---|
 | All Linux capabilities dropped (`--cap-drop ALL`) | Yes | Yes. Needs `container` 0.12.0 or later |
 | No new privileges, so setuid programs gain nothing | Yes | No such option |
 | Process and thread limit | 4096 | No such option |
+| CPU limit ([`cpus`](configuration.md#container-cpu)) | 2 cores | 2 cores |
 | Memory limit ([`memory`](configuration.md#container-memory)) | None unless set | 4 GB |
 
 The agent runs as `coder`, not root. It holds no capabilities to begin with,

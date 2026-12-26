@@ -27,7 +27,8 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writeScalar(&b, "agent", global.Agent, project.Agent, merged.Agent, "default")
 	writeScalar(&b, "runtime", global.Runtime, project.Runtime, merged.Runtime, "")
 	writeScalar(&b, "memory", global.Memory, project.Memory, merged.Memory, "")
-	writeTmux(&b, global.Tmux, project.Tmux, merged.Tmux)
+	writeOptional(&b, "cpus", global.CPUs, project.CPUs, merged.CPUs)
+	writeOptional(&b, "tmux", global.Tmux, project.Tmux, merged.Tmux)
 	writePassthrough(&b, global, merged)
 	writeNameList(&b, "mcp", global.MCP, project.MCP, merged.MCP, merged.MCPOrigin)
 	writeNameList(&b, "plugins", global.Plugins, project.Plugins, merged.Plugins, merged.PluginOrigin)
@@ -62,7 +63,8 @@ func writeScalar(b *strings.Builder, key, global, project, merged, fallback stri
 	writeLine(b, "", key+" = "+quote(merged), note)
 }
 
-func writeTmux(b *strings.Builder, global, project, merged *bool) {
+// writeOptional writes a top-level key whose nil means unset.
+func writeOptional[T bool | int](b *strings.Builder, key string, global, project, merged *T) {
 	if merged == nil {
 		return
 	}
@@ -70,11 +72,11 @@ func writeTmux(b *strings.Builder, global, project, merged *bool) {
 	if project != nil {
 		prev := ""
 		if global != nil {
-			prev = strconv.FormatBool(*global)
+			prev = fmt.Sprint(*global)
 		}
 		note = overrideNote(OriginProject, global != nil, prev)
 	}
-	writeLine(b, "", "tmux = "+strconv.FormatBool(*merged), note)
+	writeLine(b, "", key+" = "+fmt.Sprint(*merged), note)
 }
 
 func writePassthrough(b *strings.Builder, global, merged *Config) {

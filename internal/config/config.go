@@ -22,6 +22,7 @@ type Config struct {
 	Agent           string            `toml:"agent"`
 	Runtime         string            `toml:"runtime,omitempty"`
 	Memory          string            `toml:"memory,omitempty"`
+	CPUs            *int              `toml:"cpus,omitempty"`
 	Tmux            *bool             `toml:"tmux,omitempty"`
 	Tools           map[string]string `toml:"tools"`
 	Build           BuildConfig       `toml:"build"`
@@ -445,6 +446,7 @@ func Save(cfg *Config, path string) error {
 // - agent: project overrides global
 // - runtime: project overrides global
 // - memory: project overrides global
+// - cpus: project overrides global
 // - tmux: project overrides global (unset in both means enabled)
 // - tools: union (deduplicated by name; project version overrides)
 // - build.custom_steps: concatenated (global first, then project)
@@ -481,6 +483,12 @@ func Merge(global, project *Config) *Config {
 	result.Tmux = global.Tmux
 	if project.Tmux != nil {
 		result.Tmux = project.Tmux
+	}
+
+	// CPUs: project overrides global.
+	result.CPUs = global.CPUs
+	if project.CPUs != nil {
+		result.CPUs = project.CPUs
 	}
 
 	// Tools: union; project version overrides global.
@@ -619,6 +627,10 @@ func Validate(cfg *Config) error {
 
 	if cfg.Memory != "" && !memoryRegexp.MatchString(cfg.Memory) {
 		return fmt.Errorf(`invalid memory %q: must be a number with a k, m, or g suffix, e.g. "4g"`, cfg.Memory)
+	}
+
+	if cfg.CPUs != nil && *cfg.CPUs < 1 {
+		return fmt.Errorf("invalid cpus %d: must be a whole number, 1 or more", *cfg.CPUs)
 	}
 
 	for name := range cfg.Tools {

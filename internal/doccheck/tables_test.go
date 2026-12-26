@@ -585,6 +585,11 @@ var mergeTable = []mergeRow{
 	{"`memory`", "Project overrides global", func(t *testing.T) {
 		expect(t, "memory", config.Merge(&config.Config{Memory: "2g"}, &config.Config{Memory: "8g"}).Memory, "8g")
 	}},
+	{"`cpus`", "Project overrides global", func(t *testing.T) {
+		two, four := 2, 4
+		expect(t, "cpus", *config.Merge(&config.Config{CPUs: &two}, &config.Config{CPUs: &four}).CPUs, 4)
+		expect(t, "cpus kept", *config.Merge(&config.Config{CPUs: &two}, &config.Config{}).CPUs, 2)
+	}},
 	{"`tmux`", "Project overrides global", func(t *testing.T) {
 		expect(t, "tmux", *config.Merge(&config.Config{Tmux: bp(true)}, &config.Config{Tmux: bp(false)}).Tmux, false)
 	}},

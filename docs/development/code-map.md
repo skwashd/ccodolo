@@ -61,7 +61,7 @@ ccodolo/
 │   │   ├── hash_test.go
 │   │   ├── hooks.go                 # Host-side startup-hook pre-flight warning
 │   │   ├── hooks_test.go
-│   │   ├── limits.go                # Hardening flags
+│   │   ├── limits.go                # Hardening flags, CPU limit
 │   │   ├── lookup.go                # Lookup: one non-interactive run of the project's image (argv, stdin kept open until answered, timeout)
 │   │   ├── lookup_test.go
 │   │   ├── run.go                   # docker run / docker exec argv (--mount binds, env, secrets, TERM defaults), mergeEnv

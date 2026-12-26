@@ -15,6 +15,7 @@ each value came from.
 agent = "claude"
 # runtime = "apple"  # experimental Apple container backend; default is "docker"
 # memory = "8g"      # container memory limit; unset means no limit (docker) or 4g (apple)
+# cpus = 4           # CPU limit; the default is 2
 # tmux = false       # run the agent directly instead of in a detachable tmux session
 passthrough_vars = [
     "GITHUB_TOKEN",
@@ -77,7 +78,7 @@ and names the file.
 - `agent`: [Agent Support](agent-support.md) and [Authentication](authentication.md)
 - `[tools]`: [Dev Tools](dev-tools.md)
 - `[build]`: [Image Builds](image-builds.md#custom-build-steps)
-- `passthrough_vars`, `[environment]`, `[[volumes]]`, `memory`, `runtime`: this page
+- `passthrough_vars`, `[environment]`, `[[volumes]]`, `memory`, `cpus`, `runtime`: this page
 - `tmux`: [Sessions and Dashboard](sessions.md)
 - `[secrets]`: [Secrets](secrets.md)
 - `mcp`, `[mcp_servers]`: [MCP Servers](mcp-servers.md)
@@ -91,6 +92,7 @@ and names the file.
 | `agent` | Project overrides global |
 | `runtime` | Project overrides global |
 | `memory` | Project overrides global |
+| `cpus` | Project overrides global |
 | `tmux` | Project overrides global |
 | `tools` | Union, deduplicated by name. Project version overrides. |
 | `build.root_steps` | Concatenated (global first, then project) |
@@ -158,6 +160,31 @@ agent plus its toolchain — ccodolo defaults it to `4g` instead.
 
 `memory` is a top level key. Like `agent` and `passthrough_vars`, it must
 appear *before* any `[table]` header, or TOML scopes it inside that table.
+
+## Container CPU
+
+`cpus` limits how many cores the container can use, passed to the backend as
+`--cpus`:
+
+```toml
+cpus = 4
+```
+
+The value is a whole number, because the Apple runtime takes nothing else. The
+default is 2 on both runtimes. The limit does not apply to image builds.
+
+With Docker, the limit is a share of CPU time. Tools in the container still
+see every core, so `make -j$(nproc)` starts more jobs than can run at once.
+With the Apple runtime, the VM has that many cores.
+
+The default never stops a launch. On an engine with one core it is 1. On an
+engine that cannot limit CPU, such as rootless Docker without the `cpu` cgroup
+controller, ccodolo prints a warning and sets no limit. A `cpus` value the
+engine cannot give does stop the launch: Docker Desktop and Colima have only
+the cores you gave their VM.
+
+`cpus` is a top level key. It must appear *before* any `[table]` header, or
+TOML scopes it inside that table.
 
 ## Container Runtime (Experimental)
 

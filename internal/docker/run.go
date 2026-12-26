@@ -41,7 +41,7 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 	containerWorkspace := WorkspacePath(project, workdir)
 	name := containerName(project, workdir, time.Now())
 
-	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, secrets.Names(secretVars), extraArgs)
+	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, CPULimit(rt, cfg, os.Stderr), secrets.Names(secretVars), extraArgs)
 	if err != nil {
 		return err
 	}
@@ -324,6 +324,7 @@ func runArgs(
 	cfg *config.Config,
 	meta agent.Meta,
 	project, projectPath, workdir, containerName, containerWorkspace, imageTag string,
+	cpus int,
 	secretNames []string,
 	extraArgs []string,
 ) ([]string, error) {
@@ -341,6 +342,7 @@ func runArgs(
 	// in its own VM that defaults to 1GB — too small for an agent plus its
 	// toolchain — so that backend always gets an explicit size.
 	args = append(args, memoryArgs(rt, cfg)...)
+	args = append(args, cpuArgs(cpus)...)
 	args = append(args, hardeningArgs(rt)...)
 
 	// Container name.

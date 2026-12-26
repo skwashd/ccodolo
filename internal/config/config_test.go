@@ -1081,3 +1081,11 @@ func TestLoadRejectsInvalidFiles(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateCPUs(t *testing.T) {
+	for n, ok := range map[int]bool{-1: false, 0: false, 1: true, 16: true} {
+		if err := Validate(&Config{CPUs: &n}); (err == nil) != ok {
+			t.Errorf("cpus = %d: got %v, want valid = %v", n, err, ok)
+		}
+	}
+}
