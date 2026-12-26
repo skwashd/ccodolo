@@ -1,0 +1,110 @@
+# Security
+
+ccodolo is a sandbox for an agent you chose to run with the permission
+prompts off. This page is the threat model: what the sandbox is for, what it
+is not for, and the rules the code keeps so it stays that way.
+
+The short version: the container keeps the agent away from your machine. It
+does not keep anything in the container away from the agent.
+
+## What It Protects
+
+- **The rest of your machine.** The container gets the working directory you
+  launched from, the parts of the project directory under `~/.ccodolo` that
+  the session needs (the agent's config, `common/` and the shell history),
+  and the `[[volumes]]` you list. Nothing else from the host is mounted.
+- **Your environment.** Host environment variables are not forwarded. A
+  variable gets in only when you name it in `passthrough_vars`, set it in
+  `[environment]`, or fetch it with `[secrets]`.
+- **Other projects.** Each project has its own agent config, logins and shell
+  history. One project does not see another's.
+- **Your account's integrations.** Account connectors are off until you turn
+  them on: see [Account Connectors](account-connectors.md).
+
+## What It Does Not Protect
+
+- **Anything you put in the container.** The agent can read every file you
+  mount and every variable you pass. The next section has the detail.
+- **The working directory.** It is mounted writable. That is the point.
+- **Against a container escape.** The boundary is the container runtime's.
+  ccodolo passes no network or capability options to `docker run`, so the
+  container has the runtime's defaults.
+- **Against the agent ignoring its limits.** `mcp`, `plugins` and
+  `account_connectors` shape what the agent loads. They are not a wall.
+
+## What This Does and Does Not Protect
+
+This applies to `[environment]`, `passthrough_vars` and `[secrets]` alike.
+All three put values in the container's environment.
+
+- Every process in the container can read them. That includes the agent,
+  and anything the agent runs.
+- On the host, anyone who can use the Docker socket can read them with
+  `docker inspect`. With the Apple runtime, the same goes for anyone who
+  can run `container inspect`.
+
+So none of the three hides a value from the agent. Give the container only
+credentials you are willing to let the agent use, and prefer ones with a
+narrow scope and a short life.
+
+What differs is where else the value appears on the host:
+
+| | In `ccodolo.toml` | In the runtime CLI's arguments (visible in `ps`) |
+|---|---|---|
+| `[environment]` | Yes | Yes |
+| `passthrough_vars` | No | No |
+| `[secrets]` | No | No |
+
+A value from `passthrough_vars` or `[secrets]` is passed to the runtime CLI
+in its environment, not in its arguments, and is never written to a file.
+
+The `mcp`, `plugins` and `account_connectors` settings are not a security
+boundary either. The agent runs with a shell, so it can start another copy of
+itself without the limits. This holds for a list of connectors too: Claude
+Code's allowlist sits in a read only managed file, but it limits only Claude
+Code, and the agent can run anything else the container has. Access control
+belongs in the credentials and volumes you give the container.
+
+## What ccodolo Does Not Trust
+
+The repository you point it at. Its files are input, and some of that input
+is written by people who are not you.
+
+- A repository cannot widen a limit. Claude Code's allowlist is a managed
+  file because a repository's `.claude/settings.json` can widen one passed in
+  `--settings`. Codex gets its limits as arguments because a trusted
+  repository's config layers over the project's.
+- A name read from a repository file is quoted, or passed as one token,
+  before it reaches an argument.
+- A file that ccodolo and the agent could read differently stops the launch,
+  and the error names the file without quoting it.
+- When ccodolo asks git about a repository, git runs no program the
+  repository configures.
+
+The mechanisms are in
+[MCP Servers, Plugins and Account Connectors](development/extensions.md).
+
+## Rules the Code Keeps
+
+These are for anyone changing ccodolo, person or agent. Breaking one is a
+security bug, not a style issue.
+
+- **Names, never values.** `Plan`, `Apply` and `runArgs` are given variable
+  names. A secret's value reaches the container one way only, through the
+  environment of the runtime CLI. Do not `os.Setenv` it, write it to a file,
+  put it in argv, or print it in an error.
+- **Nothing secret in messages.** Keep literals that may hold a secret out of
+  error, notice and warning text. From a credentials file, read only what
+  the check needs, and pass no value or parser message on.
+- **A failed fetch stops the launch.** The container never starts with some
+  of its secrets missing.
+- **A secret cannot steer the runtime CLI.** Names that change how `docker`
+  or `container` runs are refused: see
+  [Secrets](secrets.md#some-names-are-not-allowed).
+- **Repository files are never edited.**
+- **Backups are exact copies.** A backup keeps any token the original file
+  had, and ccodolo never deletes one.
+- **The signed macOS 1Password build has exactly one entitlement,** and the
+  library check that makes up for it fails closed. No second entitlement, no
+  switch to skip the check. The reasons are in
+  [Secrets Providers and the 1Password Build](development/secrets.md#the-one-entitlement).

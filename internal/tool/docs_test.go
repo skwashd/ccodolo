@@ -8,19 +8,23 @@ import (
 	"testing"
 )
 
-// readmeToolTableHeader marks the start of the Dev Tools table in README.md.
-// parseREADMEToolTable scans from this line to the next blank line.
-const readmeToolTableHeader = "| Tool | Category | Description |"
+// toolTablePage is the page that holds the Dev Tools table, from this
+// package's directory.
+var toolTablePage = filepath.Join("..", "..", "docs", "dev-tools.md")
 
-// parseREADMEToolTable reads ../../README.md and returns the set of tool
-// names listed in its "Dev Tools" table. It fails the test if README.md
+// toolTableHeader marks the start of the Dev Tools table in that page.
+// parseToolTable scans from this line to the next blank line.
+const toolTableHeader = "| Tool | Category | Description |"
+
+// parseToolTable reads docs/dev-tools.md and returns the set of tool
+// names listed in its "Dev Tools" table. It fails the test if the page
 // cannot be read or if the table header is never found, so a rename of the
 // table (or of the file) surfaces as a clear failure rather than a silent
 // empty set.
-func parseREADMEToolTable(t *testing.T) map[string]bool {
+func parseToolTable(t *testing.T) map[string]bool {
 	t.Helper()
 
-	path := filepath.Join("..", "..", "README.md")
+	path := toolTablePage
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("opening %s: %v", path, err)
@@ -36,7 +40,7 @@ func parseREADMEToolTable(t *testing.T) map[string]bool {
 		line := scanner.Text()
 
 		if !inTable {
-			if strings.TrimSpace(line) == readmeToolTableHeader {
+			if strings.TrimSpace(line) == toolTableHeader {
 				inTable = true
 				sawHeader = true
 			}
@@ -62,7 +66,7 @@ func parseREADMEToolTable(t *testing.T) map[string]bool {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	if !sawHeader {
-		t.Fatalf("%s: could not find tool table header %q — did the table move or get renamed?", path, readmeToolTableHeader)
+		t.Fatalf("%s: could not find tool table header %q — did the table move or get renamed?", path, toolTableHeader)
 	}
 
 	return names
@@ -86,7 +90,7 @@ func firstBacktickedCell(line string) (string, bool) {
 	return line[start+1 : start+1+end], true
 }
 
-// TestREADMEMatchesCatalog fails when the Dev Tools table in README.md and
+// TestDocsMatchCatalog fails when the Dev Tools table in docs/dev-tools.md and
 // builtinCatalog disagree about which tools exist. It checks builtinCatalog
 // rather than the effective (merged) catalog, so a developer's local
 // ~/.ccodolo/custom-tools.json can never affect the result — the same
@@ -95,16 +99,16 @@ func firstBacktickedCell(line string) (string, bool) {
 // The table intentionally carries no version numbers (they live in
 // DefaultTag and are bumped by the updater), so this test compares names
 // only.
-func TestREADMEMatchesCatalog(t *testing.T) {
-	documented := parseREADMEToolTable(t)
+func TestDocsMatchCatalog(t *testing.T) {
+	documented := parseToolTable(t)
 
 	for _, tl := range builtinCatalog {
 		if !documented[tl.Name] {
-			t.Errorf("tool %q is in the catalog but missing from the README Dev Tools table", tl.Name)
+			t.Errorf("tool %q is in the catalog but missing from the Dev Tools table in docs/dev-tools.md", tl.Name)
 		}
 		delete(documented, tl.Name)
 	}
 	for name := range documented {
-		t.Errorf("README Dev Tools table lists %q, which is not in the catalog", name)
+		t.Errorf("the Dev Tools table in docs/dev-tools.md lists %q, which is not in the catalog", name)
 	}
 }

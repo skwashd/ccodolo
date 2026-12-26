@@ -1,0 +1,151 @@
+# Code Map
+
+Where things live. One line per file that is not obvious from its name.
+
+```
+ccodolo/
+├── .github/
+│   ├── dependabot.yml               # Weekly updates for github-actions and gomod
+│   ├── zizmor.yml                   # zizmor security scanner config
+│   └── workflows/
+│       ├── release.yml              # goreleaser (triggered by v* tags)
+│       ├── updates.yml              # daily agent + tool version bumps (opens PRs)
+│       ├── validate.yml             # go vet, go test, golangci-lint (default and secrets_1password, plus a macOS secrets_1password leg), cross-platform build, ccodolo-1password snapshot build, real-agents job (`scripts/verify.sh agents`), docker image smoke test
+│       ├── verify-macos-signing.yml # codesign checks of the released darwin_all binaries (called by release.yml, or run by hand for a tag)
+│       └── zizmor.yml               # GitHub Actions security scanning
+├── .golangci.yml                    # Default linters + gofmt as a formatter check
+├── .goreleaser.yml                  # Cross-platform binaries (ccodolo and ccodolo-1password) + checksums + build attestation
+├── go.mod / go.sum
+├── main.go                          # Entrypoint → cmd.Execute()
+├── cmd/
+│   ├── root.go                      # cobra root command, flags, main run() logic, secrets fetch, TUI
+│   ├── dashboard.go                 # dashboard subcommand; deprecated --dashboard flag warning
+│   ├── connectorlookup.go           # dockerLookup seam, lookupFor (per-agent lookup), prepareLookup (checks, image build) and lookupRun.run (lookup, parse, save the table)
+│   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
+│   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
+│   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
+│   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
+│   ├── extflow_test.go              # the flow around the screen with a fake screen, and the lookup with fake dockerBuild/dockerLookup
+│   ├── extscreens.go                # extFlow: flags, then the screen (extScreen seam); builds the image before it and runs the lookup behind it
+│   ├── extselect.go                 # pure logic: flag parsing, projectList (global rules), add-a-server, summary lines
+│   ├── extselect_test.go
+│   ├── repair.go                    # repair-worktrees subcommand (host-side git worktree repair)
+│   ├── secrets_test.go              # --secrets/--no-secrets and launch ordering, through the runRoot seams
+│   └── version.go                   # version subcommand (also lists compiled-in secrets providers)
+├── internal/
+│   ├── agent/
+│   │   ├── agent.go                 # Agent enum, metadata registry
+│   │   └── agent_test.go
+│   ├── config/
+│   │   ├── config.go                # TOML struct, Load/Save, merge, validate
+│   │   ├── config_test.go
+│   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
+│   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
+│   │   └── migrate_test.go
+│   ├── dashboard/                   # `ccodolo dashboard` TUI (bubbletea)
+│   │   ├── dashboard.go             # Run(), backend detection
+│   │   ├── sources.go               # Stats/events feeds per backend, pause while attached
+│   │   ├── model.go                 # State, keys, actions
+│   │   ├── view.go                  # Rendering
+│   │   └── model_test.go
+│   ├── docker/
+│   │   ├── actions.go               # Dashboard action argv (attach, shells, tasks, stop) for both backends
+│   │   ├── actions_test.go
+│   │   ├── build.go                 # Image build orchestration, build-context staging
+│   │   ├── build_test.go
+│   │   ├── dockerfile.go            # Dockerfile template rendering
+│   │   ├── dockerfile_test.go
+│   │   ├── exec_unix.go             # execCLI: replace the process via execve (see Architecture Notes)
+│   │   ├── exec_windows.go          # execCLI: child process with inherited console (no execve on Windows)
+│   │   ├── hash.go                  # SHA-256 image tag computation
+│   │   ├── hash_test.go
+│   │   ├── hooks.go                 # Host-side startup-hook pre-flight warning
+│   │   ├── hooks_test.go
+│   │   ├── lookup.go                # Lookup: one non-interactive run of the project's image (argv, stdin kept open until answered, timeout)
+│   │   ├── lookup_test.go
+│   │   ├── run.go                   # docker run / docker exec argv (--mount binds, env, secrets, TERM defaults), mergeEnv
+│   │   ├── run_test.go
+│   │   ├── runtime.go               # Runtime enum (docker/apple), host checks
+│   │   ├── runtime_test.go
+│   │   ├── sessions.go              # Session discovery: labels, inspect, legacy fallback, docker events
+│   │   ├── sessions_test.go
+│   │   ├── stats.go                 # docker stats stream, apple stats poll, size parsing
+│   │   └── stats_test.go
+│   ├── extensions/                  # mcp, plugins and account_connectors → per-agent files, args, env
+│   │   ├── extensions.go            # Launch, Plan, Apply, CheckVars, CheckUserArgs, Configure
+│   │   ├── jsonfile.go              # Parsed-value compare, one-section edit, JSON number fidelity
+│   │   ├── tomlfile.go              # Same for TOML (Codex): parsed-value compare, tomlString for -c overrides
+│   │   ├── jsonc.go                 # stripJSONC: comments and trailing commas, for Copilot (and OpenCode) files
+│   │   ├── claude.go                # one file per agent
+│   │   ├── claudelist.go            # account_connectors as a list (Claude Code): saved-table lookup, managed settings file with the allowlist
+│   │   ├── connectors.go            # connectors.json table (per project, per agent), ParseClaudeMCPList
+│   │   ├── codexapps.go             # account_connectors as a list (Codex): saved-table lookup, one -c apps override
+│   │   ├── codexlist.go             # Codex app lookup: codex app-server argv and stdin, the request for each further page, ParseCodexAppList
+│   │   ├── copilot.go               # mcpServers in mcp-config.json, --disable-mcp-server for repository servers, --plugin-dir
+│   │   ├── opencode.go              # mcp in .opencode/opencode.json[c], OPENCODE_CONFIG_CONTENT for repository servers, --pure
+│   │   ├── kiro.go                  # mcpServers in .kiro/settings/mcp.json, ${NAME} credentials, repository checks; plugins stops the launch
+│   │   ├── antigravity.go           # mcpServers in .gemini/config/mcp_config.json; a server that needs a variable, or plugins, stops the launch
+│   │   ├── cover.go                 # empty read-only mount over a repository file + git clean filter via GIT_CONFIG_* (Kiro, Antigravity)
+│   │   ├── opencodetext.go          # Raw-text rules for OpenCode config files: {env:} and {file:} substitution
+│   │   ├── codex.go                 # mcp_servers and plugins in config.toml, -c overrides for repository servers and plugins
+│   │   └── testdata/                # Golden files: args and file contents per case
+│   ├── fsutil/
+│   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
+│   │   ├── copy_test.go
+│   │   └── replace.go               # BackupAndReplace: .bak.<UTC time> beside the file, atomic write
+│   ├── project/
+│   │   ├── project.go               # Dir creation, template copying
+│   │   ├── project_test.go
+│   │   ├── setup.go                 # Agent-specific JSON config (copilot/kiro)
+│   │   └── setup_test.go
+│   ├── doccheck/                   # Tests only: config keys, toml blocks, links between pages, and the merge, agent support and account connector tables of the docs against the code
+│   ├── secrets/
+│   │   ├── secrets.go               # Provider interface, registry, known providers, spec parsing
+│   │   ├── secrets_test.go
+│   │   ├── inject.go                # Resolve (fetch with timeout/cancel), name and conflict checks
+│   │   ├── inject_test.go
+│   │   ├── onepassword.go           # 1Password provider; only built with -tags secrets_1password
+│   │   ├── onepassword_test.go      # same tag; no live SDK call
+│   │   ├── onepassword_library_darwin.go  # macOS: verify the app's SDK library (path, modes, codesign) before the SDK loads it
+│   │   ├── onepassword_library_darwin_test.go
+│   │   ├── onepassword_library_other.go   # no-op counterpart for other targets
+│   │   └── onepassword_dlprobe*_darwin.go # cgo dlopen probe: recovers the dlerror text the SDK discards
+│   ├── tool/
+│   │   ├── custom_tools_test.go
+│   │   ├── docs_test.go             # Fails when the Dev Tools table in docs/dev-tools.md drifts from the catalog
+│   │   ├── tool.go                  # Tool catalog, dependency resolution
+│   │   └── tool_test.go
+│   └── updater/                     # Automated tool-version bumper (not in released binary)
+│       ├── main.go                  # Flags: -check, -json, -write, -only, -timeout, -allow-unverified
+│       ├── version.go               # Numeric-tuple version parse/compare
+│       ├── plan.go                  # Candidate selection, bump classification
+│       ├── source.go                # Fetcher interface + registry dispatch
+│       ├── fetch_docker.go          # Docker Hub API
+│       ├── fetch_github.go          # GitHub Releases API
+│       ├── fetch_npm.go             # npm registry API
+│       ├── fetch_pypi.go            # PyPI JSON API
+│       ├── fetch_quay.go            # quay.io API
+│       ├── rewrite.go               # Anchored-regex file rewriters
+│       ├── git.go                   # exec-based git helpers
+│       ├── version_test.go
+│       └── rewrite_test.go
+├── embedded/
+│   ├── embed.go                     # go:embed directives
+│   ├── Dockerfile.tmpl              # Templatized Dockerfile
+│   ├── dotfiles/                    # Shell configurations (.bashrc, .zshrc.local, .inputrc)
+│   ├── scripts/                     # Container scripts: git worktree hygiene, session.sh (PID 1, agent in tmux), tmux.conf
+│   └── terminfo/                    # Terminfo sources Debian lacks (xterm-ghostty), compiled into the image with tic
+├── docs/                            # User docs, one topic per page (index: docs/README.md)
+│   ├── PRODUCT.md, DESIGN.md, SECURITY.md  # Principles: read before changing behaviour
+│   └── development/                 # For people changing the code: testing, CI, this map, subsystem notes
+├── scripts/
+│   ├── verify.sh                    # Self-verification: quick, agents, container modes (see Go Code Validation)
+│   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes
+│       └── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
+├── release/
+│   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build
+│   └── macos-frameworks/            # Link-time CoreFoundation stub for the darwin/arm64 ccodolo-1password cross-compile
+└── template.example/                # Example project templates
+```
+
+Projects are stored in `~/.ccodolo/projects/<name>/` (gitignored).

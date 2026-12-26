@@ -435,8 +435,8 @@ const claudeScenarios = {
     check: ({ started }) => (started.some(isPlugin) ? `plugin servers started: ${started.filter(isPlugin).join(', ')}` : null),
   },
   // account_connectors = true and plugins unset: no strict mode, so the
-  // installed plugins' servers keep loading. This pins the behaviour the
-  // README documents and the note ccodolo prints.
+  // installed plugins' servers keep loading. This pins the behaviour
+  // docs/plugins.md describes and the note ccodolo prints.
   'connectors-leaves-plugin-servers': {
     toml: (c) => tomlFor(c, { mcp: ['listed-stdio'], connectors: true }),
     removals: [],
@@ -662,7 +662,7 @@ const codexScenarios = {
     },
   },
   // mcp set and plugins not: the enabled plugins keep loading. This pins the
-  // behaviour the README documents, so a Codex change shows up.
+  // behaviour docs/plugins.md describes, so a Codex change shows up.
   'mcp-leaves-plugin-servers': {
     trust: false,
     toml: (c) => tomlFor(c, { mcp: LISTED }),
@@ -744,7 +744,7 @@ const copilotScenarios = {
     },
   },
   // mcp set and plugins not: installed plugins keep loading. This pins the
-  // behaviour the README documents, so a Copilot change shows up.
+  // behaviour docs/plugins.md describes, so a Copilot change shows up.
   'mcp-leaves-plugin-servers': {
     toml: (c) => tomlFor(c, { mcp: LISTED }),
     removals: [],

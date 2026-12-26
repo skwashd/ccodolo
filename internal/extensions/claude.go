@@ -67,7 +67,7 @@ func planClaude(in *input) (Launch, error) {
 	}
 	if mode == connectorsOff {
 		if creds := filepath.Join(claudeDir, ".credentials.json"); fileExists(creds) {
-			l.Warnings = append(l.Warnings, fmt.Sprintf("a saved Claude Code login was found at %s. A signed-in account can reach claude.ai connectors, and settings alone cannot make that certain. Sign in with a setup token instead: run `claude setup-token` and pass CLAUDE_CODE_OAUTH_TOKEN (see README, Authentication)", creds))
+			l.Warnings = append(l.Warnings, fmt.Sprintf("a saved Claude Code login was found at %s. A signed-in account can reach claude.ai connectors, and settings alone cannot make that certain. Sign in with a setup token instead: run `claude setup-token` and pass CLAUDE_CODE_OAUTH_TOKEN (see docs/authentication.md)", creds))
 		}
 	}
 

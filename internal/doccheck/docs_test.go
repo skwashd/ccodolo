@@ -1,29 +1,80 @@
-// Package readmecheck holds tests that keep README.md in step with the code.
-// It has no non-test files: the tests read ../../README.md and check it
-// against the config structs, the config loader and the planners. The
-// style follows internal/tool/readme_test.go.
-package readmecheck
+// Package doccheck holds tests that keep the docs in step with the code. It
+// has no non-test files: the tests read README.md, AGENTS.md and docs/ and
+// check them against the config structs, the config loader and the planners.
+// The style follows internal/tool/docs_test.go.
+package doccheck
 
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/skwashd/ccodolo/internal/config"
 )
 
-func readREADME(t *testing.T) string {
+// repoRoot is the repository root, from this package's directory.
+var repoRoot = filepath.Join("..", "..")
+
+// doc is one markdown file. Path is from the repository root, with slashes.
+type doc struct {
+	Path string
+	Text string
+}
+
+// readDoc reads one file, named from the repository root with slashes.
+func readDoc(t *testing.T, rel string) string {
 	t.Helper()
-	path := filepath.Join("..", "..", "README.md")
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(rel)))
 	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
+		t.Fatalf("reading %s: %v", rel, err)
 	}
 	return string(data)
+}
+
+// globDocs returns the files that match each pattern, sorted. A pattern that
+// matches nothing is an error: the docs have moved and the test must follow.
+func globDocs(t *testing.T, patterns ...string) []doc {
+	t.Helper()
+	var out []doc
+	for _, p := range patterns {
+		matches, err := filepath.Glob(filepath.Join(repoRoot, filepath.FromSlash(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matches) == 0 {
+			t.Fatalf("no file matches %s: have the docs moved?", p)
+		}
+		slices.Sort(matches)
+		for _, m := range matches {
+			rel, err := filepath.Rel(repoRoot, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel = filepath.ToSlash(rel)
+			out = append(out, doc{rel, readDoc(t, rel)})
+		}
+	}
+	return out
+}
+
+// userDocs returns what a user reads: README.md and the pages of docs/. The
+// config key, toml block and pinned version checks cover these.
+func userDocs(t *testing.T) []doc {
+	t.Helper()
+	return globDocs(t, "README.md", "docs/*.md")
+}
+
+// allDocs adds what a contributor reads: AGENTS.md and docs/development/.
+// The link check covers these too.
+func allDocs(t *testing.T) []doc {
+	t.Helper()
+	return append(userDocs(t), globDocs(t, "AGENTS.md", "docs/development/*.md")...)
 }
 
 // mdLine is one line of a markdown file. Fence is true for the lines of a
@@ -185,18 +236,86 @@ func TestAnchorsRepeatsAndFences(t *testing.T) {
 	}
 }
 
-// Every link that points at a heading in the README resolves to one.
-func TestREADMEPageLinksResolve(t *testing.T) {
-	lines := splitMarkdown(readREADME(t))
-	have := anchors(lines)
-	links := pageLinks(lines)
-	if len(links) == 0 {
-		t.Fatal("found no in-page links: has the link syntax or the file changed?")
-	}
-	for _, l := range links {
-		if !have[l.Target] {
-			t.Errorf("README.md:%d: link to #%s, but no heading has that anchor", l.No, l.Target)
+var fileLinkRE = regexp.MustCompile(`\]\(([^)\s#]+)(?:#([^)\s]*))?\)`)
+
+// fileLink is a link to another file of the repository, with the anchor in
+// that file if the link names one.
+type fileLink struct {
+	No           int
+	File, Anchor string
+}
+
+// fileLinks returns each link to a relative path, ignoring code fences,
+// inline code and links with a scheme (https:, mailto:).
+func fileLinks(lines []mdLine) []fileLink {
+	var out []fileLink
+	for _, l := range lines {
+		if l.Fence {
+			continue
 		}
+		text := codeSpanRE.ReplaceAllString(l.Text, "")
+		for _, m := range fileLinkRE.FindAllStringSubmatch(text, -1) {
+			if strings.Contains(m[1], ":") {
+				continue
+			}
+			out = append(out, fileLink{l.No, m[1], m[2]})
+		}
+	}
+	return out
+}
+
+func TestFileLinks(t *testing.T) {
+	text := "[a](docs/a.md) [b](../b.md#two) [c](https://example.com/x#y) [d](#here) `[e](e.md)`\n```\n[f](f.md)\n```\n"
+	got := fileLinks(splitMarkdown(text))
+	want := []fileLink{{1, "docs/a.md", ""}, {1, "../b.md", "two"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("fileLinks = %v, want %v", got, want)
+	}
+}
+
+// Every link from one page resolves: a link to a heading of the same page, a
+// link to another file of the repository, and a link to a heading of another
+// page. The docs are many pages that point at each other, so a renamed
+// heading or a moved page shows here.
+func TestDocsLinksResolve(t *testing.T) {
+	docs := allDocs(t)
+	have := map[string]map[string]bool{}
+	for _, d := range docs {
+		have[d.Path] = anchors(splitMarkdown(d.Text))
+	}
+	checked := 0
+	for _, d := range docs {
+		lines := splitMarkdown(d.Text)
+		for _, l := range pageLinks(lines) {
+			checked++
+			if !have[d.Path][l.Target] {
+				t.Errorf("%s:%d: link to #%s, but no heading has that anchor", d.Path, l.No, l.Target)
+			}
+		}
+		for _, l := range fileLinks(lines) {
+			checked++
+			target := path.Join(path.Dir(d.Path), l.File)
+			if strings.HasPrefix(target, "../") {
+				t.Errorf("%s:%d: link to %s, which is outside the repository", d.Path, l.No, l.File)
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(target))); err != nil {
+				t.Errorf("%s:%d: link to %s, but %s does not exist", d.Path, l.No, l.File, target)
+				continue
+			}
+			if l.Anchor == "" {
+				continue
+			}
+			page, ok := have[target]
+			if !ok {
+				t.Errorf("%s:%d: link to %s#%s, but %s is not a page this test reads", d.Path, l.No, l.File, l.Anchor, target)
+			} else if !page[l.Anchor] {
+				t.Errorf("%s:%d: link to %s#%s, but no heading of %s has that anchor", d.Path, l.No, l.File, l.Anchor, target)
+			}
+		}
+	}
+	if checked < 50 {
+		t.Fatalf("checked only %d links: has the link syntax or the layout changed?", checked)
 	}
 }
 
@@ -222,10 +341,10 @@ func tomlKeys(t reflect.Type, seen map[reflect.Type]bool, out map[string]bool) {
 	}
 }
 
-// Every TOML key of the config structs appears in the README, in a code
+// Every TOML key of the config structs appears in the user docs, in a code
 // span or in a toml block, as a whole word (so "env" is not found in
 // "env_vars").
-func TestREADMEMentionsEveryConfigKey(t *testing.T) {
+func TestDocsMentionEveryConfigKey(t *testing.T) {
 	keys := map[string]bool{}
 	seen := map[reflect.Type]bool{}
 	tomlKeys(reflect.TypeOf(config.Config{}), seen, keys)
@@ -235,25 +354,28 @@ func TestREADMEMentionsEveryConfigKey(t *testing.T) {
 	}
 
 	var searchable strings.Builder
-	for _, l := range splitMarkdown(readREADME(t)) {
-		switch {
-		case l.Fence && l.Lang == "toml":
-			searchable.WriteString(l.Text + "\n")
-		case !l.Fence:
-			for _, span := range codeSpanRE.FindAllString(l.Text, -1) {
-				searchable.WriteString(span + "\n")
+	for _, d := range userDocs(t) {
+		for _, l := range splitMarkdown(d.Text) {
+			switch {
+			case l.Fence && l.Lang == "toml":
+				searchable.WriteString(l.Text + "\n")
+			case !l.Fence:
+				for _, span := range codeSpanRE.FindAllString(l.Text, -1) {
+					searchable.WriteString(span + "\n")
+				}
 			}
 		}
 	}
 	for key := range keys {
 		if !regexp.MustCompile(`\b` + regexp.QuoteMeta(key) + `\b`).MatchString(searchable.String()) {
-			t.Errorf("README.md never mentions the config key %q in a code span or a toml block", key)
+			t.Errorf("README.md and docs/*.md never mention the config key %q in a code span or a toml block", key)
 		}
 	}
 }
 
-// tomlBlock is one ```toml block of the README.
+// tomlBlock is one ```toml block of a page.
 type tomlBlock struct {
+	Path string
 	Line int
 	Text string
 }
@@ -307,17 +429,23 @@ func splitFiles(b tomlBlock) (files map[string]string, err error) {
 	return files, nil
 }
 
-// Every toml block of the README loads through config.Load and passes
+// Every toml block of the user docs loads through config.Load and passes
 // validation. The rule for what a block is: see splitFiles. No block is
-// skipped: a block that is only a fragment fails here, so the README must
+// skipped: a block that is only a fragment fails here, so a page must
 // show a whole file, or use another fence language for a fragment.
-func TestREADMETOMLBlocksLoad(t *testing.T) {
-	blocks := tomlBlocks(splitMarkdown(readREADME(t)))
+func TestDocsTOMLBlocksLoad(t *testing.T) {
+	var blocks []tomlBlock
+	for _, d := range userDocs(t) {
+		for _, b := range tomlBlocks(splitMarkdown(d.Text)) {
+			b.Path = d.Path
+			blocks = append(blocks, b)
+		}
+	}
 	if len(blocks) < 10 {
 		t.Fatalf("found only %d toml blocks: has the fence syntax changed?", len(blocks))
 	}
 	for _, b := range blocks {
-		t.Run(fmt.Sprintf("line%d", b.Line), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s:%d", b.Path, b.Line), func(t *testing.T) {
 			files, err := splitFiles(b)
 			if err != nil {
 				t.Fatal(err)
@@ -346,16 +474,16 @@ func TestREADMETOMLBlocksLoad(t *testing.T) {
 			}
 			cfg, err := config.Load(project)
 			if err != nil {
-				t.Fatalf("README.md:%d: %v", b.Line, err)
+				t.Fatalf("%s:%d: %v", b.Path, b.Line, err)
 			}
 			if err := config.ValidateMerged(cfg); err != nil {
-				t.Errorf("README.md:%d: %v", b.Line, err)
+				t.Errorf("%s:%d: %v", b.Path, b.Line, err)
 			}
 			// Each file on its own, as --reconfigure loads the project's.
 			if p, err := config.LoadProjectOnly(project); err != nil {
-				t.Errorf("README.md:%d: %v", b.Line, err)
+				t.Errorf("%s:%d: %v", b.Path, b.Line, err)
 			} else if err := config.Validate(p); err != nil {
-				t.Errorf("README.md:%d: project file: %v", b.Line, err)
+				t.Errorf("%s:%d: project file: %v", b.Path, b.Line, err)
 			}
 		})
 	}

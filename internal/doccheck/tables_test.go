@@ -1,4 +1,4 @@
-package readmecheck
+package doccheck
 
 import (
 	"encoding/json"
@@ -16,11 +16,13 @@ import (
 	"github.com/skwashd/ccodolo/internal/extensions"
 )
 
-// readmeTable returns the rows of the first table whose header row starts
-// with header, as trimmed cells. The table ends at the first line that is
-// not a row.
-func readmeTable(t *testing.T, text, header string) [][]string {
+// docTable returns the rows of the first table of the page at path (from the
+// repository root) whose header row starts with header, as trimmed cells. The
+// table ends at the first line that is not a row. Each test names the page
+// its table is on, so a table that moves fails here and says where it was.
+func docTable(t *testing.T, path, header string) [][]string {
 	t.Helper()
+	text := readDoc(t, path)
 	var rows [][]string
 	in := false
 	for _, l := range splitMarkdown(text) {
@@ -48,7 +50,7 @@ func readmeTable(t *testing.T, text, header string) [][]string {
 		rows = append(rows, cells)
 	}
 	if !in {
-		t.Fatalf("README.md has no table whose header starts with %q: was it renamed or moved?", header)
+		t.Fatalf("%s has no table whose header starts with %q: was it renamed or moved?", path, header)
 	}
 	return rows
 }
@@ -76,7 +78,7 @@ type connCell struct {
 	Stops      bool   // the launch stops
 }
 
-// text is the cell as the README writes it.
+// text is the cell as the docs write it.
 func (c connCell) text(listed string) string {
 	switch {
 	case c.Stops:
@@ -255,7 +257,7 @@ func claudeLoads(t *testing.T, mcp []string, mode string) connCell {
 }
 
 // connControl is the table of what the key controls for each agent, as the
-// README writes it: the first column is the agent or agents, then what true
+// docs write it: the first column is the agent or agents, then what true
 // and false control, then what a list of names does.
 var connControl = []struct {
 	Agents        string
@@ -264,17 +266,17 @@ var connControl = []struct {
 }{
 	{"`claude`", []agent.Agent{agent.Claude}, "claude.ai connectors, and plugins synced from your claude.ai account", "Only the listed ones load. Needs `mcp`"},
 	{"`codex`", []agent.Agent{agent.Codex}, "Apps", "Only the listed apps load"},
-	{"`copilot`", []agent.Agent{agent.Copilot}, "The built-in GitHub MCP servers", "Not applied. The built-in servers stay off, and a notice says so"},
+	{"`copilot`", []agent.Agent{agent.Copilot}, "The built in GitHub MCP servers", "Not applied. The built in servers stay off, and a notice says so"},
 	{"`opencode`", []agent.Agent{agent.OpenCode}, "Servers from a `.well-known` login", "Not applied. With a `.well-known` login saved, the launch stops"},
 	{"`antigravity`, `kiro`", []agent.Agent{agent.Antigravity, agent.Kiro}, "No effect", "Not enforced. A notice says so"},
 }
 
-// The README table of mcp against account_connectors is the one the code
+// The docs table of mcp against account_connectors is the one the code
 // gives, and Claude Code's real Plan agrees with each cell.
-func TestREADMEAccountConnectorsTable(t *testing.T) {
-	rows := readmeTable(t, readREADME(t), "| `mcp` | `account_connectors` not set")
+func TestDocsAccountConnectorsTable(t *testing.T) {
+	rows := docTable(t, "docs/account-connectors.md", "| `mcp` | `account_connectors` not set")
 	if len(rows) != len(connectorsTable) {
-		t.Fatalf("README has %d rows, the code table has %d", len(rows), len(connectorsTable))
+		t.Fatalf("the docs have %d rows, the code table has %d", len(rows), len(connectorsTable))
 	}
 	for i, want := range connectorsTable {
 		row := rows[i]
@@ -288,7 +290,7 @@ func TestREADMEAccountConnectorsTable(t *testing.T) {
 			what string
 		}{{want.Off, "off", "off"}, {want.On, "all", "true"}, {want.ByName, "list", "a list"}} {
 			if got := k.cell.text("github"); row[c+1] != got {
-				t.Errorf("row %q, %s: README says %q, the code table says %q", want.Label, k.what, row[c+1], got)
+				t.Errorf("row %q, %s: the docs say %q, the code table says %q", want.Label, k.what, row[c+1], got)
 			}
 			if got := claudeLoads(t, want.MCP, k.mode); got != k.cell {
 				t.Errorf("row %q, %s: Plan gives %+v, the table says %+v", want.Label, k.what, got, k.cell)
@@ -298,13 +300,13 @@ func TestREADMEAccountConnectorsTable(t *testing.T) {
 
 	// The table of what the key controls, per agent. Each cell is exact, and
 	// each statement it makes is checked against Plan.
-	ctl := readmeTable(t, readREADME(t), "| Agent | `true` and `false` control | A list of names |")
+	ctl := docTable(t, "docs/account-connectors.md", "| Agent | `true` and `false` control | A list of names |")
 	if len(ctl) != len(connControl) {
-		t.Fatalf("README has %d agent rows, the code table has %d", len(ctl), len(connControl))
+		t.Fatalf("the docs have %d agent rows, the code table has %d", len(ctl), len(connControl))
 	}
 	for i, want := range connControl {
 		if len(ctl[i]) != 3 || ctl[i][0] != want.Agents || ctl[i][1] != want.Controls || ctl[i][2] != want.Per {
-			t.Errorf("row %d: README says %q, the code table says %q", i, ctl[i], []string{want.Agents, want.Controls, want.Per})
+			t.Errorf("row %d: the docs say %q, the code table says %q", i, ctl[i], []string{want.Agents, want.Controls, want.Per})
 		}
 	}
 	for _, a := range []agent.Agent{agent.Antigravity, agent.Kiro} {
@@ -314,21 +316,21 @@ func TestREADMEAccountConnectorsTable(t *testing.T) {
 				t.Fatalf("%s: %v", a, err)
 			}
 			if len(l.Args)+len(l.Changes)+len(l.Env)+len(l.Mounts)+len(l.Files)+len(l.Notices) != 0 {
-				t.Errorf("README says true and false have no effect for %s, but Plan returns %+v", a, l)
+				t.Errorf("the docs say true and false have no effect for %s, but Plan returns %+v", a, l)
 			}
 		}
 	}
 	for _, a := range []agent.Agent{agent.Claude, agent.Codex, agent.Copilot} {
 		l, err := extensions.Plan(a, &config.Config{AccountConnectors: config.ConnectorsNone()}, t.TempDir(), t.TempDir())
 		if err != nil || len(l.Args)+len(l.Changes) == 0 {
-			t.Errorf("README says false controls something for %s, but Plan returns %+v, %v", a, l, err)
+			t.Errorf("the docs say false controls something for %s, but Plan returns %+v, %v", a, l, err)
 		}
 	}
 }
 
 // What a list of names does for each agent but Claude Code (whose cells the
-// table above runs): the README's "A list of names" column is true of Plan.
-func TestREADMEAccountConnectorsListPerAgent(t *testing.T) {
+// table above runs): the "A list of names" column of the docs is true of Plan.
+func TestDocsAccountConnectorsListPerAgent(t *testing.T) {
 	list := config.ConnectorsList("HubSpot")
 	plan := func(a agent.Agent, cfg *config.Config, setup func(project string)) (extensions.Launch, error) {
 		project := t.TempDir()
@@ -414,23 +416,26 @@ var supportTable = map[agent.Agent][3]string{
 	agent.Antigravity: {"Same (documented, not tested). Stops the launch for a server that needs a variable", "Stops the launch", "A list is not enforced: a notice says so (documented, not tested)"},
 }
 
-// checkTestedStatus checks what the README says about "tested": it names no
-// pinned version (a version bump changes only internal/agent), it says where
-// the pin lives, and CI runs the real agents on every change.
+// checkTestedStatus checks what the docs say about "tested": no page names a
+// pinned version (a version bump changes only internal/agent), the agent
+// support page says where the pin lives, and CI runs the real agents on every change.
 func checkTestedStatus(t *testing.T) {
 	t.Helper()
-	text := readREADME(t)
 	for _, a := range agent.All() {
 		v := pin(t, a)
 		if v == "" {
 			continue
 		}
-		if regexp.MustCompile(`(^|[^0-9.])v?` + regexp.QuoteMeta(v) + `($|[^0-9]|\.[^0-9])`).MatchString(text) {
-			t.Errorf("README.md repeats the pinned version of %s (%s): say \"the pinned version\". A bump PR changes only internal/agent", a, v)
+		re := regexp.MustCompile(`(^|[^0-9.])v?` + regexp.QuoteMeta(v) + `($|[^0-9]|\.[^0-9])`)
+		for _, d := range userDocs(t) {
+			if re.MatchString(d.Text) {
+				t.Errorf("%s repeats the pinned version of %s (%s): say \"the pinned version\". A bump PR changes only internal/agent", d.Path, a, v)
+			}
 		}
 	}
+	text := readDoc(t, "docs/agent-support.md")
 	if !strings.Contains(text, "internal/agent/agent.go") || !strings.Contains(text, "scripts/verify.sh agents") {
-		t.Error("README.md must say that the tested agents are the ones pinned in internal/agent/agent.go, and that scripts/verify.sh agents tests them")
+		t.Error("docs/agent-support.md must say that the tested agents are the ones pinned in internal/agent/agent.go, and that scripts/verify.sh agents tests them")
 	}
 	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "validate.yml"))
 	if err != nil {
@@ -438,7 +443,7 @@ func checkTestedStatus(t *testing.T) {
 	}
 	wf := string(data)
 	if !strings.Contains(wf, "scripts/verify.sh agents") || !strings.Contains(wf, "pull_request:") || !strings.Contains(wf, "push:") {
-		t.Error("README.md says CI runs the real agents on every pull request and push, but .github/workflows/validate.yml does not run scripts/verify.sh agents on both")
+		t.Error("docs/agent-support.md says CI runs the real agents on every pull request and push, but .github/workflows/validate.yml does not run scripts/verify.sh agents on both")
 	}
 }
 
@@ -453,12 +458,12 @@ func writeFile(t *testing.T, dir, rel, content string) {
 	}
 }
 
-// The README agent support table is the code's, and its "stops the launch",
+// The agent support table of the docs is the code's, and its "stops the launch",
 // "No effect" and "Enforced" cells are true of Plan. "Tested" is true of an
 // agent that is pinned, and CI runs the real agents on every change; the
-// README repeats no pinned version, so a bump PR does not break it.
-func TestREADMEAgentSupportTable(t *testing.T) {
-	rows := readmeTable(t, readREADME(t), "| Agent | `mcp` | `plugins` | `account_connectors` |")
+// docs repeat no pinned version, so a bump PR does not break it.
+func TestDocsAgentSupportTable(t *testing.T) {
+	rows := docTable(t, "docs/agent-support.md", "| Agent | `mcp` | `plugins` | `account_connectors` |")
 	got := map[string][]string{}
 	for _, r := range rows {
 		if len(r) != 4 {
@@ -467,7 +472,7 @@ func TestREADMEAgentSupportTable(t *testing.T) {
 		got[strings.Trim(r[0], "`")] = r[1:]
 	}
 	if len(got) != len(agent.All()) {
-		t.Errorf("README lists %d agents, there are %d", len(got), len(agent.All()))
+		t.Errorf("the docs list %d agents, there are %d", len(got), len(agent.All()))
 	}
 	for _, a := range agent.All() {
 		want, ok := supportTable[a]
@@ -477,12 +482,12 @@ func TestREADMEAgentSupportTable(t *testing.T) {
 		}
 		cells, ok := got[string(a)]
 		if !ok {
-			t.Errorf("README has no row for %s", a)
+			t.Errorf("the docs have no row for %s", a)
 			continue
 		}
 		for i, w := range want {
 			if cells[i] != w {
-				t.Errorf("%s, column %d: README says %q, the code table says %q", a, i+1, cells[i], w)
+				t.Errorf("%s, column %d: the docs say %q, the code table says %q", a, i+1, cells[i], w)
 			}
 		}
 		// "(tested)" is for an agent with a pin, and an agent without one is
@@ -513,20 +518,20 @@ func TestREADMEAgentSupportTable(t *testing.T) {
 		for _, plugins := range [][]string{{}, {"p@m"}} {
 			_, err := plan(a, &config.Config{Plugins: plugins}, nil)
 			if stops := strings.HasPrefix(cells[1], "Stops the launch"); stops != (err != nil) {
-				t.Errorf("%s: plugins %v: README says %q, Plan error = %v", a, plugins, cells[1], err)
+				t.Errorf("%s: plugins %v: the docs say %q, Plan error = %v", a, plugins, cells[1], err)
 			}
 		}
 		// Enforced mcp: a listed server produces something to run.
 		if strings.HasPrefix(cells[0], "Enforced") {
 			l, err := plan(a, &config.Config{MCP: []string{"s"}}, nil)
 			if err != nil || len(l.Args)+len(l.Changes)+len(l.Env) == 0 {
-				t.Errorf("%s: README says mcp is enforced, but Plan(mcp = [s]) gives %+v, %v", a, l, err)
+				t.Errorf("%s: the docs say mcp is enforced, but Plan(mcp = [s]) gives %+v, %v", a, l, err)
 			}
 		}
 	}
 	// A server that needs a variable stops Antigravity, and not Kiro.
 	if _, err := plan(agent.Antigravity, &config.Config{MCP: []string{"v"}}, nil); err == nil {
-		t.Error("README says Antigravity stops for a server that needs a variable, but Plan does not")
+		t.Error("the docs say Antigravity stops for a server that needs a variable, but Plan does not")
 	}
 	if _, err := plan(agent.Kiro, &config.Config{MCP: []string{"v"}}, nil); err != nil {
 		t.Errorf("Kiro should take a server that needs a variable: %v", err)
@@ -543,7 +548,7 @@ func TestREADMEAgentSupportTable(t *testing.T) {
 		stops   bool
 	}{"empty": {[]string{}, false}, "none listed": {[]string{"other"}, false}, "all listed": {[]string{"pkg-a", "pkg-b"}, false}, "a mix": {[]string{"pkg-a"}, true}} {
 		if err := opencode(c.plugins); (err != nil) != c.stops {
-			t.Errorf("OpenCode plugins, %s: README says stops = %v, Plan error = %v", name, c.stops, err)
+			t.Errorf("OpenCode plugins, %s: the docs say stops = %v, Plan error = %v", name, c.stops, err)
 		}
 	}
 }
@@ -553,7 +558,7 @@ func TestREADMEAgentSupportTable(t *testing.T) {
 func bp(b bool) *bool { return &b }
 
 // mergeRow is one row of the merge table: the label and the start of the
-// strategy text as the README writes them, and a check of what Merge does.
+// strategy text as the docs write them, and a check of what Merge does.
 type mergeRow struct {
 	Label    string
 	Strategy string
@@ -725,11 +730,11 @@ var mergeTable = []mergeRow{
 	}},
 }
 
-// The README merge table has the code table's rows, in order, with the
+// The merge table of the docs has the code table's rows, in order, with the
 // strategy text the code table starts them with, and Merge does what each
 // row says.
-func TestREADMEMergeTable(t *testing.T) {
-	rows := readmeTable(t, readREADME(t), "| Field | Strategy |")
+func TestDocsMergeTable(t *testing.T) {
+	rows := docTable(t, "docs/configuration.md", "| Field | Strategy |")
 	var labels, want []string
 	for _, r := range mergeTable {
 		want = append(want, r.Label)
@@ -738,11 +743,11 @@ func TestREADMEMergeTable(t *testing.T) {
 		labels = append(labels, r[0])
 	}
 	if !reflect.DeepEqual(labels, want) {
-		t.Fatalf("README merge table rows:\n  %q\nthe code table:\n  %q", labels, want)
+		t.Fatalf("the merge table rows in the docs:\n  %q\nthe code table:\n  %q", labels, want)
 	}
 	for i, r := range mergeTable {
 		if !strings.HasPrefix(rows[i][1], r.Strategy) {
-			t.Errorf("row %s: README says %q, the code table starts it with %q", r.Label, rows[i][1], r.Strategy)
+			t.Errorf("row %s: the docs say %q, the code table starts it with %q", r.Label, rows[i][1], r.Strategy)
 		}
 		t.Run(fmt.Sprint(i, " ", r.Label), r.Check)
 	}
