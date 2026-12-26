@@ -40,6 +40,7 @@ ccodolo/
 │   │   ├── config.go                # TOML struct, Load/Save, merge, validate
 │   │   ├── config_test.go
 │   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
+│   │   ├── ports.go                 # Port parsing, validation and merge
 │   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
 │   │   └── migrate_test.go
 │   ├── dashboard/                   # `ccodolo dashboard` TUI (bubbletea)
@@ -57,10 +58,12 @@ ccodolo/
 │   │   ├── dockerfile_test.go
 │   │   ├── exec_unix.go             # execCLI: replace the process via execve (see Architecture Notes)
 │   │   ├── exec_windows.go          # execCLI: child process with inherited console (no execve on Windows)
+│   │   ├── gitguard.go              # Read only mounts of .git/hooks and .git/config, notice about hooks the agent can change
 │   │   ├── hash.go                  # SHA-256 image tag computation
 │   │   ├── hash_test.go
 │   │   ├── hooks.go                 # Host-side startup-hook pre-flight warning
 │   │   ├── hooks_test.go
+│   │   ├── limits.go                # Hardening flags, CPU limit, published ports
 │   │   ├── lookup.go                # Lookup: one non-interactive run of the project's image (argv, stdin kept open until answered, timeout)
 │   │   ├── lookup_test.go
 │   │   ├── run.go                   # docker run / docker exec argv (--mount binds, env, secrets, TERM defaults), mergeEnv

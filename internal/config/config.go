@@ -22,12 +22,18 @@ type Config struct {
 	Agent           string            `toml:"agent"`
 	Runtime         string            `toml:"runtime,omitempty"`
 	Memory          string            `toml:"memory,omitempty"`
+	CPUs            *int              `toml:"cpus,omitempty"`
 	Tmux            *bool             `toml:"tmux,omitempty"`
+	ProtectGit      *bool             `toml:"protect_git,omitempty"`
 	Tools           map[string]string `toml:"tools"`
 	Build           BuildConfig       `toml:"build"`
 	Volumes         []Volume          `toml:"volumes"`
 	Environment     map[string]string `toml:"environment"`
 	PassthroughVars []string          `toml:"passthrough_vars"`
+
+	// Ports lists the container ports to publish on the host's loopback
+	// address. Nil and empty differ, as they do for MCP: see mergePorts.
+	Ports []string `toml:"ports"`
 
 	// MCP and Plugins name the servers and plugins the agent may load. Nil
 	// (key absent) leaves loading unchanged; an empty list allows none. They
@@ -154,6 +160,12 @@ func ValidRuntime(name string) bool {
 // means enabled; tmux = false opts out.
 func (cfg *Config) TmuxEnabled() bool {
 	return cfg.Tmux == nil || *cfg.Tmux
+}
+
+// GitProtected reports whether the repository's hooks and config are mounted
+// read only. Unset means they are; protect_git = false opts out.
+func (cfg *Config) GitProtected() bool {
+	return cfg.ProtectGit == nil || *cfg.ProtectGit
 }
 
 // ToolEntry represents a tool selection used internally.
@@ -445,7 +457,10 @@ func Save(cfg *Config, path string) error {
 // - agent: project overrides global
 // - runtime: project overrides global
 // - memory: project overrides global
+// - cpus: project overrides global
 // - tmux: project overrides global (unset in both means enabled)
+// - protect_git: project overrides global (unset in both means enabled)
+// - ports: see mergePorts in ports.go
 // - tools: union (deduplicated by name; project version overrides)
 // - build.custom_steps: concatenated (global first, then project)
 // - build.root_steps: concatenated (global first, then project)
@@ -482,6 +497,20 @@ func Merge(global, project *Config) *Config {
 	if project.Tmux != nil {
 		result.Tmux = project.Tmux
 	}
+
+	// CPUs: project overrides global.
+	result.CPUs = global.CPUs
+	if project.CPUs != nil {
+		result.CPUs = project.CPUs
+	}
+
+	// ProtectGit: project overrides global.
+	result.ProtectGit = global.ProtectGit
+	if project.ProtectGit != nil {
+		result.ProtectGit = project.ProtectGit
+	}
+
+	result.Ports = mergePorts(global.Ports, project.Ports)
 
 	// Tools: union; project version overrides global.
 	result.Tools = make(map[string]string)
@@ -619,6 +648,14 @@ func Validate(cfg *Config) error {
 
 	if cfg.Memory != "" && !memoryRegexp.MatchString(cfg.Memory) {
 		return fmt.Errorf(`invalid memory %q: must be a number with a k, m, or g suffix, e.g. "4g"`, cfg.Memory)
+	}
+
+	if cfg.CPUs != nil && *cfg.CPUs < 1 {
+		return fmt.Errorf("invalid cpus %d: must be a whole number, 1 or more", *cfg.CPUs)
+	}
+
+	if err := validatePorts(cfg.Ports); err != nil {
+		return err
 	}
 
 	for name := range cfg.Tools {

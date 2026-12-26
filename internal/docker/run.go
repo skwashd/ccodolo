@@ -41,8 +41,15 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 	containerWorkspace := WorkspacePath(project, workdir)
 	name := containerName(project, workdir, time.Now())
 
-	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, secrets.Names(secretVars), extraArgs)
+	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, CPULimit(rt, cfg, os.Stderr), secrets.Names(secretVars), extraArgs)
 	if err != nil {
+		return err
+	}
+	guard, err := gitGuardMounts(cfg, workdir, containerWorkspace)
+	if err != nil {
+		return err
+	}
+	if err := ensureGitHooksDir(guard); err != nil {
 		return err
 	}
 
@@ -231,6 +238,9 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 	if err := checkMountPath(rt, projectPath); err != nil {
 		return fmt.Errorf("project directory: %w", err)
 	}
+	if _, err := gitGuardMounts(cfg, workdir, "/"); err != nil {
+		return err
+	}
 	for _, v := range cfg.Volumes {
 		hostPath, err := config.ExpandHome(v.Host)
 		if err != nil {
@@ -324,6 +334,7 @@ func runArgs(
 	cfg *config.Config,
 	meta agent.Meta,
 	project, projectPath, workdir, containerName, containerWorkspace, imageTag string,
+	cpus int,
 	secretNames []string,
 	extraArgs []string,
 ) ([]string, error) {
@@ -341,6 +352,14 @@ func runArgs(
 	// in its own VM that defaults to 1GB — too small for an agent plus its
 	// toolchain — so that backend always gets an explicit size.
 	args = append(args, memoryArgs(rt, cfg)...)
+	args = append(args, cpuArgs(cpus)...)
+	args = append(args, hardeningArgs(rt)...)
+
+	ports, err := portArgs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, ports...)
 
 	// Container name.
 	args = append(args, "--name", containerName)
@@ -353,11 +372,16 @@ func runArgs(
 
 	// Host paths go through filepath.Join so they are native on every
 	// platform; container paths are always Linux paths.
-	mounts := []bindMount{
-		{src: workdir, dst: containerWorkspace},
+	guard, err := gitGuardMounts(cfg, workdir, containerWorkspace)
+	if err != nil {
+		return nil, err
+	}
+	mounts := []bindMount{{src: workdir, dst: containerWorkspace}}
+	mounts = append(mounts, guard...)
+	mounts = append(mounts, []bindMount{
 		{src: filepath.Join(projectPath, "commandhistory"), dst: "/commandhistory"},
 		{src: filepath.Join(projectPath, "common"), dst: "/home/coder/project"},
-	}
+	}...)
 	mounts = append(mounts, agentMounts(projectPath, meta)...)
 	for _, v := range cfg.Volumes {
 		hostPath, err := config.ExpandHome(v.Host)

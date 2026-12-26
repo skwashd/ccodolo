@@ -62,9 +62,11 @@ func lookupContainerName(project string, t time.Time) string {
 // config's volumes, no session labels (the dashboard lists a container by
 // them), no secrets and no launch arguments from ccodolo: the lookup must
 // see the account as the agent itself does. Both runtimes take the same keys.
-func lookupArgs(rt Runtime, cfg *config.Config, meta agent.Meta, projectPath, containerName, imageTag string, extraArgs []string) ([]string, error) {
+func lookupArgs(rt Runtime, cfg *config.Config, meta agent.Meta, projectPath, containerName, imageTag string, cpus int, extraArgs []string) ([]string, error) {
 	args := []string{"run", "--rm", "-i"}
 	args = append(args, memoryArgs(rt, cfg)...)
+	args = append(args, cpuArgs(cpus)...)
+	args = append(args, hardeningArgs(rt)...)
 	args = append(args, "--name", containerName, "-w", "/tmp")
 	for _, m := range agentMounts(projectPath, meta) {
 		pair, err := mountArg(rt, m.src, m.dst, m.readOnly)
@@ -85,8 +87,10 @@ func lookupArgs(rt Runtime, cfg *config.Config, meta agent.Meta, projectPath, co
 // Lookup runs the project's image once with spec and returns what it wrote to
 // standard output. Standard error goes to stderr. It fails when the process
 // cannot start, ends with a non-zero status, or does not end before ctx does.
-// cfg is the merged config the image was built from.
-func Lookup(ctx context.Context, rt Runtime, cfg *config.Config, project, projectPath, imageTag string, spec LookupSpec, stderr io.Writer) (string, error) {
+// cfg is the merged config the image was built from. cpus comes from
+// CPULimit, which the caller asks before its screen opens: that call can take
+// seconds and can print a warning, and Lookup runs while the screen is drawn.
+func Lookup(ctx context.Context, rt Runtime, cfg *config.Config, project, projectPath, imageTag string, cpus int, spec LookupSpec, stderr io.Writer) (string, error) {
 	a, err := agent.Parse(cfg.Agent)
 	if err != nil {
 		return "", err
@@ -95,7 +99,7 @@ func Lookup(ctx context.Context, rt Runtime, cfg *config.Config, project, projec
 	if err != nil {
 		return "", err
 	}
-	args, err := lookupArgs(rt, cfg, meta, filepath.Clean(projectPath), lookupContainerName(project, time.Now()), imageTag, spec.Args)
+	args, err := lookupArgs(rt, cfg, meta, filepath.Clean(projectPath), lookupContainerName(project, time.Now()), imageTag, cpus, spec.Args)
 	if err != nil {
 		return "", err
 	}

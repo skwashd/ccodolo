@@ -39,6 +39,21 @@ Keep masking on for noninteractive, line based commands, for example
 Any other wrapper that pipes stdout, for example `ccodolo ... | tee` or
 some CI runners, causes the same symptom for the same reason.
 
+## Git Says It Could Not Write Config File .git/config
+
+**Symptom**: in the container, git prints `could not write config file
+.git/config: Device or resource busy`. Installing git hooks fails with
+`Read-only file system`.
+
+**Cause**: ccodolo mounts `.git/config` and `.git/hooks` read only, because git
+on your host runs commands from them.
+
+**Fix**: often there is nothing to fix. `git push -u` and `git switch` still do
+their main job, and only the upstream is not saved. For `git remote add`,
+`git config` and hook installers, run the command on the host between
+sessions, or set `protect_git = false` for the project. The full list is in
+[What the Agent Can Leave Behind](git-safety.md#what-changes-for-the-agent).
+
 ## The 1Password App's SDK Library Could Not Be Loaded
 
 **Symptom**: on macOS, a launch with `--secrets` or `[secrets]` stops with

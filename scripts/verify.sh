@@ -230,6 +230,17 @@ mode_container() {
   check "container/~/.local/share owned by coder" limit 60 docker run --rm \
     --mount "type=bind,source=$tmp/data,target=/home/coder/.local/share/opencode" \
     --entrypoint sh "$image" -c 'test "$(stat -c %U /home/coder/.local/share)" = coder && touch /home/coder/.local/share/x'
+  # The mounts of gitGuardMounts and the flags of hardeningArgs. The writable
+  # .git mount is what stops the rename.
+  local guarded=$tmp/guarded
+  git init -q "$guarded" >"$LOG" 2>&1 && mkdir -p "$guarded/.git/hooks" && chmod -R a+rwX "$guarded"
+  check "container/git guard: hooks and config are read-only, .git stays put" limit 60 docker run --rm \
+    --cap-drop ALL --security-opt no-new-privileges --pids-limit 4096 \
+    --mount "type=bind,source=$guarded,target=/w" \
+    --mount "type=bind,source=$guarded/.git,target=/w/.git" \
+    --mount "type=bind,source=$guarded/.git/config,target=/w/.git/config,readonly" \
+    --mount "type=bind,source=$guarded/.git/hooks,target=/w/.git/hooks,readonly" \
+    --entrypoint sh "$image" -c 'cd /w && ! mv .git moved 2>/dev/null && ! touch .git/hooks/x 2>/dev/null && ! git config a.b c 2>/dev/null && touch .git/ok'
   # A covered repository file: an empty list mounted read-only over it, the
   # real file mounted read-only elsewhere, and the git filter ccodolo sets
   # (the values are pinned by TestCoverFilterEnvIsWhatPlanDocuments). This

@@ -17,7 +17,7 @@ import (
 func Run() error {
 	runtimes := availableRuntimes()
 	if len(runtimes) == 0 {
-		return errors.New("no container runtime found: install docker, or Apple's container CLI on macOS 26 / Apple Silicon")
+		return errors.New("no container runtime found: install docker, or version " + docker.MinAppleVersion + " or later of Apple's container CLI on macOS 26 / Apple Silicon")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

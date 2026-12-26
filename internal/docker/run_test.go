@@ -58,7 +58,7 @@ func runArgsFixture(t *testing.T, rt Runtime, memory string) (args []string, pro
 
 	args, err = runArgs(rt, cfg, meta, "proj", projectPath, workdir,
 		"test-name", "/workspace/proj/wd", "ccodolo:proj-claude-abcd1234",
-		nil, []string{"--resume"})
+		defaultCPUs, nil, []string{"--resume"})
 	if err != nil {
 		t.Fatalf("runArgs error: %v", err)
 	}
@@ -92,6 +92,10 @@ func expectedRunArgs(rt Runtime, projectPath, workdir, passthroughSet, memory st
 	}
 	if memory != "" {
 		args = append(args, "--memory", memory)
+	}
+	args = append(args, "--cpus", "2", "--cap-drop", "ALL")
+	if rt == RuntimeDocker {
+		args = append(args, "--security-opt", "no-new-privileges", "--pids-limit", "4096")
 	}
 	args = append(args, "--name", "test-name",
 		"--label", "ccodolo.project=proj",
@@ -173,7 +177,7 @@ func TestRunArgsWindowsTerminalDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	args, err := runArgs(RuntimeDocker, &config.Config{Agent: "claude"}, meta, "p",
-		t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", nil, nil)
+		t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", defaultCPUs, nil, nil)
 	if err != nil {
 		t.Fatalf("runArgs error: %v", err)
 	}
@@ -186,7 +190,7 @@ func TestRunArgsWindowsTerminalDefaults(t *testing.T) {
 	// An explicit host value still wins over the fallback.
 	t.Setenv("TERM", "xterm-ghostty")
 	args, err = runArgs(RuntimeDocker, &config.Config{Agent: "claude"}, meta, "p",
-		t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", nil, nil)
+		t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", defaultCPUs, nil, nil)
 	if err != nil {
 		t.Fatalf("runArgs error: %v", err)
 	}
@@ -273,7 +277,7 @@ func TestRunArgsRejectsCommaInVolumePath(t *testing.T) {
 		Agent:   "claude",
 		Volumes: []config.Volume{{Host: "/srv/a,b", Container: "/data"}},
 	}
-	_, err = runArgs(RuntimeDocker, cfg, meta, "p", t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", nil, nil)
+	_, err = runArgs(RuntimeDocker, cfg, meta, "p", t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", defaultCPUs, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "/srv/a,b") {
 		t.Errorf("expected error naming the offending path, got %v", err)
 	}
@@ -383,7 +387,7 @@ func TestRunArgsTmuxOptOut(t *testing.T) {
 	off := false
 	for _, rt := range []Runtime{RuntimeDocker, RuntimeApple} {
 		args, err := runArgs(rt, &config.Config{Agent: "claude", Tmux: &off}, meta, "p",
-			t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", nil, nil)
+			t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", defaultCPUs, nil, nil)
 		if err != nil {
 			t.Fatalf("runArgs error: %v", err)
 		}
@@ -441,7 +445,7 @@ func TestRunArgsSecrets(t *testing.T) {
 	}
 	for _, rt := range []Runtime{RuntimeDocker, RuntimeApple} {
 		args, err := runArgs(rt, cfg, meta, "p", t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img",
-			[]string{"API_KEY", "DB_PASSWORD"}, []string{"--resume"})
+			defaultCPUs, []string{"API_KEY", "DB_PASSWORD"}, []string{"--resume"})
 		if err != nil {
 			t.Fatalf("%s: runArgs error: %v", rt, err)
 		}
@@ -477,7 +481,7 @@ func TestRunArgsSecretSkipsTermDefault(t *testing.T) {
 
 	for _, rt := range []Runtime{RuntimeDocker, RuntimeApple} {
 		args, err := runArgs(rt, &config.Config{Agent: "claude"}, meta, "p",
-			t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", []string{"TERM"}, nil)
+			t.TempDir(), t.TempDir(), "n", "/workspace/p/wd", "img", defaultCPUs, []string{"TERM"}, nil)
 		if err != nil {
 			t.Fatalf("%s: runArgs error: %v", rt, err)
 		}
@@ -599,7 +603,7 @@ func TestRunArgsOpenCodeDataDir(t *testing.T) {
 	run := func() []string {
 		t.Helper()
 		args, err := runArgs(RuntimeDocker, &config.Config{Agent: "opencode"}, meta, "proj", projectPath, workdir,
-			"test-name", "/workspace/proj/wd", "ccodolo:proj-opencode-abcd1234", nil, nil)
+			"test-name", "/workspace/proj/wd", "ccodolo:proj-opencode-abcd1234", defaultCPUs, nil, nil)
 		if err != nil {
 			t.Fatalf("runArgs error: %v", err)
 		}

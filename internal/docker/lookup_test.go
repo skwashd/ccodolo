@@ -52,7 +52,7 @@ func TestLookupArgs(t *testing.T) {
 				PassthroughVars: []string{"LOOKUP_PASS"},
 				Volumes:         []config.Volume{{Host: t.TempDir(), Container: "/data"}},
 			}
-			got, err := lookupArgs(rt, cfg, meta, projectPath, "ccodolo-demo-lookup-202601021504", "img:1", extra)
+			got, err := lookupArgs(rt, cfg, meta, projectPath, "ccodolo-demo-lookup-202601021504", "img:1", defaultCPUs, extra)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,14 +112,14 @@ func TestLookupArgs(t *testing.T) {
 
 func TestLookupArgsAppleDefaultMemory(t *testing.T) {
 	meta, projectPath := lookupFixture(t, agent.Codex)
-	got, err := lookupArgs(RuntimeApple, &config.Config{Agent: "codex"}, meta, projectPath, "n", "img", nil)
+	got, err := lookupArgs(RuntimeApple, &config.Config{Agent: "codex"}, meta, projectPath, "n", "img", defaultCPUs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !containsSeq(got, []string{"--memory", defaultAppleMemory}) {
 		t.Errorf("args = %q", got)
 	}
-	docker, err := lookupArgs(RuntimeDocker, &config.Config{Agent: "codex"}, meta, projectPath, "n", "img", nil)
+	docker, err := lookupArgs(RuntimeDocker, &config.Config{Agent: "codex"}, meta, projectPath, "n", "img", defaultCPUs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

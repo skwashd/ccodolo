@@ -30,7 +30,7 @@ The model's maps are shared between copies of the value, which is safe because b
 
 ## The Lookup
 
-A new project has no login, so no fetch. For an existing project of an agent with connectors, `extFlow.showScreen` calls `prepareLookup` first, because the image build prints on the terminal and would garble the screen, and only the lookup (`lookupRun.run`: `docker.Lookup`, parse, `extensions.WriteConnectors`) runs behind the screen as a `tea.Cmd`, with its standard error collected in a buffer.
+A new project has no login, so no fetch. For an existing project of an agent with connectors, `extFlow.showScreen` calls `prepareLookup` first, because the image build prints on the terminal and would garble the screen, and only the lookup (`lookupRun.run`: `docker.Lookup`, parse, `extensions.WriteConnectors`) runs behind the screen as a `tea.Cmd`, with its standard error collected in a buffer. `prepareLookup` also asks the engine for the CPU limit (`docker.CPULimit`), because that call can take seconds and the lookup must not make it behind the screen. The warning about an engine that cannot limit CPU comes from the launch only.
 
 `backgroundLookup` cancels and waits for a lookup that is still running when the screen ends (esc, ctrl+c, or enter during a fetch), so no container is left behind. A failed build opens the screen with the failure line and no fetch.
 

@@ -585,6 +585,24 @@ var mergeTable = []mergeRow{
 	{"`memory`", "Project overrides global", func(t *testing.T) {
 		expect(t, "memory", config.Merge(&config.Config{Memory: "2g"}, &config.Config{Memory: "8g"}).Memory, "8g")
 	}},
+	{"`cpus`", "Project overrides global", func(t *testing.T) {
+		two, four := 2, 4
+		expect(t, "cpus", *config.Merge(&config.Config{CPUs: &two}, &config.Config{CPUs: &four}).CPUs, 4)
+		expect(t, "cpus kept", *config.Merge(&config.Config{CPUs: &two}, &config.Config{}).CPUs, 2)
+	}},
+	{"`protect_git`", "Project overrides global", func(t *testing.T) {
+		expect(t, "protect_git", config.Merge(&config.Config{ProtectGit: bp(false)}, &config.Config{ProtectGit: bp(true)}).GitProtected(), true)
+		expect(t, "protect_git unset", config.Merge(&config.Config{}, &config.Config{}).GitProtected(), true)
+	}},
+	{"`ports`", "Union, global entries first. A project entry replaces a global one with the same host or container port. A project list that is present but empty", func(t *testing.T) {
+		merge := func(g, p []string) []string {
+			return config.Merge(&config.Config{Ports: g}, &config.Config{Ports: p}).Ports
+		}
+		expect(t, "union", merge([]string{"1"}, []string{"2"}), []string{"1", "2"})
+		expect(t, "same container port", merge([]string{"3000", "1"}, []string{"3001:3000"}), []string{"1", "3001:3000"})
+		expect(t, "same host port", merge([]string{"3000"}, []string{"3000:80"}), []string{"3000:80"})
+		expect(t, "turned off", merge([]string{"3000"}, []string{}), []string{})
+	}},
 	{"`tmux`", "Project overrides global", func(t *testing.T) {
 		expect(t, "tmux", *config.Merge(&config.Config{Tmux: bp(true)}, &config.Config{Tmux: bp(false)}).Tmux, false)
 	}},

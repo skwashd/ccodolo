@@ -26,6 +26,8 @@ golangci-lint run --build-tags=secrets_1password ./...
 
 Runs the block above (vet, tests and lint, with and without the tag, and the Windows build). Run it after each change.
 
+In Claude Code, a Stop hook (`.claude/hooks/verify.sh`) runs it when Claude stops with uncommitted changes, and sends Claude back once if it fails. It is a reminder, not a gate. Other agents have only the rule in `AGENTS.md`.
+
 ### `agents`
 
 `scripts/verify.sh agents` installs the pinned agents from `internal/agent/agent.go` into `~/.cache/ccodolo-verify/agents` (override with `CCODOLO_VERIFY_AGENTS_DIR`) and launches the real Claude Code, Codex, Copilot and OpenCode against dummy MCP servers and a fake model endpoint.

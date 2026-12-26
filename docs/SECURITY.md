@@ -18,6 +18,9 @@ does not keep anything in the container away from the agent.
   `[environment]`, or fetch it with `[secrets]`.
 - **Other projects.** Each project has its own agent config, logins and shell
   history. One project does not see another's.
+- **Git's own hooks and config.** `.git/hooks` and `.git/config` are read
+  only, because git on your host runs commands from them: see
+  [What the Agent Can Leave Behind](git-safety.md).
 - **Your account's integrations.** Account connectors are off until you turn
   them on: see [Account Connectors](account-connectors.md).
 
@@ -25,12 +28,71 @@ does not keep anything in the container away from the agent.
 
 - **Anything you put in the container.** The agent can read every file you
   mount and every variable you pass. The next section has the detail.
-- **The working directory.** It is mounted writable. That is the point.
+- **The working directory.** It is mounted writable. That is the point. Your
+  host can later run what the agent wrote there, through git, your editor or
+  your CI service: see [What the Agent Can Leave Behind](git-safety.md).
 - **Against a container escape.** The boundary is the container runtime's.
-  ccodolo passes no network or capability options to `docker run`, so the
-  container has the runtime's defaults.
+  [Container Hardening](#container-hardening) lists what ccodolo adds.
+- **The network.** The container can reach anything your host can.
 - **Against the agent ignoring its limits.** `mcp`, `plugins` and
   `account_connectors` shape what the agent loads. They are not a wall.
+
+## Container Hardening
+
+Every container starts with these. You can change the CPU and memory limits,
+and nothing else.
+
+| | Docker | Apple runtime |
+|---|---|---|
+| All Linux capabilities dropped (`--cap-drop ALL`) | Yes | Yes |
+| No new privileges, so setuid programs gain nothing | Yes | No such option |
+| Process and thread limit | 4096 | No such option |
+| CPU limit ([`cpus`](configuration.md#container-cpu)) | 2 cores | 2 cores |
+| Memory limit ([`memory`](configuration.md#container-memory)) | None unless set | 4 GB |
+
+The agent runs as `coder`, not root. It holds no capabilities to begin with,
+so the first two rows close the ways to gain some. One effect: `sudo` does not
+work in a running container, even if a build step sets it up. Install what you
+need in [build steps](image-builds.md#custom-build-steps).
+
+The Apple runtime gives each container its own VM. A fork bomb there ends the
+session, not your Mac. On macOS and Windows, Docker also runs in a VM, but all
+your containers share it.
+
+The Docker column is tested on Linux. The Apple column comes from the
+documentation and source of its CLI, and is untested.
+
+### The Oldest Apple CLI
+
+With the Apple runtime, ccodolo refuses to launch when the `container` CLI is
+older than 1.2.0. That release fixed three faults in parts of the CLI that
+ccodolo uses:
+
+- **Environment variables**
+  ([CVE-2026-64786](https://github.com/apple/container/security/advisories/GHSA-xwgf-4rc5-p4m4)).
+  An older CLI copies a host variable into the container when the image names
+  it without a value. ccodolo starts the CLI with your whole environment, and
+  with the values of `[secrets]`. The image that ccodolo builds names no
+  variable that way, and it keeps nothing that a base image declares. With an
+  older CLI, that would be the only thing between your environment and the
+  container.
+- **Published ports**
+  ([CVE-2026-64773](https://github.com/apple/container/security/advisories/GHSA-wg28-286f-56v6)).
+  An older CLI keeps, without limit, what a client sends to a published port
+  before the container accepts the connection. [`ports`](configuration.md#ports)
+  listens on localhost only, which narrows who can send it.
+- **Image builds**
+  ([CVE-2026-64777](https://github.com/apple/container/security/advisories/GHSA-2v2q-4q35-h585)).
+  An older CLI can give a builder that was replaced or compromised a host file
+  from outside the build context.
+
+None of the three was tested against ccodolo. The minimum is there so that
+ccodolo's own care is not the only layer.
+
+The CLI has had `--cap-drop`, which every launch passes, since 0.12.0.
+
+The check reads what `container --version` prints. It has unit tests, and has
+not run on a Mac.
 
 ## What This Does and Does Not Protect
 

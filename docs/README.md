@@ -13,7 +13,7 @@ Each page covers one topic and stands on its own. Start with the
 
 ## Setting It Up
 
-- [Configuration](configuration.md): the global and project `ccodolo.toml`, how they merge, passthrough variables, volumes, memory, the container runtime
+- [Configuration](configuration.md): the global and project `ccodolo.toml`, how they merge, passthrough variables, volumes, ports, memory, CPU, the container runtime
 - [Authentication](authentication.md): logging each agent in, and the tokens to use instead of a browser
 - [Secrets](secrets.md): fetching variables from 1Password at launch
 - [Dev Tools](dev-tools.md): the tool catalog, tool dependencies, startup hooks
@@ -21,6 +21,7 @@ Each page covers one topic and stands on its own. Start with the
 - [Image Builds](image-builds.md): how an image is put together, custom build steps, shells
 - [Projects](projects.md): what is in a project directory, the common directory, templates
 - [Git Worktrees](git-worktrees.md): where to put worktrees so they survive the container
+- [What the Agent Can Leave Behind](git-safety.md): `protect_git`, and the git, CI and editor files to read before your host runs them
 
 ## Limiting What the Agent Loads
 

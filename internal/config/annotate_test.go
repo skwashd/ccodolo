@@ -13,11 +13,15 @@ import (
 func annotateFixture(t *testing.T) (global, project *Config) {
 	t.Helper()
 	tmuxOn, tmuxOff := true, false
+	cpus, moreCPUs := 2, 4
 	global = &Config{
 		Agent:           "claude",
 		Runtime:         "docker",
 		Memory:          "4g",
+		CPUs:            &cpus,
 		Tmux:            &tmuxOn,
+		ProtectGit:      &tmuxOn,
+		Ports:           []string{"3000", "8080"},
 		Tools:           map[string]string{"python": "", "nodejs": "22-slim"},
 		Build:           BuildConfig{RootSteps: []string{"RUN echo global-root"}, CustomSteps: []string{"RUN echo global"}},
 		Volumes:         []Volume{{Host: "~/.aws", Container: "/home/coder/.aws", ReadOnly: true}, {Host: "~/global-data", Container: "/data"}},
@@ -37,7 +41,10 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 	project = &Config{
 		Agent:           "codex",
 		Memory:          "8g",
+		CPUs:            &moreCPUs,
 		Tmux:            &tmuxOff,
+		ProtectGit:      &tmuxOff,
+		Ports:           []string{"3001:3000"},
 		Tools:           map[string]string{"nodejs": "24-slim", "uv": ""},
 		Build:           BuildConfig{CustomSteps: []string{"RUN echo \"quoted\" \\\n  && tab\there"}},
 		Volumes:         []Volume{{Host: "~/old", Container: "/project"}, {Host: "~/project-data", Container: "/data"}, {Host: "~/new", Container: "/project"}},
@@ -124,6 +131,10 @@ func TestWriteAnnotatedNotes(t *testing.T) {
 		`agent = "codex"  # project (overrides global: "claude")`,
 		`runtime = "docker"  # global`,
 		`tmux = false  # project (overrides global: true)`,
+		`cpus = 4  # project (overrides global: 2)`,
+		`protect_git = false  # project (overrides global: true)`,
+		`  "8080",  # global`,
+		`  "3001:3000",  # project`,
 		`  "GITHUB_TOKEN",  # global`,
 		`  "NPM_TOKEN",  # project`,
 		`nodejs = "24-slim"  # project (overrides global: "22-slim")`,

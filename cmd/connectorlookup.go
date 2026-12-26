@@ -16,6 +16,10 @@ import (
 // printed. A seam, like dockerBuild, so tests need no container.
 var dockerLookup = docker.Lookup
 
+// dockerCPULimit asks the engine for the CPU limit of a container. A seam, so
+// tests ask no engine.
+var dockerCPULimit = docker.CPULimit
+
 // connectorLookup is how one agent is asked for its connectors: the
 // arguments to add to the image's entrypoint, and the reader of the answer.
 type connectorLookup struct {
@@ -56,13 +60,14 @@ type lookupRun struct {
 	project     string
 	projectPath string
 	imageTag    string
+	cpus        int
 	agent       agent.Agent
 	lookup      connectorLookup
 }
 
-// prepareLookup checks the host, makes the agent's directories and builds the
+// prepareLookup checks the host, makes the agent's directories, builds the
 // image for merged (the configuration chosen so far, merged with the global
-// config). It asks the agent nothing.
+// config) and works out the CPU limit. It asks the agent nothing.
 func prepareLookup(projectName, projectPath string, a agent.Agent, merged *config.Config) (*lookupRun, error) {
 	lk, err := lookupFor(a)
 	if err != nil {
@@ -87,7 +92,11 @@ func prepareLookup(projectName, projectPath string, a agent.Agent, merged *confi
 	if err != nil {
 		return nil, fmt.Errorf("building image: %w", err)
 	}
-	return &lookupRun{rt: rt, merged: merged, project: projectName, projectPath: projectPath, imageTag: imageTag, agent: a, lookup: lk}, nil
+	// Asked here and not in run: it can take seconds, and run goes on behind
+	// a screen. The warning about an engine that cannot limit CPU is left to
+	// the launch, where the container stays. A lookup lasts seconds.
+	cpus := dockerCPULimit(rt, merged, io.Discard)
+	return &lookupRun{rt: rt, merged: merged, project: projectName, projectPath: projectPath, imageTag: imageTag, cpus: cpus, agent: a, lookup: lk}, nil
 }
 
 // run asks the agent for its connectors in the built image, and saves the
@@ -96,7 +105,7 @@ func prepareLookup(projectName, projectPath string, a agent.Agent, merged *confi
 // The container's standard error goes to stderr, which a screen must not
 // let reach the terminal. Cancelling ctx ends the lookup.
 func (l *lookupRun) run(ctx context.Context, stderr io.Writer) ([]extensions.Connector, error) {
-	out, err := dockerLookup(ctx, l.rt, l.merged, l.project, l.projectPath, l.imageTag, l.lookup.spec, stderr)
+	out, err := dockerLookup(ctx, l.rt, l.merged, l.project, l.projectPath, l.imageTag, l.cpus, l.lookup.spec, stderr)
 	if err != nil {
 		return nil, err
 	}

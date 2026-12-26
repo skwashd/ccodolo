@@ -27,7 +27,9 @@ type lookupRecorder struct {
 	buildCall int
 	spec      docker.LookupSpec
 	tag       string
+	cpus      int
 	calls     int
+	limitCall int
 }
 
 func setupLookup(t *testing.T, out string, buildErr, lookupErr error) (*lookupRecorder, string) {
@@ -43,16 +45,20 @@ func setupLookup(t *testing.T, out string, buildErr, lookupErr error) (*lookupRe
 		t.Fatal(err)
 	}
 	rec := &lookupRecorder{}
-	oldBuild, oldLookup := dockerBuild, dockerLookup
-	t.Cleanup(func() { dockerBuild, dockerLookup = oldBuild, oldLookup })
+	oldBuild, oldLookup, oldLimit := dockerBuild, dockerLookup, dockerCPULimit
+	t.Cleanup(func() { dockerBuild, dockerLookup, dockerCPULimit = oldBuild, oldLookup, oldLimit })
+	dockerCPULimit = func(docker.Runtime, *config.Config, io.Writer) int {
+		rec.limitCall++
+		return 3
+	}
 	dockerBuild = func(_ docker.Runtime, cfg *config.Config, _, _ string, _ bool) (string, error) {
 		rec.buildCfg = cfg
 		rec.buildCall++
 		return "ccodolo:img", buildErr
 	}
-	dockerLookup = func(_ context.Context, _ docker.Runtime, _ *config.Config, _, _, tag string, spec docker.LookupSpec, _ io.Writer) (string, error) {
+	dockerLookup = func(_ context.Context, _ docker.Runtime, _ *config.Config, _, _, tag string, cpus int, spec docker.LookupSpec, _ io.Writer) (string, error) {
 		rec.calls++
-		rec.spec, rec.tag = spec, tag
+		rec.spec, rec.tag, rec.cpus = spec, tag, cpus
 		return out, lookupErr
 	}
 	return rec, projectPath
@@ -200,6 +206,27 @@ func TestRefreshConnectorsFailureLeavesTheTable(t *testing.T) {
 	}
 }
 
+// The engine is asked for the CPU limit while the lookup is prepared, before a
+// screen opens, and never again while the lookup runs behind one.
+func TestPrepareLookupAsksTheCPULimitOnce(t *testing.T) {
+	rec, projectPath := setupLookup(t, claudeListOutput, nil, nil)
+	run, err := prepareLookup("demo", projectPath, agent.Claude, &config.Config{Agent: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.limitCall != 1 || rec.calls != 0 {
+		t.Fatalf("after prepare: %d limit calls and %d lookups, want 1 and 0", rec.limitCall, rec.calls)
+	}
+	for range 2 {
+		if _, err := run.run(context.Background(), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rec.limitCall != 1 || rec.cpus != 3 {
+		t.Errorf("after two lookups: %d limit calls, cpus = %d, want 1 and 3", rec.limitCall, rec.cpus)
+	}
+}
+
 // Nothing from the output but names, URLs without a query, and IDs is saved.
 func TestRefreshConnectorsSavesNoQueryString(t *testing.T) {
 	out := "claude.ai Secret: https://mcp.example.com/mcp?token=SECRETVALUE - ✓ Connected\n"
@@ -342,7 +369,7 @@ func TestFlowAppliesTheResultAndChecksIt(t *testing.T) {
 func TestFlowLookupRunsBehindTheScreenQuietly(t *testing.T) {
 	_, projectPath := setupLookup(t, claudeListOutput, nil, nil)
 	var gotStderr io.Writer
-	dockerLookup = func(_ context.Context, _ docker.Runtime, _ *config.Config, _, _, _ string, _ docker.LookupSpec, stderr io.Writer) (string, error) {
+	dockerLookup = func(_ context.Context, _ docker.Runtime, _ *config.Config, _, _, _ string, _ int, _ docker.LookupSpec, stderr io.Writer) (string, error) {
 		gotStderr = stderr
 		return claudeListOutput, nil
 	}
@@ -376,7 +403,7 @@ func TestFlowStopsALookupWhenTheScreenEnds(t *testing.T) {
 	_, projectPath := setupLookup(t, "", nil, nil)
 	started := make(chan struct{})
 	var ended atomic.Bool
-	dockerLookup = func(ctx context.Context, _ docker.Runtime, _ *config.Config, _, _, _ string, _ docker.LookupSpec, _ io.Writer) (string, error) {
+	dockerLookup = func(ctx context.Context, _ docker.Runtime, _ *config.Config, _, _, _ string, _ int, _ docker.LookupSpec, _ io.Writer) (string, error) {
 		close(started)
 		<-ctx.Done()
 		time.Sleep(20 * time.Millisecond)
