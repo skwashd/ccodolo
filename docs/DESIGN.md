@@ -49,7 +49,10 @@ the same keys.
 
 `internal/docker` supports two backends through the `Runtime` enum: `docker`
 (the default) and `apple` (experimental, Apple's `container` CLI on macOS 26
-with Apple Silicon, chosen with `runtime = "apple"`).
+with Apple Silicon, chosen with `runtime = "apple"`). `Runtime.CheckHost`
+stops a launch on a host that cannot run the chosen backend. For `apple` that
+includes a `container` CLI older than `MinAppleVersion`, so new code need not
+handle what older releases print.
 
 The apple path cannot run in CI. So backend argv construction stays in pure,
 unit tested functions: `buildArgs`, `runArgs`, `parse*ContainerList`,

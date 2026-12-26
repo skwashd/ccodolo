@@ -66,3 +66,31 @@ func TestCheckHostAppleUnsupportedHost(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckAppleVersion(t *testing.T) {
+	for output, wantErr := range map[string]bool{
+		"container CLI version 1.8.0 (build: release, commit: 0123abc)\n": false,
+		"container CLI version 1.2.0 (build: release, commit: 0123abc)\n": false,
+		"container CLI version 1.1.0 (build: release, commit: 0123abc)\n": true,
+		"container CLI version 1.0.0 (build: release, commit: 0123abc)\n": true,
+		"container CLI version 10.0.0 (build: release, commit: 0123abc)":  false,
+		"container CLI version 0.12.3 (build: release, commit: 0123abc)":  true,
+		"container CLI version 0.9.0 (build: release, commit: 0123abc)":   true,
+		// A build from source without a release number, and text that a
+		// later release might print: neither is known to be too old.
+		"container CLI version 0.0.0 (build: debug, commit: unspecified)": false,
+		"container 2": false,
+		"":            false,
+	} {
+		err := checkAppleVersion(output)
+		if (err != nil) != wantErr {
+			t.Errorf("checkAppleVersion(%q) = %v, want an error: %v", output, err, wantErr)
+		}
+	}
+	err := checkAppleVersion("container CLI version 0.12.3 (build: release, commit: 0123abc)")
+	for _, want := range []string{MinAppleVersion, "0.12.3", `runtime = "apple"`, "Docker"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the error should mention %q, got %v", want, err)
+		}
+	}
+}

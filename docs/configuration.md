@@ -229,8 +229,8 @@ and a smaller memory footprint than Docker Desktop.
 runtime = "apple"
 ```
 
-The Apple runtime requires macOS 26 on Apple Silicon, with the container
-CLI installed and its service running:
+The Apple runtime requires macOS 26 on Apple Silicon, with version 1.2.0 or
+later of the container CLI installed and its service running:
 
 ```bash
 brew install --cask container
@@ -238,8 +238,12 @@ container system start
 ```
 
 If the host cannot run the Apple runtime, ccodolo refuses to launch with an
-error explaining what is missing. To go back to Docker, remove the
-`runtime` key (or set it to `"docker"`).
+error explaining what is missing. A container CLI older than 1.2.0 is one
+such case. Older releases have security faults in how they pass environment
+variables, publish ports and build images: see
+[The Oldest Apple CLI](SECURITY.md#the-oldest-apple-cli).
+
+To go back to Docker, remove the `runtime` key (or set it to `"docker"`).
 
 Each container VM gets 4GB of memory by default — see
 [Container memory](#container-memory) to change it.

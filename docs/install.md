@@ -9,8 +9,8 @@ anywhere Go does, and everything else is a release archive.
 - Windows: Docker Desktop with the Hyper-V or WSL2 backend, run from Windows
   Terminal or PowerShell — see [Windows](windows.md) for the file sharing
   setup and the known limitations
-- Experimental: on macOS 26 with Apple Silicon, [Apple's container CLI](https://github.com/apple/container)
-  can replace Docker — see [Container runtime](configuration.md#container-runtime-experimental)
+- Experimental: on macOS 26 with Apple Silicon, [Apple's container CLI](https://github.com/apple/container),
+  version 1.2.0 or later, can replace Docker — see [Container runtime](configuration.md#container-runtime-experimental)
 
 ## Release Builds
 

@@ -39,7 +39,7 @@ and nothing else.
 
 | | Docker | Apple runtime |
 |---|---|---|
-| All Linux capabilities dropped (`--cap-drop ALL`) | Yes | Yes. Needs `container` 0.12.0 or later |
+| All Linux capabilities dropped (`--cap-drop ALL`) | Yes | Yes |
 | No new privileges, so setuid programs gain nothing | Yes | No such option |
 | Process and thread limit | 4096 | No such option |
 | CPU limit ([`cpus`](configuration.md#container-cpu)) | 2 cores | 2 cores |
@@ -56,6 +56,38 @@ your containers share it.
 
 The Docker column is tested on Linux. The Apple column comes from the
 documentation and source of its CLI, and is untested.
+
+### The Oldest Apple CLI
+
+With the Apple runtime, ccodolo refuses to launch when the `container` CLI is
+older than 1.2.0. That release fixed three faults in parts of the CLI that
+ccodolo uses:
+
+- **Environment variables**
+  ([CVE-2026-64786](https://github.com/apple/container/security/advisories/GHSA-xwgf-4rc5-p4m4)).
+  An older CLI copies a host variable into the container when the image names
+  it without a value. ccodolo starts the CLI with your whole environment, and
+  with the values of `[secrets]`. The image that ccodolo builds names no
+  variable that way, and it keeps nothing that a base image declares. With an
+  older CLI, that would be the only thing between your environment and the
+  container.
+- **Published ports**
+  ([CVE-2026-64773](https://github.com/apple/container/security/advisories/GHSA-wg28-286f-56v6)).
+  An older CLI keeps, without limit, what a client sends to a published port
+  before the container accepts the connection. [`ports`](configuration.md#ports)
+  listens on localhost only, which narrows who can send it.
+- **Image builds**
+  ([CVE-2026-64777](https://github.com/apple/container/security/advisories/GHSA-2v2q-4q35-h585)).
+  An older CLI can give a builder that was replaced or compromised a host file
+  from outside the build context.
+
+None of the three was tested against ccodolo. The minimum is there so that
+ccodolo's own care is not the only layer.
+
+The CLI has had `--cap-drop`, which every launch passes, since 0.12.0.
+
+The check reads what `container --version` prints. It has unit tests, and has
+not run on a Mac.
 
 ## What This Does and Does Not Protect
 
