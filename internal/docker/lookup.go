@@ -65,6 +65,7 @@ func lookupContainerName(project string, t time.Time) string {
 func lookupArgs(rt Runtime, cfg *config.Config, meta agent.Meta, projectPath, containerName, imageTag string, extraArgs []string) ([]string, error) {
 	args := []string{"run", "--rm", "-i"}
 	args = append(args, memoryArgs(rt, cfg)...)
+	args = append(args, hardeningArgs(rt)...)
 	args = append(args, "--name", containerName, "-w", "/tmp")
 	for _, m := range agentMounts(projectPath, meta) {
 		pair, err := mountArg(rt, m.src, m.dst, m.readOnly)

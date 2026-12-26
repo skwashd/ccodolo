@@ -341,6 +341,7 @@ func runArgs(
 	// in its own VM that defaults to 1GB — too small for an agent plus its
 	// toolchain — so that backend always gets an explicit size.
 	args = append(args, memoryArgs(rt, cfg)...)
+	args = append(args, hardeningArgs(rt)...)
 
 	// Container name.
 	args = append(args, "--name", containerName)

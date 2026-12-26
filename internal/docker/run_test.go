@@ -93,6 +93,10 @@ func expectedRunArgs(rt Runtime, projectPath, workdir, passthroughSet, memory st
 	if memory != "" {
 		args = append(args, "--memory", memory)
 	}
+	args = append(args, "--cap-drop", "ALL")
+	if rt == RuntimeDocker {
+		args = append(args, "--security-opt", "no-new-privileges", "--pids-limit", "4096")
+	}
 	args = append(args, "--name", "test-name",
 		"--label", "ccodolo.project=proj",
 		"--label", "ccodolo.workdir="+workdir,

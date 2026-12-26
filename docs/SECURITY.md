@@ -27,10 +27,34 @@ does not keep anything in the container away from the agent.
   mount and every variable you pass. The next section has the detail.
 - **The working directory.** It is mounted writable. That is the point.
 - **Against a container escape.** The boundary is the container runtime's.
-  ccodolo passes no network or capability options to `docker run`, so the
-  container has the runtime's defaults.
+  [Container Hardening](#container-hardening) lists what ccodolo adds.
+- **The network.** The container can reach anything your host can.
 - **Against the agent ignoring its limits.** `mcp`, `plugins` and
   `account_connectors` shape what the agent loads. They are not a wall.
+
+## Container Hardening
+
+Every container starts with these. You can change the memory limit, and
+nothing else.
+
+| | Docker | Apple runtime |
+|---|---|---|
+| All Linux capabilities dropped (`--cap-drop ALL`) | Yes | Yes. Needs `container` 0.12.0 or later |
+| No new privileges, so setuid programs gain nothing | Yes | No such option |
+| Process and thread limit | 4096 | No such option |
+| Memory limit ([`memory`](configuration.md#container-memory)) | None unless set | 4 GB |
+
+The agent runs as `coder`, not root. It holds no capabilities to begin with,
+so the first two rows close the ways to gain some. One effect: `sudo` does not
+work in a running container, even if a build step sets it up. Install what you
+need in [build steps](image-builds.md#custom-build-steps).
+
+The Apple runtime gives each container its own VM. A fork bomb there ends the
+session, not your Mac. On macOS and Windows, Docker also runs in a VM, but all
+your containers share it.
+
+The Docker column is tested on Linux. The Apple column comes from the
+documentation and source of its CLI, and is untested.
 
 ## What This Does and Does Not Protect
 
