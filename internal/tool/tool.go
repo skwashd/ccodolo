@@ -215,7 +215,7 @@ var builtinCatalog = []Tool{
 		Category:    "runtime",
 		Description: "Ruby",
 		SourceImage: "docker.io/library/ruby",
-		DefaultTag:  "4.0",
+		DefaultTag:  "4.1",
 		TagSuffix:   "-slim",
 		Instructions: []string{
 			"COPY --from=%s /usr/local/lib/ruby /usr/local/lib/ruby",
