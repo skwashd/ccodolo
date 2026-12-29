@@ -215,7 +215,7 @@ var builtinCatalog = []Tool{
 		Category:    "runtime",
 		Description: "Ruby",
 		SourceImage: "docker.io/library/ruby",
-		DefaultTag:  "4.0",
+		DefaultTag:  "4.1",
 		TagSuffix:   "-slim",
 		Instructions: []string{
 			"COPY --from=%s /usr/local/lib/ruby /usr/local/lib/ruby",
@@ -544,7 +544,7 @@ var builtinCatalog = []Tool{
 		Name:         "hugo",
 		Category:     "testing",
 		Description:  "Hugo static site generator (extended)",
-		DefaultTag:   "0.173.1",
+		DefaultTag:   "0.173.2",
 		Dependencies: []string{"golang"},
 		Instructions: []string{
 			`RUN curl -fsSL "https://github.com/gohugoio/hugo/releases/download/v{{.Tag}}/hugo_extended_{{.Tag}}_linux-$(dpkg --print-architecture).tar.gz" \` + "\n" +
@@ -633,7 +633,7 @@ var builtinCatalog = []Tool{
 		Category:    "testing",
 		Description: "Obscura headless browser for AI agents and web scraping",
 		SourceImage: "h4ckf0r0day/obscura",
-		DefaultTag:  "0.2.9",
+		DefaultTag:  "0.3.0",
 		Instructions: []string{
 			"COPY --from=%s /obscura /usr/local/bin/obscura",
 		},
