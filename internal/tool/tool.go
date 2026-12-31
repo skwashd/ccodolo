@@ -723,7 +723,7 @@ var builtinCatalog = []Tool{
 		Name:        "lychee",
 		Category:    "utils",
 		Description: "Lychee link checker",
-		DefaultTag:  "0.24.2",
+		DefaultTag:  "0.25.0",
 		Instructions: []string{
 			`RUN ARCH=$(dpkg --print-architecture) \` + "\n" +
 				`  && if [ "$ARCH" = "amd64" ]; then ARCH=x86_64; elif [ "$ARCH" = "arm64" ]; then ARCH=aarch64; fi \` + "\n" +
