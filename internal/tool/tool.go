@@ -233,7 +233,7 @@ var builtinCatalog = []Tool{
 		Category:    "runtime",
 		Description: "Rust toolchain (includes cargo)",
 		SourceImage: "docker.io/library/rust",
-		DefaultTag:  "1.100.1",
+		DefaultTag:  "1.101.0",
 		TagSuffix:   "-slim",
 		Instructions: []string{
 			"COPY --from=%s /usr/local/rustup /usr/local/rustup",
@@ -318,7 +318,7 @@ var builtinCatalog = []Tool{
 		Name:         "skills",
 		Category:     "package-manager",
 		Description:  "Vercel skill installer",
-		DefaultTag:   "1.12.2",
+		DefaultTag:   "1.13.1",
 		Dependencies: []string{"nodejs"},
 		Instructions: []string{
 			"RUN npm install -g skills@{{.Tag}}",
@@ -367,7 +367,7 @@ var builtinCatalog = []Tool{
 		Category:    "cloud",
 		Description: "AWS CLI v2",
 		SourceImage: "public.ecr.aws/aws-cli/aws-cli",
-		DefaultTag:  "2.44.8",
+		DefaultTag:  "2.44.11",
 		Instructions: []string{
 			"COPY --from=%s /usr/local/aws-cli /usr/local/aws-cli",
 			"RUN ln -sf /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws",
@@ -433,7 +433,7 @@ var builtinCatalog = []Tool{
 		Name:        "opentofu",
 		Category:    "cloud",
 		Description: "OpenTofu (open-source Terraform fork, tofu CLI)",
-		DefaultTag:  "1.13.13",
+		DefaultTag:  "1.13.14",
 		Instructions: []string{
 			`RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v{{.Tag}}/tofu_{{.Tag}}_linux_$(dpkg --print-architecture).tar.gz" \` + "\n" +
 				`  | tar -xzf - -C /usr/local/bin tofu`,
@@ -723,7 +723,7 @@ var builtinCatalog = []Tool{
 		Name:        "lychee",
 		Category:    "utils",
 		Description: "Lychee link checker",
-		DefaultTag:  "0.24.2",
+		DefaultTag:  "0.25.0",
 		Instructions: []string{
 			`RUN ARCH=$(dpkg --print-architecture) \` + "\n" +
 				`  && if [ "$ARCH" = "amd64" ]; then ARCH=x86_64; elif [ "$ARCH" = "arm64" ]; then ARCH=aarch64; fi \` + "\n" +
@@ -807,7 +807,7 @@ var builtinCatalog = []Tool{
 		Name:        "rumdl",
 		Category:    "utils",
 		Description: "Markdown linter",
-		DefaultTag:  "0.4.4",
+		DefaultTag:  "0.4.5",
 		Instructions: []string{
 			`RUN ARCH=$(dpkg --print-architecture) \` + "\n" +
 				`  && if [ "$ARCH" = "amd64" ]; then ARCH=x86_64; elif [ "$ARCH" = "arm64" ]; then ARCH=aarch64; fi \` + "\n" +
@@ -880,7 +880,7 @@ var builtinCatalog = []Tool{
 		Category:    "utils",
 		Description: "GitHub Actions workflow security analyzer",
 		SourceImage: "ghcr.io/zizmorcore/zizmor",
-		DefaultTag:  "1.33.1",
+		DefaultTag:  "1.34.0",
 		Instructions: []string{
 			"COPY --from=%s /usr/bin/zizmor /usr/local/bin/zizmor",
 		},
