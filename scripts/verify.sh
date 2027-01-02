@@ -270,8 +270,24 @@ gateway_image_checks() {
   # The bundle is for public = true: the gateway asks the forge over https.
   check "container/gateway image has a CA bundle" \
     bash -c "c=\$(docker create $img) && trap 'docker rm \$c >/dev/null' EXIT && docker cp \$c:/etc/ssl/certs/ca-certificates.crt - | tar -xO | grep -q 'BEGIN CERTIFICATE'"
+  check "container/gateway image: its user can enter /etc, where Docker puts resolv.conf and hosts" image_etc_open "$img"
   check "container/gateway image exports ccodolo-agent as a launch asks" \
     bash -c "docker run --rm --cap-drop ALL --pull never --network none --security-opt no-new-privileges --read-only --entrypoint /ccodolo-agent $img export | head -c 4 | grep -q ELF"
+}
+
+# image_etc_open IMAGE: /etc in the image, and each directory down to the CA bundle, can be
+# entered by a user that is not root. The sidecars are scratch images and run as such a user.
+# Docker mounts resolv.conf and hosts in /etc, so a sidecar that cannot enter it can look no
+# name up, and one that cannot read the CA bundle trusts no server.
+image_etc_open() {
+  local c modes rc=0
+  c=$(docker create "$1") || return 1
+  modes=$(docker cp "$c":/etc - | tar -tv | awk '$1 ~ /^d/ {print $1, $NF}')
+  docker rm "$c" >/dev/null
+  [ -n "$modes" ] || return 1
+  # Every directory line must have the execute bit for others.
+  printf '%s\n' "$modes" | grep -v '^d[rwxsS-]\{8\}[xt]' && rc=1
+  return $rc
 }
 
 # lock_run NAME COUNT: runs embedded/scripts/lock.sh in a Docker container with
@@ -762,6 +778,7 @@ proxy_image_checks() {
     bash -c "u=\$(docker image inspect -f '{{.Config.User}}' $img); [ -n \"\$u\" ] && [ \"\${u%%:*}\" != root ] && [ \"\${u%%:*}\" != 0 ]"
   check "container/proxy image carries the licence of iron-proxy" \
     bash -c "docker run --rm --pull never --entrypoint /ccodolo-agent $img export >/dev/null && docker create --name ccodolo-verify-lic-\$\$ $img >/dev/null && docker cp ccodolo-verify-lic-\$\$:/licenses/iron-proxy/LICENSE - | grep -q 'Apache License'; rc=\$?; docker rm -f ccodolo-verify-lic-\$\$ >/dev/null 2>&1; exit \$rc"
+  check "container/proxy image: its user can enter /etc, where Docker puts resolv.conf and hosts" image_etc_open "$img"
   local want
   want=$(cd "$ROOT" && go run ./scripts/verify/proxycheck pin -arch "$(go env GOARCH)" | sed -n 's/^version=//p')
   check "container/proxy image runs the pinned iron-proxy ($want)" \
