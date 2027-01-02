@@ -189,7 +189,7 @@ func TestGuardReview(t *testing.T) {
 		"the listed host on another port":   {allow("git.corp.example", 8443), netpolicy.CodePrivateAddress},
 		"another name for the same address": {allow("alias.example.com", 443), netpolicy.CodePrivateAddress},
 		"a public name":                     {allow("public.example.com", 443), netpolicy.CodeAllowed},
-		"a name that does not resolve":      {allow("nothing.example.com", 443), netpolicy.CodeInternal},
+		"a name that does not resolve":      {allow("nothing.example.com", 443), netpolicy.CodeLookupFailed},
 		"a refusal stays a refusal":         {netpolicy.Decision{Code: netpolicy.CodeNotAllowed, Host: "alias.example.com", Port: 443}, netpolicy.CodeNotAllowed},
 	} {
 		got := g.Review(ctx, tc.d)
@@ -250,7 +250,7 @@ func TestFindPrivateHostsPortsAndWarnings(t *testing.T) {
 	if len(got.Addresses) != 1 || got.Addresses[0].String() != "10.1.2.3" {
 		t.Errorf("addresses %v", got.Addresses)
 	}
-	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "wiki.corp.example:443") {
+	if len(got.Warnings) != 2 || !strings.Contains(strings.Join(got.Warnings, " "), "wiki.corp.example:443") || !strings.Contains(strings.Join(got.Warnings, " "), "gone.example.com:443 could not be looked up") {
 		t.Errorf("warnings %v", got.Warnings)
 	}
 }
@@ -447,5 +447,124 @@ func TestAddressesThatMustStayRefusedAreNeverCarvedOut(t *testing.T) {
 	got := FindPrivateHosts(context.Background(), &pol, look)
 	if len(got.Addresses) != 1 || got.Addresses[0].String() != "10.1.2.3" || len(got.Warnings) != 1 {
 		t.Errorf("%+v", got)
+	}
+}
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *fakeClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func TestGuardCache(t *testing.T) {
+	clock := &fakeClock{t: time.Unix(1000, 0)}
+	var mu sync.Mutex
+	calls := 0
+	answer := "93.184.216.34"
+	fail := false
+	release := make(chan struct{})
+	var block bool
+	look := func(context.Context, string) ([]netip.Addr, error) {
+		mu.Lock()
+		calls++
+		a, f, b := answer, fail, block
+		mu.Unlock()
+		if b {
+			<-release
+		}
+		if f {
+			return nil, fmt.Errorf("servfail")
+		}
+		return []netip.Addr{netip.MustParseAddr(a)}, nil
+	}
+	g := NewGuard(PrivateHosts{Entries: []string{"git.corp.example:443"}, Addresses: []netip.Addr{netip.MustParseAddr("10.1.2.3")}}, look)
+	g.now = clock.now
+	d := netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed, Host: "api.example.com", Port: 443}
+	ctx := context.Background()
+	n := func() int { mu.Lock(); defer mu.Unlock(); return calls }
+
+	// Many requests, one lookup.
+	for i := 0; i < 50; i++ {
+		if !g.Review(ctx, d).Allow {
+			t.Fatal("refused")
+		}
+	}
+	if n() != 1 {
+		t.Errorf("%d lookups for 50 requests", n())
+	}
+	// A fresh lookup after the time, and the name has turned to a carved address.
+	mu.Lock()
+	answer = "10.1.2.3"
+	mu.Unlock()
+	clock.add(GuardCacheTTL - time.Millisecond)
+	if !g.Review(ctx, d).Allow || n() != 1 {
+		t.Error("the answer was looked up again too soon")
+	}
+	clock.add(2 * time.Millisecond)
+	if got := g.Review(ctx, d); got.Allow || got.Code != netpolicy.CodePrivateAddress {
+		t.Errorf("a name that turned to a carved address after the cache ran out: %+v", got)
+	}
+	if n() != 2 {
+		t.Errorf("%d lookups", n())
+	}
+	// A failure is refused with its own code, and kept for a shorter time.
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	clock.add(GuardCacheTTL)
+	got := g.Review(ctx, d)
+	if got.Allow || got.Code != netpolicy.CodeLookupFailed || !strings.Contains(got.Message("p"), "could not be looked up") {
+		t.Errorf("a failed lookup: %+v", got)
+	}
+	before := n()
+	g.Review(ctx, d)
+	if n() != before {
+		t.Error("a failure was not kept at all")
+	}
+	mu.Lock()
+	fail = false
+	answer = "93.184.216.34"
+	mu.Unlock()
+	clock.add(GuardFailureTTL + time.Millisecond)
+	if !g.Review(ctx, d).Allow {
+		t.Error("a failure was kept longer than its time")
+	}
+	if GuardFailureTTL >= GuardCacheTTL {
+		t.Error("a failure is kept as long as an answer")
+	}
+
+	// Lookups of one name that are in flight are joined.
+	mu.Lock()
+	block, calls = true, 0
+	mu.Unlock()
+	d2 := netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed, Host: "slow.example.com", Port: 443}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); g.Review(ctx, d2) }()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if n() != 1 {
+		t.Errorf("%d lookups for 20 joined requests", n())
+	}
+}
+
+func TestFindPrivateHostsWarnsOfAPortedNameThatDoesNotResolve(t *testing.T) {
+	look := func(context.Context, string) ([]netip.Addr, error) { return nil, fmt.Errorf("no such host") }
+	pol, _ := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: "deny", Allow: []string{"git.corp.example:443", "plain.example.com"}})
+	got := FindPrivateHosts(context.Background(), &pol, look)
+	if len(got.Failed) != 1 || got.Failed[0] != "git.corp.example:443" {
+		t.Errorf("failed %v", got.Failed)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "git.corp.example:443 could not be looked up") {
+		t.Errorf("warnings %v", got.Warnings)
 	}
 }

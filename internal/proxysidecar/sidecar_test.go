@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -699,5 +700,41 @@ func TestSidecar_MetadataNameWithAPortReachesNothing(t *testing.T) {
 	}
 	if up.count() != 0 {
 		t.Error("the server saw a request")
+	}
+}
+
+// A failure of DNS during a reload does not cut off a listed private host whose
+// policy did not change.
+func TestSidecar_ReloadKeepsAPrivateHostWhenDNSFails(t *testing.T) {
+	var up *upstream
+	var s *sidecar
+	var dnsDown atomic.Bool
+	s = startSidecarWithUpstream(t, &up, func(port int) sidecarOpts {
+		return sidecarOpts{allow: []string{"private.test:" + strconv.Itoa(port)}, opts: func(o *Options) {
+			o.Lookup = func(ctx context.Context, h string) ([]netipAddr, error) {
+				if dnsDown.Load() {
+					return nil, fmt.Errorf("servfail")
+				}
+				return lookupTestNames(ctx, h)
+			}
+		}}
+	}, nil)
+	s.mustLoad()
+	s.holdLifeline("")
+	p := strconv.Itoa(up.port)
+	c := s.client("https:"+p, false)
+	if resp, _, err := get(t, c, "https://private.test:"+p+"/", "before"); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", err, resp)
+	}
+	dnsDown.Store(true)
+	rr, err := s.reload(newPolicy(t, sidecarOpts{allow: []string{"private.test:" + p}}))
+	if err != nil {
+		t.Fatalf("a reload with DNS down was refused: %v", err)
+	}
+	if len(rr.Warnings) == 0 {
+		t.Error("no warning that the lookup failed")
+	}
+	if resp, _, err := get(t, c, "https://private.test:"+p+"/", "during"); err != nil || resp.StatusCode != 200 {
+		t.Errorf("the private host was cut off by a failure of DNS: %v %v", err, resp)
 	}
 }

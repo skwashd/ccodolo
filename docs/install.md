@@ -76,6 +76,26 @@ loads the library, it checks that the library is signed by AgileBits, and it
 stops if the check fails. Install from the Homebrew cask or the release
 archive. If you sign the binary again, keep the entitlement.
 
+## Sidecar Images
+
+When `[git]` is on, ccodolo starts a second container, the git gateway, from an image on
+Docker Hub (`skwashd/ccodolo-git-gateway`, for `linux/amd64` and `linux/arm64`). When
+`[network]` is on, it starts the proxy, from `skwashd/ccodolo-proxy`. It pulls an image
+the first time it needs it, and not again while the image is in the local store.
+`ccodolo version` prints the reference that your build uses for each image.
+
+- **A release build** pulls the image of its own version, by the digest that the release was
+  built with. If the registry gives other contents for that digest, the pull fails.
+- **A `go install` build** pulls by the version tag, because it has no digest, and says once
+  that it did not check the contents.
+- **A build from a checkout, and a snapshot,** never pull. They use
+  `ccodolo-git-gateway:dev` and `ccodolo-proxy:dev` from the local image store. Make them with
+  `scripts/build-sidecars.sh`.
+
+A project with neither `[git]` nor `[network]` pulls nothing extra. To get an image from
+another registry, see [Mirroring the Gateway Image](git-keys.md#mirroring-the-gateway-image)
+and [Mirroring the Proxy Image](network.md#mirroring-the-proxy-image).
+
 ## Build from Source
 
 ```bash

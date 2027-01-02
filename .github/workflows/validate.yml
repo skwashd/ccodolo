@@ -215,6 +215,69 @@ jobs:
           docker rm "$CID" >/dev/null
           [ "$elapsed" -lt 5 ] || { echo "docker stop took ${elapsed}s: session.sh did not handle SIGTERM"; exit 1; }
 
+  # The sidecar images, built the way the release builds them but never
+  # pushed: this job has no login and no secret, so it also runs on a fork.
+  # The first step stages the contexts with the script that the release job
+  # uses. The second builds both platforms from them. The third is the
+  # container test of the launch, which builds the development images with the
+  # same script and runs them. Docker must be there: a NOT RUN of the checks
+  # that need it fails the job. The NOT RUN results that are allowed need a
+  # person, a Mac, a Windows machine or two minutes of waiting.
+  sidecar-images:
+    name: Sidecar images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Stage the build contexts
+        run: scripts/build-sidecars.sh stage "$RUNNER_TEMP/sidecars" amd64 arm64
+
+      - name: Build ccodolo-git-gateway for both platforms
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: ${{ runner.temp }}/sidecars/ccodolo-git-gateway
+          file: sidecar/git-gateway/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          provenance: false
+          sbom: false
+
+      - name: Build ccodolo-proxy for both platforms
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: ${{ runner.temp }}/sidecars/ccodolo-proxy
+          file: sidecar/proxy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          provenance: false
+          sbom: false
+
+      - name: Run the container checks
+        run: >-
+          scripts/verify.sh container
+          "--allow-not-run=container/launch with MCP and plugin limits,container/git session: docker pause for longer than the keepalive,container/git session: detach and reattach with tmux,container/proxy: an allowed request and a private host and a published port in a container,container/proxy on Apple's runtime,container/git session: signed commit and tag shown as Verified on GitHub with Docker and with Apple's runtime and a launch on Windows,container/credentials: git clone and git push and gh pr view with a placeholder token in a real session,container/credentials: one session with a real API key and one with gh,container/network session: a signed commit with [git] and [network] together on a real forge,container/network session on OrbStack,container/network session on Docker Desktop,container/network session on Colima,container/network session on Windows with Docker Desktop,container/network session: [network] alone: UDP 443 gets no answer,container/network session: tcp entry and the holder: UDP 443 gets no answer,container/network session: with [git] on as well: UDP 443 gets no answer,container/network session: [network] alone: ICMP,container/network session: tcp entry and the holder: ICMP,container/network session: with [git] on as well: ICMP"
+
   # Starts the real pinned Claude Code, Codex, Copilot CLI and OpenCode against
   # dummy MCP servers and a fake model endpoint, with the arguments and files
   # from the real extensions.Plan and Apply. It needs no secrets and no

@@ -44,4 +44,38 @@ func printVersion(w io.Writer) {
 		providers = strings.Join(compiled, ", ")
 	}
 	_, _ = fmt.Fprintf(w, "secrets: %s\n", providers)
+	for _, l := range imageLines(sidecar.Current()) {
+		_, _ = fmt.Fprintln(w, l)
+	}
+}
+
+// imageLines says which sidecar images this build uses, one line each, for the
+// release check in scripts/sidecar-release.sh, which reads the word after
+// "image:". It is the reference that a launch hands to the runtime, so a release
+// build shows repo:version@sha256:..., a build with no digest shows the tag
+// and says so, and a development build shows its local image. The proxy line
+// appears once a digest was built in, which is when a release has that image.
+func imageLines(rel sidecar.Release) []string {
+	var lines []string
+	for _, img := range []struct{ label, name string }{
+		{"git gateway", sidecar.GitGateway},
+		{"proxy", sidecar.Proxy},
+	} {
+		if img.name == sidecar.Proxy && rel.Digests[img.name] == "" {
+			continue
+		}
+		ref, err := sidecar.ResolveFor(rel, "", img.name)
+		if err != nil {
+			continue
+		}
+		note := ""
+		switch {
+		case ref.Local:
+			note = " (development build, not pulled)"
+		case !ref.Checked:
+			note = " (no digest, not checked)"
+		}
+		lines = append(lines, fmt.Sprintf("%s image: %s%s", img.label, ref.Image, note))
+	}
+	return lines
 }

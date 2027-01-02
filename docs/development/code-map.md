@@ -5,12 +5,13 @@ Where things live. One line per file that is not obvious from its name.
 ```
 ccodolo/
 ├── .github/
-│   ├── dependabot.yml               # Weekly updates for github-actions and gomod
+│   ├── dependabot.yml               # Daily updates for github-actions (workflows and .github/actions/*), gomod and docker (sidecar base images)
 │   ├── zizmor.yml                   # zizmor security scanner config
+│   ├── actions/publish-sidecar/     # Composite action: publish one sidecar image once, take the index digest, attest it (used by release.yml)
 │   └── workflows/
-│       ├── release.yml              # goreleaser (triggered by v* tags)
+│       ├── release.yml              # images job (sidecar images, Docker Hub), goreleaser (triggered by v* tags), then the macOS signing and image digest checks
 │       ├── updates.yml              # daily agent + tool version bumps (opens PRs)
-│       ├── validate.yml             # go vet, go test, golangci-lint (default and secrets_1password, plus a macOS secrets_1password leg), cross-platform build, ccodolo-1password snapshot build, real-agents job (`scripts/verify.sh agents`), docker image smoke test
+│       ├── validate.yml             # go vet, go test, golangci-lint (default and secrets_1password, plus a macOS secrets_1password leg), cross-platform build, ccodolo-1password snapshot build, real-agents job (`scripts/verify.sh agents`), sidecar images job (both platforms, no push, `scripts/verify.sh container`), docker image smoke test
 │       ├── verify-macos-signing.yml # codesign checks of the released darwin_all binaries (called by release.yml, or run by hand for a tag)
 │       └── zizmor.yml               # GitHub Actions security scanning
 ├── .golangci.yml                    # Default linters + gofmt as a formatter check
@@ -51,6 +52,7 @@ ccodolo/
 │   │   └── migrate_test.go
 │   ├── sidecar/
 │   │   ├── resolve.go               # Resolve: which sidecar image a launch uses (release, go install, development build)
+│   │   ├── goreleaser_test.go       # Every ldflags list of .goreleaser.yml that stamps main.version also stamps both image digests
 │   │   └── image.go                 # Pull, label check and helper export through the Exec seam, argv in pure functions; the cache by image ID
 │   ├── ctlsock/                     # Control socket of a sidecar: Serve takes one JSON document, Send is the `load` client. Knows nothing of what the document means
 │   ├── dashboard/                   # `ccodolo dashboard` TUI (bubbletea)
@@ -196,11 +198,12 @@ ccodolo/
 │   └── development/                 # For people changing the code: testing, CI, this map, subsystem notes
 ├── sidecar/
 │   ├── agent-helper/                # ccodolo-agent: version, export, hold, forward (raw tcp entries by number), connect (the image's ProxyCommand: sends the token line, joins the streams) and known-hosts (the gateway's host key under the alias ccodolo-gateway), in connect_linux.go. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
-│   ├── git-gateway/                 # Dockerfile of the git gateway image: for now only the helper
+│   ├── git-gateway/                 # Dockerfile of the git gateway image: the helper, the gateway and a pinned CA bundle stage
 │   └── proxy/                       # ccodolo-proxy and its Dockerfile: iron-proxy and its CA bundle from the official image by digest, the licence, the helper
 ├── scripts/
 │   ├── verify.sh                    # Self-verification: quick, agents, container, proxy modes (see Go Code Validation)
-│   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev, ccodolo-proxy:dev) with the helper
+│   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev, ccodolo-proxy:dev), or stages the build contexts of both architectures for the release (`stage`)
+│   ├── sidecar-release.sh           # The registry side of a release: lookup of a version tag (index digest), and the check of a released binary against the registry
 │   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command)
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 │       ├── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container

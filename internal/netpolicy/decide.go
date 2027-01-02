@@ -80,6 +80,7 @@ const (
 	CodeBodyCut          Code = "body_cut"          // a body that may be cut, to a host not in allow
 	CodePrivateAddress   Code = "private_address"   // a name that leads to the address of a private web host listed with its port
 	CodeBodyTooLarge     Code = "body_too_large"    // an allowed request whose body the proxy cannot send on whole
+	CodeLookupFailed     Code = "lookup_failed"     // a name that the proxy could not look up, when it had to
 	CodeNotAllowed       Code = "not_allowed"       // no rule, and unknown does not allow it
 	CodeJudgeUnavailable Code = "judge_unavailable" // no rule, unknown is "judge", and there is no judge yet
 	CodeNoDecision       Code = "no_decision"       // no check decided: the answer is no
@@ -93,7 +94,7 @@ func Codes() []Code {
 		CodeAllowed, CodeUnknownAllowed, CodeConnectDeferred,
 		CodeBadRequest, CodeHostMismatch, CodePort, CodePlainHTTP, CodeIPAddress,
 		CodeDNSOverHTTPS, CodeDenied, CodeGitRepository, CodeGitRequest,
-		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision,
+		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision,
 		CodeInternal, CodeTimeout,
 	}
 }

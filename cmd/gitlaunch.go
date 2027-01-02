@@ -221,11 +221,6 @@ func gitLaunchLines(cfg *config.Config, info gitLaunchInfo) []string {
 	}
 	lines := []string{"Git over SSH goes through a gateway that holds your key: " + list + ". " + signing}
 
-	for i, h := range g.Hosts {
-		if h.Public != nil && *h.Public {
-			lines = append(lines, fmt.Sprintf("Note: public = true for %s does not work in this version. The gateway cannot check that a repository is public, so a fetch of a repository that is not listed is refused.", g.Hosts[i].Address()))
-		}
-	}
 	if !info.NetworkOn {
 		lines = append(lines, "Note: the lists limit what your key can do. The agent can still reach the network by other routes, so a key that someone gives it is not limited by them.")
 	}

@@ -36,6 +36,9 @@ type PrivateHosts struct {
 	// Addresses are every address that those names resolved to and iron-proxy
 	// refuses, so the ones that come out of the refused ranges.
 	Addresses []netip.Addr
+	// Failed are the "host:port" entries whose name could not be looked up. A
+	// reload keeps the ones that were exempt before.
+	Failed []string
 	// Warnings are for the launch to print.
 	Warnings []string
 }
@@ -62,6 +65,10 @@ func FindPrivateHosts(ctx context.Context, p *netpolicy.Policy, lookup LookupFun
 		addrs, err := lookup(lctx, r.Host)
 		cancel()
 		if err != nil {
+			if r.Port != 0 {
+				out.Failed = append(out.Failed, key)
+				out.Warnings = append(out.Warnings, fmt.Sprintf("%s could not be looked up, so a private address for it would be refused", key))
+			}
 			continue
 		}
 		var private []netip.Addr
@@ -119,6 +126,14 @@ func FindPrivateHosts(ctx context.Context, p *netpolicy.Policy, lookup LookupFun
 // agent cannot reach any other private address this way.
 type Guard struct {
 	lookup LookupFunc
+	// now is the clock of the cache, and ttl and failTTL how long an answer and a
+	// failure are kept.
+	now     func() time.Time
+	ttl     time.Duration
+	failTTL time.Duration
+
+	cmu   sync.Mutex
+	cache map[string]*lookupEntry
 
 	mu     sync.RWMutex
 	carved map[netip.Addr]bool
@@ -130,7 +145,7 @@ func NewGuard(h PrivateHosts, lookup LookupFunc) *Guard {
 	if lookup == nil {
 		lookup = SystemLookup
 	}
-	g := &Guard{lookup: lookup}
+	g := &Guard{lookup: lookup, now: time.Now, ttl: GuardCacheTTL, failTTL: GuardFailureTTL, cache: map[string]*lookupEntry{}}
 	g.Set(h)
 	return g
 }
@@ -166,9 +181,10 @@ func (g *Guard) Review(ctx context.Context, d netpolicy.Decision) netpolicy.Deci
 		// An address as a host is refused before this, and is not a name.
 		return d
 	}
-	addrs, err := g.lookup(ctx, d.Host)
+	addrs, err := g.resolve(ctx, d.Host)
 	if err != nil || len(addrs) == 0 {
-		return netpolicy.Decision{Code: netpolicy.CodeInternal, Host: d.Host, Port: d.Port}
+		// Still a refusal, but with a reason that says it is DNS and not policy.
+		return netpolicy.Decision{Code: netpolicy.CodeLookupFailed, Host: d.Host, Port: d.Port}
 	}
 	for _, a := range addrs {
 		if carved[a.Unmap()] {
@@ -196,4 +212,91 @@ func Review(g *Guard, forwardsRemainder bool) func(ctx context.Context, d netpol
 		}
 		return g.Review(ctx, d)
 	}
+}
+
+// The guard keeps an answer for a short time, and joins lookups of one name that
+// are in flight. Without it, once one private host is listed, every allowed
+// request costs a lookup.
+//
+// The time is short on purpose. The guard and iron-proxy each look the name up,
+// and the design already admits a gap between the two: a name that changes
+// between them can reach a carved address. A cache that held an answer for
+// long would widen that gap, and a name that turned to a carved address would
+// stay allowed until the cache ran out. So an answer is kept for GuardCacheTTL,
+// which is the order of the TTL that a name server gives for a name that is
+// meant to change, and a failure for less, so a short outage of DNS does not
+// refuse for long. iron-proxy still checks the address that it connects to
+// against the ranges, so the guard matters only for the carved addresses, and
+// nothing a cache does can open any other.
+const (
+	GuardCacheTTL   = 5 * time.Second
+	GuardFailureTTL = 1 * time.Second
+)
+
+type lookupEntry struct {
+	done  chan struct{}
+	addrs []netip.Addr
+	err   error
+	at    time.Time
+}
+
+// resolve looks a name up through the cache.
+func (g *Guard) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	g.cmu.Lock()
+	e, ok := g.cache[host]
+	if ok {
+		select {
+		case <-e.done:
+			ttl := g.ttl
+			if e.err != nil || len(e.addrs) == 0 {
+				ttl = g.failTTL
+			}
+			if g.now().Sub(e.at) >= ttl {
+				ok = false
+			}
+		default: // in flight: join it
+		}
+	}
+	if !ok {
+		e = &lookupEntry{done: make(chan struct{})}
+		g.cache[host] = e
+		if len(g.cache) > 1024 {
+			for k, v := range g.cache {
+				select {
+				case <-v.done:
+					delete(g.cache, k)
+				default:
+				}
+			}
+			g.cache[host] = e
+		}
+		g.cmu.Unlock()
+		// The lookup does not take the context of the first request, which may end
+		// while others wait for the answer.
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		e.addrs, e.err = g.lookup(lctx, host)
+		cancel()
+		e.at = g.now()
+		close(e.done)
+	} else {
+		g.cmu.Unlock()
+	}
+	select {
+	case <-e.done:
+		return e.addrs, e.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Entries are the "host:port" entries that are exempt now.
+func (g *Guard) Entries() []string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]string, 0, len(g.exempt))
+	for e := range g.exempt {
+		out = append(out, e)
+	}
+	sort.Strings(out)
+	return out
 }

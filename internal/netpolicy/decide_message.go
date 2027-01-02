@@ -72,6 +72,8 @@ func (d Decision) Message(project string) string {
 		fmt.Fprintf(&sb, "%s leads to the address of a private host that this project listed under another name.%s", name, noRoute)
 	case CodeBodyTooLarge:
 		fmt.Fprintf(&sb, "that request to %s has a body that this proxy cannot send on whole, so it was refused and not cut short.%s", name, noRoute)
+	case CodeLookupFailed:
+		fmt.Fprintf(&sb, "%s could not be looked up, so the request was refused. This is a DNS problem and not the policy of this project. It may pass if you try again.", name)
 	case CodeHostMismatch:
 		fmt.Fprintf(&sb, "that request names more than one host, so it was refused.%s", noRoute)
 	case CodeBadRequest:

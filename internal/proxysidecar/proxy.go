@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -664,6 +665,16 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	}
 	// iron-proxy's list of refused ranges keeps every address it was started
 	// with, so the guard keeps them too, and only the exempt names change.
+	// A name that could not be looked up now keeps the exemption that it had, so a
+	// failure of DNS does not cut off a listed private host.
+	before := guard.Entries()
+	for _, f := range private.Failed {
+		if slices.Contains(before, f) {
+			private.Entries = append(private.Entries, f)
+			private.Warnings = append(private.Warnings, f+" could not be looked up, and stays as it was")
+		}
+	}
+	sort.Strings(private.Entries)
 	private.Addresses = state.carvedList
 	guard.Set(private)
 	srv.SetPolicy(&pol)

@@ -162,6 +162,8 @@ They do not cover the project images. Their base, `docker.io/library/debian`, is
 fixed, and each tool has its own source image. See
 [Pulling from an Internal Registry](../custom-tools.md#pulling-from-an-internal-registry).
 
+Each release publishes its images before it builds the binaries, because the binaries carry the digests. The release job pushes each image under the version tag only when that tag does not exist yet, takes the digest of the multi platform index, attests it, and passes it to goreleaser. A second run of the same tag finds the images and uses their digests, and a version tag is never moved to a different digest. A check at the end runs the released binary (`ccodolo version` prints the image references) and compares its digests with the registry. Only a tag of the form `vX.Y.Z` publishes images, because ccodolo treats any other version as a development build. See [CI and Releases](ci.md#sidecar-images).
+
 ### The Network
 
 Docker gives the host an address on every bridge, including an `--internal` one.
@@ -696,7 +698,7 @@ port, a Git repository or a body that was cut. The text never repeats the reques
 name that was checked. The project name comes from the proxy's settings.
 
 The codes are `not_allowed`, `judge_unavailable`, `denied`, `bad_request`, `host_mismatch`,
-`port`, `plain_http`, `ip_address`, `dns_over_https`, `git_repository`, `git_request`, `body_cut`, `private_address`, `body_too_large`,
+`port`, `plain_http`, `ip_address`, `dns_over_https`, `git_repository`, `git_request`, `body_cut`, `private_address`, `body_too_large`, `lookup_failed`,
 `internal_error`, `timeout` and `no_decision`. An allowed request has `allowed`, `unknown_allowed`
 or `connect_deferred`. `netpolicy.Codes` lists them.
 
@@ -878,7 +880,7 @@ host_key = "ssh-ed25519 AAAA..."
 
 - **Fetch:** only the repositories in `push` and `fetch`. One key often covers several clients,
   so being able to read a repository is not enough. Private submodules and dependencies have to
-  be listed. `public = true` adds any public repository. The check for "public" is remembered for ten minutes (a no for one), so a repository made private can still be fetched with your key for up to ten minutes. The gateway image has no CA bundle at first, which makes the check fail closed. That choice avoids a base image that is not pinned. Add a pinned stage that copies `/etc/ssl/certs/ca-certificates.crt` when the Dependabot `docker` ecosystem is set up (task 07).
+  be listed. `public = true` adds any public repository. The check for "public" is remembered for ten minutes (a no for one), so a repository made private can still be fetched with your key for up to ten minutes. The gateway image carries a CA bundle, copied from a stage whose base image is pinned by digest (Dependabot's `docker` ecosystem keeps the digest current), so the check can reach `https://`. An image without a bundle makes it fail closed.
 - **Push:** only the repositories in `push`. Setup suggests the current remote and
   you confirm it.
 - **Global and project:** a host is its name and port. For a host in both files, each field

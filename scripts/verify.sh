@@ -214,6 +214,9 @@ gateway_image_checks() {
     fail "container/gateway serve stops when it gets no settings" "unexpected output"
     tail -n 10 "$LOG" | sed 's/^/        /'
   fi
+  # The bundle is for public = true: the gateway asks the forge over https.
+  check "container/gateway image has a CA bundle" \
+    bash -c "c=\$(docker create $img) && trap 'docker rm \$c >/dev/null' EXIT && docker cp \$c:/etc/ssl/certs/ca-certificates.crt - | tar -xO | grep -q 'BEGIN CERTIFICATE'"
   check "container/gateway image exports ccodolo-agent as a launch asks" \
     bash -c "docker run --rm --cap-drop ALL --pull never --network none --security-opt no-new-privileges --read-only --entrypoint /ccodolo-agent $img export | head -c 4 | grep -q ELF"
 }
@@ -489,7 +492,7 @@ git_session_checks() {
   fi
   docker network rm "$NETWORK" >/dev/null 2>&1
   not_run "container/git session: detach and reattach with tmux" "needs a terminal and a login: the steps are in docs/development/testing.md"
-  not_run "container/git session: signed commit and tag shown as Verified on GitHub, on Docker and on Apple's runtime, and a launch on Windows" "needs a person with a GitHub account, a Mac and a Windows machine: the steps are in docs/development/testing.md"
+  not_run "container/git session: signed commit and tag shown as Verified on GitHub with Docker and with Apple's runtime and a launch on Windows" "needs a person with a GitHub account, a Mac and a Windows machine: the steps are in docs/development/testing.md"
 }
 
 # sha256_of FILE: the SHA-256 of a file, on Linux and on macOS.
@@ -692,7 +695,7 @@ proxy_image_checks() {
     fail "container/proxy stops, cleanly, when the agent's lifeline ends" "state $state, exit $(docker inspect -f '{{.State.ExitCode}}' "$pname" 2>/dev/null)"
   fi
   eval "$cleanup"
-  not_run "container/proxy: an allowed request, a private host and a published port in a container" "the Go tests cover them against the real iron-proxy as a process. A container run needs an upstream that the proxy's outside network can reach, which this check does not make"
+  not_run "container/proxy: an allowed request and a private host and a published port in a container" "the Go tests cover them against the real iron-proxy as a process. A container run needs an upstream that the proxy's outside network can reach, which this check does not make"
   not_run "container/proxy on Apple's runtime" "needs a Mac with the container CLI: whether a user that is not root can open ports 53, 80 and 443 there, and with which capability, is not known. Task 12 settles it"
 }
 

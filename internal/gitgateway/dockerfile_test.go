@@ -37,13 +37,29 @@ func TestDockerfileAgreesWithTheConstants(t *testing.T) {
 		t.Errorf("the Dockerfile has no %s line", prefix)
 		return ""
 	}
-	if has("FROM ") != "FROM scratch" {
-		t.Error("the image is not from scratch")
+	// The only stage before the last one gives the CA bundle, and its base is
+	// pinned by digest so that nothing moves under a release.
+	var froms []string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "FROM ") {
+			froms = append(froms, l)
+		}
 	}
-	if l := has("COPY --chmod=0755 ccodolo-git-gateway "); !strings.HasSuffix(l, " "+gitwire.BinaryPath) {
+	if len(froms) != 2 || froms[1] != "FROM scratch" {
+		t.Errorf("want a pinned stage and then scratch, got %v", froms)
+	} else if !regexp.MustCompile(`^FROM \S+@sha256:[0-9a-f]{64} AS certs$`).MatchString(froms[0]) {
+		t.Errorf("the base of the certificate stage is not pinned by digest: %s", froms[0])
+	}
+	if l := has("COPY --from=certs "); !strings.HasSuffix(l, " /etc/ssl/certs/ca-certificates.crt") {
+		t.Errorf("the CA bundle is copied to the wrong place: %s", l)
+	}
+	if l := has("COPY --chmod=0755 bin/${TARGETARCH}/ccodolo-git-gateway "); !strings.HasSuffix(l, " "+gitwire.BinaryPath) {
 		t.Errorf("the gateway is copied to the wrong place: %s", l)
 	}
-	if l := has("COPY --chmod=0755 ccodolo-agent "); !strings.HasSuffix(l, " "+sidecar.HelperPath) {
+	if has("ARG TARGETARCH") != "ARG TARGETARCH" {
+		t.Error("TARGETARCH is not declared in the last stage")
+	}
+	if l := has("COPY --chmod=0755 bin/${TARGETARCH}/ccodolo-agent "); !strings.HasSuffix(l, " "+sidecar.HelperPath) {
 		t.Errorf("the helper is copied to the wrong place: %s", l)
 	}
 	if l := has("COPY --chown="); !strings.HasSuffix(l, " "+gitwire.RunDir) || path.Dir(gitwire.SocketPath) != gitwire.RunDir {

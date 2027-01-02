@@ -65,6 +65,41 @@ in the global file without changing any project.
 gateway_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-git-gateway"
 ```
 
+## Mirroring the Gateway Image
+
+The image is on Docker Hub for `linux/amd64` and `linux/arm64`. Each release of ccodolo
+uses the image of its own version, and the release is built with that image's digest.
+`ccodolo version` prints the reference that your build uses, on the line that starts with
+`git gateway image:`.
+
+A company that cannot pull from Docker Hub copies the image to its own registry and sets
+`gateway_image`. There are two ways, and the digest decides which one fits.
+
+- **Keep the digest, and name the repository with no tag.** Copy the whole multi platform
+  image with a tool that keeps the digest, such as `crane copy` or
+  `skopeo copy --all --preserve-digests`, to the tag of your ccodolo version. A pull
+  through repository, such as an Artifactory remote repository, also keeps it. Then set
+  `gateway_image` to the repository with no tag and no digest. ccodolo adds its own
+  version as the tag and checks the digest that it was built with, so a copy that
+  differs is refused. `docker pull`, `docker tag` and `docker push` do not keep the
+  digest of an image with more than one platform: do not use them for this.
+- **Give a tag or a digest of your own.** If you rebuilt, scanned or signed the image
+  again, name it in full, such as `registry.example.com/team/git-gateway:internal`.
+  ccodolo uses exactly that, cannot check its contents, and says so at each launch. The
+  image needs the label `ccodolo.interface` and, for `public = true`, a certificate
+  bundle at `/etc/ssl/certs/ca-certificates.crt`.
+
+To check a copy, compare the digest that the registry gives for the version tag with the
+one on the `git gateway image:` line of `ccodolo version`:
+
+```bash
+docker buildx imagetools inspect registry.example.com/team/ccodolo-git-gateway:<version>
+```
+
+A build that has no digest, such as one from `go install`, pulls the version tag and says
+once that it did not check. A build from a checkout never pulls. See
+[Install](install.md#sidecar-images).
+
 ## Keys
 
 | Key | Meaning |
@@ -161,8 +196,6 @@ Git over SSH goes through a gateway that holds your key: github.com (push acme/w
 - Without `[network]`, a second line says that the lists limit what your key can
   do, and that the agent can still reach the network by other routes. A key that
   someone gives the agent is not limited by them.
-- With `public = true` on a host, a line says that it does not work in this
-  version: see [Not in This Version](#not-in-this-version).
 - The first launch with a key says how to add it to the forge: see the next
   section. ccodolo remembers that it has said so in
   `~/.ccodolo/projects/<project>/sidecar/git-key-noted`, by the key's fingerprint,
@@ -255,7 +288,7 @@ On `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` on port 22, a 
 
 **URL forms on a host that is not one of those four.** Write the remote as `git@host:owner/repository`, or `[git@host:2222]:owner/repository` for a port. Do not use `ssh://git@host/owner/repository` or `ssh://git@host:2222/owner/repository`. Git sends a leading `/` for an `ssh://` URL, and on a plain `sshd` `/owner/repository` and `owner/repository` can be different repositories, so ccodolo refuses the name and the message says which form to use. On the four forges both forms work. A test pins what git sends for each form.
 
-**`public = true` is not instant.** ccodolo checks that a repository is public with a request that has no credential, and remembers a yes for ten minutes and a no for one minute. A repository that is made private stays fetchable with your key for up to ten minutes. The shipped gateway image has no certificate bundle yet, so the check cannot reach `https://` and `public = true` fetches nothing there: it fails closed. Until that changes, list the repositories you need in `fetch`.
+**`public = true` is not instant.** ccodolo checks that a repository is public with a request that has no credential, and remembers a yes for ten minutes and a no for one minute. A repository that is made private stays fetchable with your key for up to ten minutes. The check goes over `https://`, so it needs the certificate bundle that the shipped gateway image carries. An image that you build or mirror without one cannot make the check, and `public = true` then fetches nothing: it fails closed. The check has not been run against a real forge from a container yet.
 
 Private submodules and private dependencies that git fetches count as
 repositories too. List each one in `fetch`, or the agent cannot fetch it.
@@ -394,9 +427,6 @@ lists the same hosts.
 ## Not in This Version
 
 - **A launch has not been run.** See the note at the top of this page.
-- **`public = true` does nothing yet.** The gateway image has no certificate bundle,
-  so it cannot check that a repository is public over `https://`. A fetch of a
-  repository that is not listed is refused, and the launch says so.
 - **Git LFS over SSH** is refused.
 - **A setup screen** is not built. Edit `ccodolo.toml`.
 - **Hardware keys** cannot be used.

@@ -48,13 +48,21 @@ func TestDockerfileAgreesWithTheConstants(t *testing.T) {
 	if !strings.HasSuffix(has("COPY --from=iron --chmod=0755 /usr/local/bin/iron-proxy"), " "+proxywire.IronProxyPath) {
 		t.Error("iron-proxy is copied to the wrong place")
 	}
-	if l := has("COPY --from=iron --chmod=0644 /etc/ssl/certs/ca-certificates.crt"); !strings.HasSuffix(l, " /etc/ssl/certs/ca-certificates.crt") {
+	// A COPY with --chmod gives the mode to the directories that it makes too. With a mode
+	// that has no execute bit, the user of the image cannot enter them: /etc held
+	// resolv.conf and hosts, and the proxy could look no name up.
+	for _, l := range lines {
+		if strings.HasPrefix(l, "COPY ") && strings.Contains(l, "--chmod=") && !strings.Contains(l, "--chmod=0755") {
+			t.Errorf("a COPY with a mode that is not 0755 makes directories that cannot be entered: %s", l)
+		}
+	}
+	if l := has("COPY --from=iron /etc/ssl/certs/ca-certificates.crt"); !strings.HasSuffix(l, " /etc/ssl/certs/ca-certificates.crt") {
 		t.Errorf("the CA bundle of iron-proxy is copied to the wrong place: %s", l)
 	}
-	if !strings.HasSuffix(has("COPY --chmod=0755 ccodolo-proxy "), " "+proxywire.BinaryPath) {
+	if !strings.HasSuffix(has("COPY --chmod=0755 bin/${TARGETARCH}/ccodolo-proxy "), " "+proxywire.BinaryPath) {
 		t.Error("ccodolo-proxy is copied to the wrong place")
 	}
-	if !strings.HasSuffix(has("COPY --chmod=0755 ccodolo-agent "), " "+isidecar.HelperPath) {
+	if !strings.HasSuffix(has("COPY --chmod=0755 bin/${TARGETARCH}/ccodolo-agent "), " "+isidecar.HelperPath) {
 		t.Error("the helper is copied to the wrong place")
 	}
 	if l := has("COPY --chown="); !strings.HasSuffix(l, " "+proxywire.RunDir) || path.Dir(proxywire.SocketPath) != proxywire.RunDir || path.Dir(proxywire.DecisionSocketPath) != proxywire.RunDir {
@@ -86,12 +94,16 @@ func TestDockerfileAgreesWithTheConstants(t *testing.T) {
 		}
 	}
 	// The licence is carried, and it is the one in the repository.
-	if !strings.HasSuffix(has("COPY --chmod=0644 LICENSE.iron-proxy"), " /licenses/iron-proxy/LICENSE") {
+	if !strings.HasSuffix(has("COPY LICENSE.iron-proxy"), " /licenses/iron-proxy/LICENSE") {
 		t.Error("the licence of iron-proxy is not carried")
 	}
 	lic, err := os.ReadFile("../decisiond/proto/LICENSE.iron-proxy")
 	if err != nil || !strings.Contains(string(lic), "Apache License") || !strings.Contains(string(lic), "Version 2.0") {
 		t.Errorf("the licence file: %v", err)
+	}
+
+	if has("ARG TARGETARCH") != "ARG TARGETARCH" {
+		t.Error("TARGETARCH is not declared in the last stage")
 	}
 
 	sh, err := os.ReadFile("../../scripts/build-sidecars.sh")
@@ -102,7 +114,7 @@ func TestDockerfileAgreesWithTheConstants(t *testing.T) {
 	if !strings.Contains(s, "sidecar/proxy) echo "+path.Base(proxywire.BinaryPath)) {
 		t.Errorf("build-sidecars.sh does not name the proxy binary %s", path.Base(proxywire.BinaryPath))
 	}
-	if !strings.Contains(s, "EXTRA_FILES=(internal/decisiond/proto/LICENSE.iron-proxy)") {
+	if !strings.Contains(s, "ccodolo-proxy) echo internal/decisiond/proto/LICENSE.iron-proxy") {
 		t.Error("build-sidecars.sh does not put the licence in the context")
 	}
 	if !strings.Contains(s, `mkdir -m 0700 "$ctx/run-ccodolo"`) {

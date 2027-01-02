@@ -1,7 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # The workflows, and the composite actions under .github/actions.
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "daily"
       time: "06:07"
@@ -26,6 +29,25 @@ updates:
     labels:
       - "dependencies"
       - "go"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+
+  # The base images of the sidecars. The Dockerfile pins each by digest, and
+  # Dependabot moves the digest.
+  - package-ecosystem: "docker"
+    directories:
+      - "/sidecar/git-gateway"
+      - "/sidecar/proxy"
+    schedule:
+      interval: "daily"
+      time: "06:07"
+      timezone: "Australia/Melbourne"
+    cooldown:
+      default-days: 1
+    labels:
+      - "dependencies"
+      - "docker"
     commit-message:
       prefix: "deps"
       include: "scope"

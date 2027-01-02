@@ -63,6 +63,29 @@ global file without limiting any project.
 proxy_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-proxy"
 ```
 
+## Mirroring the Proxy Image
+
+The image is on Docker Hub for `linux/amd64` and `linux/arm64`. Each release of ccodolo
+uses the image of its own version, and the release is built with that image's digest.
+`ccodolo version` prints the reference that your build uses, on the line that starts with
+`proxy image:`.
+
+A company that cannot pull from Docker Hub copies the image to its own registry and sets
+`proxy_image`. The two ways are the same as for the git gateway image, and
+[Mirroring the Gateway Image](git-keys.md#mirroring-the-gateway-image) has the steps:
+
+- **Keep the digest, and name the repository with no tag.** Copy the whole multi platform
+  image with `crane copy` or `skopeo copy --all --preserve-digests`, to the tag of your
+  ccodolo version. ccodolo adds its own version as the tag and checks the digest that it
+  was built with, so a copy that differs is refused. Do not use `docker pull`,
+  `docker tag` and `docker push` for this: they do not keep the digest.
+- **Give a tag or a digest of your own.** ccodolo uses exactly that, cannot check its
+  contents, and says so at each launch. The image needs the label `ccodolo.interface`.
+
+A build that has no digest, such as one from `go install`, pulls the version tag and says
+once that it did not check. A build from a checkout never pulls. See
+[Install](install.md#sidecar-images).
+
 ## Keys
 
 | Key | Meaning |
@@ -353,6 +376,7 @@ host name that was checked.
 | `body_cut` | A body that may have been cut, to a host not in `allow` |
 | `private_address` | A name that leads to the address of a private web host that is listed in `allow` with its port, under another name |
 | `body_too_large` | A request to a host in `allow` whose body is 8 MiB or more, while the proxy it runs on would cut it short without saying so |
+| `lookup_failed` | The proxy had to look the name up, because a private host is listed, and could not. This is DNS and not policy. |
 | `internal_error`, `timeout`, `no_decision` | The service failed, took more than 20 seconds, or no check decided. These are refusals. |
 
 The decision service tags an allowed request with `allowed` or `unknown_allowed`, and a refusal with its code.

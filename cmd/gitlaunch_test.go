@@ -779,7 +779,6 @@ public = true
 	joined := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"Note: the lists limit what your key can do. The agent can still reach the network by other routes",
-		"public = true for gitlab.com does not work in this version",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("lines lack %q:\n%s", want, joined)

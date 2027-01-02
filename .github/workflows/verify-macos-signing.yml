@@ -97,10 +97,15 @@ jobs:
 
             # The runner is arm64. The x86_64 slice runs only if Rosetta is
             # installed.
-            "$bin" version | grep -qx "$want_secrets" \
+            # Read the whole output before grep looks at it: grep -q stops at
+            # the match, and the binary would get SIGPIPE on a later line,
+            # which pipefail turns into a failure.
+            out=$("$bin" version) || error "$variant/arm64: ccodolo version failed"
+            printf '%s\n' "$out" | grep -qx "$want_secrets" \
               || error "$variant/arm64: ccodolo version does not print '$want_secrets'"
             if arch -x86_64 /usr/bin/true 2>/dev/null; then
-              arch -x86_64 "$bin" version | grep -qx "$want_secrets" \
+              out=$(arch -x86_64 "$bin" version) || error "$variant/x86_64: ccodolo version failed"
+              printf '%s\n' "$out" | grep -qx "$want_secrets" \
                 || error "$variant/x86_64: ccodolo version does not print '$want_secrets'"
             else
               echo "::warning::no Rosetta on this runner; x86_64 ccodolo version not run"
