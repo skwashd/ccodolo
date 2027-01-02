@@ -63,6 +63,20 @@ with a nonzero status. A project that still has an old `ccodolo.config` must
 be migrated first (see [Migration from
 ccodolo.config](configuration.md#migration-from-ccodoloconfig)).
 
+The `net` subcommand shows what the proxy refused, and allows or denies a host while a session runs: see
+[Changing the Rules While a Session Runs](network.md#changing-the-rules-while-a-session-runs). It has four
+subcommands, and each takes `--project <name>` (required).
+
+| Command | What it does |
+|---------|--------------|
+| `net log` | Shows what the proxy refused, newest last. `--all` shows every line, allowed requests too, from every kept session. `--follow` goes on until Ctrl+C. |
+| `net allow <entry>` | Adds an entry to `allow` in the project's `ccodolo.toml`, and reloads each running proxy of the project. |
+| `net deny <entry>` | The same for `deny`. It closes the open connections to the host that it can, and says which it could not. |
+| `net status` | Shows the saved rules, and whether each running session has loaded them. |
+
+`net allow` and `net deny` change inspected web access only. They refuse a `tcp` entry and say to edit the file and
+start a new session. They need `[network]` on for the project.
+
 The `completion` subcommand prints a shell completion script: see
 [Shell Completion](install.md#shell-completion).
 
@@ -130,6 +144,10 @@ ccodolo dump --project myapp
 
 # Watch and manage every running session
 ccodolo dashboard
+
+# See what the proxy refused, and allow a host without a restart
+ccodolo net log --project myapp
+ccodolo net allow --project myapp docs.example.com
 
 # Pass flags directly to the agent
 ccodolo --project myapp -- -p "Refactor the auth module"

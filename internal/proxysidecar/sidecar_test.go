@@ -21,6 +21,8 @@ import (
 	"github.com/skwashd/ccodolo/internal/decisiond"
 	"github.com/skwashd/ccodolo/internal/decisiond/transformv1"
 	"github.com/skwashd/ccodolo/internal/ironpin"
+	"github.com/skwashd/ccodolo/internal/logline"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/proxywire"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 )
@@ -58,12 +60,17 @@ func TestSidecar_AllowRefuseAndTheLog(t *testing.T) {
 		t.Error("the server saw a refused request")
 	}
 
-	// The log holds the host, the code and the time, and never a path or a query.
+	// The log holds the host, the code and the time. The host is in allow, so its
+	// path is there, with the names of the query and none of its values. The host
+	// that is not in allow has no path at all.
 	log := s.log.String()
-	for _, secret := range []string{"secret-path", "SECRETQUERY", "token="} {
+	for _, secret := range []string{"SECRETQUERY", `"path":"/x"`} {
 		if strings.Contains(log, secret) {
 			t.Errorf("the log holds %q:\n%s", secret, log)
 		}
+	}
+	if !strings.Contains(log, `"path":"/ok/secret-path?token="`) {
+		t.Errorf("the log lacks the path of the allowed host, with the query value dropped:\n%s", log)
 	}
 	for _, want := range []string{`"kind":"decision"`, `"code":"allowed"`, `"code":"not_allowed"`, `"host":"private.test"`, `"port":` + strconv.Itoa(up.port)} {
 		if !strings.Contains(log, want) {
@@ -232,7 +239,7 @@ func TestSidecar_RawTCPByNumber(t *testing.T) {
 	// The log holds the host, the bytes and the time.
 	time.Sleep(100 * time.Millisecond)
 	log := s.log.String()
-	if !strings.Contains(log, `"kind":"tcp"`) || !strings.Contains(log, `"host":"10.20.0.15"`) || !strings.Contains(log, `"bytes_out"`) {
+	if !strings.Contains(log, `"kind":"tcp"`) || !strings.Contains(log, `"host":"10.20.0.15"`) || !strings.Contains(log, `"bytes_received"`) {
 		t.Errorf("the log of a tcp connection:\n%s", log)
 	}
 	// A DNS answer for a tcp name is its loopback address.
@@ -556,9 +563,16 @@ func TestSidecar_Watchdog(t *testing.T) {
 			t.Fatalf("stopped on a healthy path: %v\n%s", s.p.Err(), s.log.String())
 		default:
 		}
-		// The probe is a decision like any other, and it is refused.
-		if n := strings.Count(s.log.String(), `"host":"`+ProbeHost+`"`); n < 3 {
-			t.Errorf("only %d probes in the log", n)
+		// The probes were refused as they must be, and none is in the log: as
+		// refusals they would bury the agent's in net status and the dashboard.
+		if n := s.p.probed.Load(); n < 3 {
+			t.Errorf("only %d probes were refused", n)
+		}
+		s.p.log.Close()
+		for _, raw := range strings.Split(s.log.String(), "\n") {
+			if l, ok := logline.Parse([]byte(raw)); ok && l.Host == ProbeHost {
+				t.Errorf("a probe of the watchdog is in the log: %s", raw)
+			}
 		}
 	})
 	t.Run("the service dies", func(t *testing.T) {
@@ -736,5 +750,38 @@ func TestSidecar_ReloadKeepsAPrivateHostWhenDNSFails(t *testing.T) {
 	}
 	if resp, _, err := get(t, c, "https://private.test:"+p+"/", "during"); err != nil || resp.StatusCode != 200 {
 		t.Errorf("the private host was cut off by a failure of DNS: %v %v", err, resp)
+	}
+}
+
+// Only the refusal of this process's own probe is left out of the log. A
+// request of the agent for the same name does not have the random path, and a
+// probe that was allowed is a failure, so both are logged.
+func TestOwnProbeIsOnlyTheWatchdogsRefusedRequest(t *testing.T) {
+	p := New(Options{})
+	if len(p.probePath) != 33 || p.probePath == New(Options{}).probePath {
+		t.Fatalf("probePath = %q", p.probePath)
+	}
+	obs := func(host, method, target string, allow bool) decisiond.Observation {
+		return decisiond.Observation{Decision: netpolicy.Decision{Host: host, Allow: allow}, Method: method, Target: target}
+	}
+	for name, c := range map[string]struct {
+		o    decisiond.Observation
+		want bool
+	}{
+		"the probe, as a path":        {obs(ProbeHost, "POST", p.probePath, false), true},
+		"the probe, as a URL":         {obs(ProbeHost, "POST", "http://"+ProbeHost+p.probePath, false), true},
+		"the proof of the agent":      {obs(ProbeHost, "GET", "/", false), false},
+		"the agent, another path":     {obs(ProbeHost, "POST", "/", false), false},
+		"the agent, a guessed prefix": {obs(ProbeHost, "POST", "/x"+p.probePath[1:], false), false},
+		"another host":                {obs("example.com", "POST", p.probePath, false), false},
+		"a probe that was allowed":    {obs(ProbeHost, "POST", p.probePath, true), false},
+	} {
+		if got := p.ownProbe(c.o); got != c.want {
+			t.Errorf("%s: ownProbe = %v", name, got)
+		}
+	}
+	p.probePath = ""
+	if p.ownProbe(obs(ProbeHost, "POST", "", false)) || p.probeURLPath() != "/" {
+		t.Error("with no random path, every probe is logged and goes to /")
 	}
 }

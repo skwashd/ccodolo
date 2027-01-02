@@ -325,6 +325,11 @@ an empty reply, and the probe of the watchdog is refused by the service itself, 
 began to send one would be stopped within about 15 seconds. It is a weakness of the interface, and
 the reason that the probe checks for the refusal header and not only for a status.
 
+A probe that is refused as it must be is not written to the log. It goes every five seconds, so as
+refusals the probes would be most of what `net status`, `net log` and the dashboard count and show.
+The proxy tells its own probe by a random path that only its process has (`Proxy.ownProbe`), so a request
+of the agent for the same name is logged like any other, and so is a probe that was not refused.
+
 A request whose `Host` differs from the server name never reaches the service: iron-proxy answers
 400. A connection with no server name is refused in the handshake. A protocol that is not HTTP,
 on either listener, gets a 400 or is closed. In none of them did the server see anything.
@@ -1426,16 +1431,27 @@ connection closes. The next launch removes any network left behind.
 ## Logs
 
 Each request and signature is logged under the project directory, outside
-anything the agent can read. URLs are redacted before they are written: known
-secrets, and query values from unknown hosts.
+anything the agent can read, in one format that both sidecars write (`internal/logline`), in a directory for
+each session: `sidecar/logs/<session>/proxy.log` and `git-gateway.log`. Each line has the time, the session,
+the digest of the policy that was loaded, whether the request was inspected in full, in part or not at all, the
+action, host, port, method, path, decision, reason code and bytes sent. The path is kept only for a host in
+`allow`, with every query value dropped, known secrets in any form replaced, and control characters and
+escape sequences removed (the agent chooses this text, and a terminal shows it). Refusals that repeat within a
+minute are joined into one line with a count. A file stops at 50 MB with one line that says so, and the
+launch keeps the newest 30 sessions. [The Log](../network.md#the-log) says it for a user.
 
 ```bash
 ccodolo net log --project triage
 ccodolo net allow --project triage docs.example.com
 ```
 
-`net allow` edits the project's `ccodolo.toml` and reloads the proxy. The
-config file stays the truth.
+`net allow` edits the project's `ccodolo.toml` and reloads the proxy of each running session of the project. The
+config file stays the truth. Task 14 built it: the notes on what it does with open connections, with a tcp
+entry and with a deny that would still win are in [Changing the Rules While a Session
+Runs](../network.md#changing-the-rules-while-a-session-runs). iron-proxy 0.65 has `/v1/reload` and
+`/v1/status` in its management API, and nothing that closes a connection: its WebSocket relay decides
+nothing after the 101. So the proxy sidecar closes the connections itself, at its front, by the server name in the TLS
+handshake.
 
 ## Your Own Proxy
 

@@ -2,12 +2,18 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/docker"
+	"github.com/skwashd/ccodolo/internal/logline"
 	"github.com/skwashd/ccodolo/internal/sidecar"
 )
 
@@ -132,5 +138,55 @@ func TestAppleRuntimeUsesItsOwnBinary(t *testing.T) {
 		if c[0] != "container" {
 			t.Errorf("call %v should use Apple's container", c)
 		}
+	}
+}
+
+// Each session has a directory of its own in logs/, which the sidecars of that
+// session can write and nothing else. The launch removes all but the newest
+// thirty sessions, and nothing that is not a session.
+func TestEnsureSidecarDirsMakesASessionDirectoryAndPrunes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	project := filepath.Join(home, ".ccodolo", "projects", "p")
+	logs := filepath.Join(docker.SidecarDir(project), "logs")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 33 {
+		d := filepath.Join(logs, fmt.Sprintf("%08x", i+1))
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mt := base.Add(time.Duration(i) * time.Hour)
+		_ = os.Chtimes(d, mt, mt)
+	}
+	if err := os.WriteFile(filepath.Join(logs, "notes.txt"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := ensureSidecarDirs(project, "0a1b2c3d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != filepath.Join(logs, "0a1b2c3d") {
+		t.Errorf("dir = %s", dir)
+	}
+	if runtime.GOOS != "windows" {
+		fi, _ := os.Stat(dir)
+		if fi.Mode().Perm() != 0o777 {
+			t.Errorf("the session directory is %v: the sidecar's user could not write to it", fi.Mode().Perm())
+		}
+		fi, _ = os.Stat(docker.SidecarDir(project))
+		if fi.Mode().Perm() != 0o700 {
+			t.Errorf("sidecar/ is %v: it must stay closed to other users", fi.Mode().Perm())
+		}
+	}
+	ss, _ := logline.Sessions(logs)
+	if len(ss) != logline.KeepSessions {
+		t.Errorf("%d sessions are kept, want %d", len(ss), logline.KeepSessions)
+	}
+	if _, err := os.Stat(filepath.Join(logs, "notes.txt")); err != nil {
+		t.Error("a file that is not a session was removed")
+	}
+	if _, err := os.Stat(filepath.Join(logs, "00000001")); err == nil {
+		t.Error("the oldest session was kept")
 	}
 }

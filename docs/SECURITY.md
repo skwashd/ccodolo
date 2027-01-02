@@ -267,6 +267,14 @@ security bug, not a style issue.
   The same holds with `[network]`: a failure after the first of its two networks exists, and Ctrl+C, remove the proxy, the
   gateway, the holder and both networks, and the agent never falls back to the open network. A launch whose agent
   cannot prove its network ends the container before the agent starts.
+- **The log is text that the agent chose.** What the proxy and the git gateway write holds a host, a method and a
+  path from the agent, and is read in a terminal. Every line is redacted (known secrets, every query value, the path of a
+  host that is not in `allow`) and stripped of escape sequences and control characters before it is written,
+  and again by `net log`, `net status` and the dashboard. A new field of text goes through `logline.Line.Sanitize`.
+  Each sidecar gets only its own session's log directory, and the agent never has any of it.
+- **`net allow` and `net deny` never say that access is gone while it may not be.** After a deny, the command says
+  how many open connections the proxy closed and how many it could not match to a host, which stay open until they end or
+  the session restarts. It never prints a secret, and the policy goes to the proxy on standard input.
 - **A secret cannot steer the runtime CLI.** Names that change how `docker`
   or `container` runs are refused: see
   [Secrets](secrets.md#some-names-are-not-allowed).

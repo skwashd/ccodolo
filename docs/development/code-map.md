@@ -23,6 +23,8 @@ ccodolo/
 │   ├── dashboard.go                 # dashboard subcommand; deprecated --dashboard flag warning
 │   ├── connectorlookup.go           # dockerLookup seam, lookupFor (per-agent lookup), prepareLookup (checks, image build) and lookupRun.run (lookup, parse, save the table)
 │   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
+│   ├── net.go                       # `ccodolo net`: allow and deny (the entry checks, the change to ccodolo.toml through config.ProjectFile, the reload of each running proxy of the project, what is said about open connections) and the sessions of a project (running proxies with a directory in its logs). Seam: gitBackend
+│   ├── netlog.go                    # net log (refusals, --all, --follow) and net status
 │   ├── git.go                       # checkGitIdentityEnvironment and checkGitIdentityVars: the committer address checks
 │   ├── gitlaunch.go                 # The launch with [git] on: early checks (host keys, op:// build, reserved names), startGit (keys, session id and token, load document, StartGit), runWithGit (git settings, Apply, launch lines, run), the first launch marker, ensureSidecarDirs. Seams: gitBackend, gitKeyLoad, dockerRunWith, gitNow, gitRandom, gitContext
 │   ├── netlaunch.go                 # The launch with [network] on (Docker): reserved names, container ports, startNetwork (policy, the values of [network.credentials], CA, git key, the two load documents, StartNetwork), checkNetworkCredentialValues, runWithNetwork (files, launch lines, startAgent), networkLaunchLines. Shares gitlaunch.go's seams and startAgent
@@ -48,6 +50,7 @@ ccodolo/
 │   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
 │   │   ├── git.go                   # [git]: types, merge, validation, Access (repository rules)
 │   │   ├── network.go               # [network]: types, merge, validation, the Input for netpolicy.Build, credential value check
+│   │   ├── projectfile.go           # ProjectFile: a project's ccodolo.toml as read, and Save, which writes by rename and stops if the file changed. Save itself writes by rename too
 │   │   ├── ports.go                 # Port parsing, validation and merge
 │   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
 │   │   └── migrate_test.go
@@ -132,8 +135,9 @@ ccodolo/
 │   ├── gitrules/                    # Standard library only: Access, KnownForge, NormalizeRepository, CheckRepository. internal/config and the gateway both call it
 │   ├── decisiond/                   # The gRPC decision service for iron-proxy (task 10 imports it, ccodolo does not, so gRPC stays out of its binary). server.go holds the limits, the time limit and the refusal on any error. proto/ is iron-proxy's proto, byte for byte, with its commit, hash and licence. transformv1/ is generated: `go generate ./internal/decisiond`
 │   ├── gitwire/                     # Standard library only: the `load` document and reply, ports, the socket path, the token line format
-│   ├── proxywire/                   # The proxy sidecar's `load` and `reload` documents and replies, ports, paths. No gRPC: the host side builds them
-│   ├── proxysidecar/                # The proxy sidecar program: iron-proxy as a child, its config from Go structs (config.go, golden files in testdata/), the refused ranges and the carve out (denycidrs.go), the lookup that guards a private host (guard.go), the limit on connections (front.go), the log and the filter of iron-proxy's own (logging.go), the watchdog. The tests that need the real iron-proxy are gated on CCODOLO_TEST_IRON_PROXY (`scripts/verify.sh proxy`): iron_*_test.go runs it alone, sidecar_*_test.go runs the whole program, measure_test.go is the npm measurement
+│   ├── proxywire/                   # The proxy sidecar's `load`, `reload` and `status` documents and replies, ports, paths. No gRPC: the host side builds them
+│   ├── logline/                     # The one format of the log that both sidecars write and net log, net status and the dashboard read. Nothing heavy. line.go (Line, Sanitize), clean.go (escape sequences and control characters), path.go (RedactPath), writer.go (joined repeats, the 50 MB limit), read.go (sessions, Follower, Prune, Summarizer), format.go (Describe, Row), open.go (the file mode)
+│   ├── proxysidecar/                # The proxy sidecar program: iron-proxy as a child, its config from Go structs (config.go, golden files in testdata/), the refused ranges and the carve out (denycidrs.go), the lookup that guards a private host (guard.go), the limit on connections and the connections that a reload closes (front.go, conns.go: the TLS server name of each open connection), the log and the filter of iron-proxy's own (logging.go), the watchdog. The tests that need the real iron-proxy are gated on CCODOLO_TEST_IRON_PROXY (`scripts/verify.sh proxy`): iron_*_test.go runs it alone, sidecar_*_test.go runs the whole program, measure_test.go is the npm measurement
 │   ├── ironpin/                     # The one place that says which iron-proxy the sidecar carries: version, commit, image digest, checksums, and whether it forwards the rest of a large body
 │   ├── rawtcp/                      # Raw TCP of `tcp` entries: the layout, the proxy's half (by entry number) and the agent's half (forward). Standard library only
 │   ├── netca/                       # The proxy's CA for a project (made, kept, renewed 30 days before it expires) and the nine certificate variables

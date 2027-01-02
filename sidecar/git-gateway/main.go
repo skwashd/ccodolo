@@ -11,12 +11,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
 	"github.com/skwashd/ccodolo/internal/ctlsock"
 	"github.com/skwashd/ccodolo/internal/gitgateway"
 	"github.com/skwashd/ccodolo/internal/gitwire"
+	"github.com/skwashd/ccodolo/internal/logline"
 )
 
 func main() {
@@ -41,7 +41,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "usage: ccodolo-git-gateway serve [-socket PATH] [-log-dir DIR]")
+	_, _ = fmt.Fprintln(w, "usage: ccodolo-git-gateway serve [-socket PATH] [-log-dir DIR] [-session ID]")
 	_, _ = fmt.Fprintln(w, "       ccodolo-git-gateway load [-socket PATH] < settings.json")
 }
 
@@ -49,17 +49,20 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	socket := fs.String("socket", gitwire.SocketPath, "control socket")
 	logDir := fs.String("log-dir", "", "write the log to DIR/git-gateway.log instead of standard output")
+	session := fs.String("session", "", "the session id that each line of the log carries")
 	loadWait := fs.Duration("load-wait", 0, "how long to wait for settings, and then for the lifeline (default 2m)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	var logw io.Writer = os.Stdout
+	var logSize int64
 	if *logDir != "" {
-		f, err := os.OpenFile(filepath.Join(*logDir, "git-gateway.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		f, size, err := logline.OpenFile(*logDir, logline.GatewayFile)
 		if err != nil {
 			return fmt.Errorf("open the log: %w", err)
 		}
 		defer func() { _ = f.Close() }()
+		logSize = size
 		logw = f
 	}
 	ln, err := ctlsock.Listen(*socket)
@@ -70,6 +73,8 @@ func serve(args []string) error {
 	defer stop()
 	gw := gitgateway.New(gitgateway.Options{
 		Log:          logw,
+		Session:      *session,
+		LogSize:      logSize,
 		Public:       &gitgateway.HTTPPublicChecker{},
 		LoadWait:     *loadWait,
 		LifelineWait: *loadWait,

@@ -1,10 +1,11 @@
 package gitgateway
 
 import (
-	"encoding/json"
 	"io"
-	"sync"
-	"time"
+	"net"
+	"strconv"
+
+	"github.com/skwashd/ccodolo/internal/logline"
 )
 
 // Entry is one line of the log. It never holds a token, a key, a user name or
@@ -35,22 +36,52 @@ const (
 	ResultRefused = "refused"
 )
 
+// logger writes Entry values in the format of internal/logline, which the proxy
+// sidecar writes as well, so one reader reads both.
 type logger struct {
-	mu  sync.Mutex
-	w   io.Writer
-	now func() time.Time
+	w *logline.Writer
+}
+
+func newLogger(w io.Writer, o logline.Options) *logger {
+	if w == nil {
+		return &logger{}
+	}
+	return &logger{w: logline.NewWriter(w, o)}
+}
+
+func (l *logger) close() {
+	if l != nil {
+		l.w.Close()
+	}
 }
 
 func (l *logger) write(e Entry) {
 	if l == nil || l.w == nil {
 		return
 	}
-	e.Time = l.now().UTC().Format(time.RFC3339Nano)
-	b, err := json.Marshal(e)
-	if err != nil {
-		return
+	line := logline.Line{
+		Kind: logline.KindDecision, Action: e.Action, Inspected: logline.InspectedFull,
+		Decision: e.Result, Reason: e.Reason, Repository: e.Repository,
+		Key: e.Key, SignKind: e.Kind, PayloadSHA256: e.PayloadSHA256, Subject: e.Subject,
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = l.w.Write(append(b, '\n'))
+	switch e.Action {
+	case "fetch":
+		line.Action = logline.ActionGitFetch
+	case "push":
+		line.Action = logline.ActionGitPush
+	}
+	if host := logline.Clean(e.Host, 300); host != "" {
+		line.Host = host
+		if h, p, err := net.SplitHostPort(host); err == nil {
+			if n, err := strconv.Atoi(p); err == nil {
+				line.Host, line.Port = h, n
+			}
+		}
+	}
+	switch e.Action {
+	case "connect", "channel", "session", "lfs", "command":
+		// Refused before a command was read, or without being run.
+		line.Inspected = logline.InspectedNone
+	}
+	l.w.Write(line)
 }

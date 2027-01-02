@@ -26,6 +26,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/ctlsock"
 	"github.com/skwashd/ccodolo/internal/gitwire"
 	"github.com/skwashd/ccodolo/internal/lifeline"
+	"github.com/skwashd/ccodolo/internal/logline"
 )
 
 // Options are the parts of a Gateway that tests change. The zero value is the
@@ -56,6 +57,10 @@ type Options struct {
 	Log io.Writer
 	// Now is the clock for log lines. Nil means time.Now.
 	Now func() time.Time
+	// Session is the session id that each line of the log carries. LogSize is
+	// how many bytes the log file already holds.
+	Session string
+	LogSize int64
 }
 
 const (
@@ -119,7 +124,7 @@ func New(o Options) *Gateway {
 	}
 	return &Gateway{
 		o:     o,
-		log:   &logger{w: o.Log, now: o.Now},
+		log:   newLogger(o.Log, logline.Options{Session: o.Session, Now: o.Now, Size: o.LogSize}),
 		life:  lifeline.New(),
 		conns: make(map[net.Conn]struct{}),
 		slots: make(chan struct{}, maxConns),
@@ -146,6 +151,7 @@ func (g *Gateway) finish(err error) {
 		}
 		close(g.done)
 		g.mu.Unlock()
+		g.log.close()
 	})
 }
 
@@ -198,6 +204,9 @@ func (g *Gateway) Run(ctx context.Context, ln net.Listener) error {
 		}
 	})
 	defer loadTimer.Stop()
+	if g.log != nil && g.log.w != nil {
+		go g.log.w.Run(ctx)
+	}
 	ctlErr := make(chan error, 1)
 	go func() { ctlErr <- ctlsock.Serve(ctx, ln, g.Load) }()
 	select {

@@ -59,6 +59,9 @@ type Session struct {
 	// LockDir is the container's workspace when every exec must go through the lock's
 	// as-coder entry point, and empty otherwise.
 	LockDir string
+	// SidecarSession is the id of the sidecar session that the container was
+	// started with (the label ccodolo.session), or empty when it has no sidecar.
+	SidecarSession string
 }
 
 // ExecTarget is how a command is started in this session's container.
@@ -303,6 +306,9 @@ type mount struct{ src, dst string }
 // workspace mount (/workspace/<project>/<dir>) and the image tag
 // (ccodolo:<project>-<agent>-<hash>); they predate tmux, so Tmux is false.
 func applySessionMetadata(s *Session, labels map[string]string, mounts []mount, image string) {
+	if id := labels[LabelSession]; validSessionID(id) {
+		s.SidecarSession = id
+	}
 	if project, ok := labels[LabelProject]; ok {
 		s.Project = project
 		s.Workdir = labels[LabelWorkdir]

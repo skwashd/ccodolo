@@ -51,6 +51,11 @@ type Front struct {
 	FirstByte time.Duration
 	// Dial connects to the target. Nil uses a ten second timeout.
 	Dial func(address string) (net.Conn, error)
+	// Conns, when it is set, gets each connection with the server name that a
+	// TLS handshake on it asked for, and Port, so that a reload can close the
+	// connections to a host that it denies. It needs FirstByte.
+	Conns *ConnSet
+	Port  int
 
 	stats Stats
 	open  atomic.Int64
@@ -125,6 +130,7 @@ func (f *Front) handle(c net.Conn) {
 	}
 	defer func() { _ = up.Close() }()
 
+	host := ""
 	if f.FirstByte > 0 {
 		// A connection that sends nothing holds a slot for good. Wait for the
 		// first byte, and then stop watching.
@@ -138,12 +144,57 @@ func (f *Front) handle(c net.Conn) {
 			return
 		}
 		atomic.AddInt64(&f.stats.BytesIn, 1)
+		if f.Conns != nil {
+			var ok bool
+			if host, ok = f.readHello(c, up, b[0]); !ok {
+				return
+			}
+		}
+	}
+	if f.Conns != nil {
+		forget := f.Conns.add(host, f.Port, func() { _ = c.Close(); _ = up.Close() })
+		defer forget()
 	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); atomic.AddInt64(&f.stats.BytesIn, copyHalf(up, c)) }()
 	go func() { defer wg.Done(); atomic.AddInt64(&f.stats.BytesOut, copyHalf(c, up)) }()
 	wg.Wait()
+}
+
+// readHello reads the rest of a TLS record that starts a handshake, passes it
+// to up, and returns the server name in it. A first byte that does not start a
+// handshake, a record that is too long and a name that cannot be read give "",
+// and the connection goes on. ok is false when a read or a write failed, and
+// the connection ends.
+func (f *Front) readHello(c, up net.Conn, first byte) (host string, ok bool) {
+	if first != 0x16 {
+		return "", true
+	}
+	_ = c.SetReadDeadline(time.Now().Add(f.FirstByte))
+	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
+	rec := make([]byte, 5, 5+maxHelloRecord)
+	rec[0] = first
+	if _, err := io.ReadFull(c, rec[1:]); err != nil {
+		return "", false
+	}
+	n := int(rec[3])<<8 | int(rec[4])
+	if n > maxHelloRecord {
+		if _, err := up.Write(rec[1:]); err != nil {
+			return "", false
+		}
+		atomic.AddInt64(&f.stats.BytesIn, 4)
+		return "", true
+	}
+	rec = rec[:5+n]
+	if _, err := io.ReadFull(c, rec[5:]); err != nil {
+		return "", false
+	}
+	if _, err := up.Write(rec[1:]); err != nil {
+		return "", false
+	}
+	atomic.AddInt64(&f.stats.BytesIn, int64(len(rec)-1))
+	return serverName(rec), true
 }
 
 // copyHalf copies src to dst and then closes the write side of dst.

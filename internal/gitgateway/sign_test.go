@@ -343,7 +343,7 @@ func TestGatewaySignsWithTheUsersKey(t *testing.T) {
 				}
 			}
 			log := r.logs.String()
-			for _, want := range []string{ssh.FingerprintSHA256(user.PublicKey()), `"payload_sha256"`, `"subject":"a subject"`, `"kind":"commit"`, `"kind":"tag"`} {
+			for _, want := range []string{ssh.FingerprintSHA256(user.PublicKey()), `"payload_sha256"`, `"subject":"a subject"`, `"sign_kind":"commit"`, `"sign_kind":"tag"`} {
 				if !strings.Contains(log, want) {
 					t.Errorf("the log lacks %s:\n%s", want, log)
 				}
@@ -403,7 +403,7 @@ func TestGatewayRefusesToSign(t *testing.T) {
 			}
 		})
 	}
-	if !strings.Contains(r.logs.String(), `"action":"sign","result":"refused"`) {
+	if !strings.Contains(r.logs.String(), `"action":"sign","decision":"refused"`) {
 		t.Errorf("no refusal in the log:\n%s", r.logs.String())
 	}
 }

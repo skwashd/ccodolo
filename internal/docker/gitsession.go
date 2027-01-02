@@ -133,6 +133,7 @@ func (s *GitSession) RunExtras(token string) *RunExtras {
 			"CCODOLO_GIT_HOST=" + s.Reply.HostKey,
 		},
 		Secrets: []secrets.Var{{Name: GitSessionVar, Value: token}},
+		Session: s.ID,
 	}
 }
 
@@ -144,7 +145,7 @@ func gatewayStartSpec(id, image, network, logDir string) SidecarSpec {
 		ID:      id,
 		Image:   image,
 		Network: network,
-		Args:    []string{"-log-dir", gatewayLogDir},
+		Args:    []string{"-log-dir", gatewayLogDir, "-session", id},
 		Mounts:  []SidecarMount{{Host: logDir, Container: gatewayLogDir}},
 		Tmpfs:   []SidecarTmpfs{{Path: gitwire.RunDir, UID: sidecarUID, GID: sidecarUID, Mode: "0700"}},
 	}

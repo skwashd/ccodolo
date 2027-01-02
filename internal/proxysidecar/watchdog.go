@@ -2,6 +2,8 @@ package proxysidecar
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -9,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/skwashd/ccodolo/internal/decisiond"
 )
 
 // ProbeHost is the host of the watchdog's request. It is not a real name.
@@ -25,6 +29,9 @@ const ProbeHost = "probe.ccodolo.invalid"
 // whatever `unknown` is, so no setting can make the probe pass and hide a
 // broken path. It goes to iron-proxy directly, and not through the proxy's own
 // listener, so a busy proxy with every slot taken is not taken for a broken one.
+//
+// A probe that is refused as it must be is not logged: see ownProbe. One that
+// is not refused is logged here, as a line of the proxy.
 func (p *Proxy) watchdog() {
 	failures := 0
 	t := time.NewTicker(p.o.WatchEvery)
@@ -45,7 +52,39 @@ func (p *Proxy) watchdog() {
 			continue
 		}
 		failures = 0
+		p.probed.Add(1)
 	}
+}
+
+// newProbePath returns the path of this process's probes: "/" and 32 random hex
+// digits. With no random source it is "", and then every probe is logged as
+// any other request is.
+func newProbePath() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	return "/" + hex.EncodeToString(b[:])
+}
+
+// ownProbe reports whether the decision is the refusal of this process's probe.
+// The log leaves such a decision out (Log.skip). A probe goes every WatchEvery
+// for the whole session, so as refusals they would be nearly all that net
+// status, net log and the dashboard count and show, and the refusals of the
+// agent would be lost among them. Only a request with this process's random
+// path is left out: a request of the agent for ProbeHost, such as the proof's
+// at launch, is logged, and so is a probe that was allowed, which is a failure.
+func (p *Proxy) ownProbe(o decisiond.Observation) bool {
+	return p.probePath != "" && !o.Decision.Allow && o.Decision.Host == ProbeHost && o.Method == http.MethodPost &&
+		(o.Target == p.probePath || strings.HasSuffix(o.Target, ProbeHost+p.probePath))
+}
+
+// probeURLPath is the path of a probe: probePath, or "/" when there is none.
+func (p *Proxy) probeURLPath() string {
+	if p.probePath == "" {
+		return "/"
+	}
+	return p.probePath
 }
 
 // probe sends one request. It succeeds only for a refusal that carries the
@@ -55,7 +94,7 @@ func (p *Proxy) probe() error {
 	ctx, cancel := context.WithTimeout(context.Background(), p.o.WatchTimeout)
 	defer cancel()
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.ports.InternalHTTP))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/", strings.NewReader("probe"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+p.probeURLPath(), strings.NewReader("probe"))
 	if err != nil {
 		return err
 	}

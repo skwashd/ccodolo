@@ -117,7 +117,16 @@ type model struct {
 	confirmMsg string
 	onConfirm  tea.Cmd
 
-	windows    map[string][]docker.TmuxWindow // per row key
+	windows map[string][]docker.TmuxWindow // per row key
+
+	// The network view of the selected session: what its proxy refused. nets
+	// is what was last read, tails are the files being read, and ticks counts
+	// the seconds so that the log is read every few of them, not every one.
+	nets       map[string]netSnapshot
+	tails      map[string]*netTail
+	ticks      int
+	logsDir    func(project string) (string, error)
+	allow      netAllowFunc
 	pickKind   pickerKind
 	pickItems  []docker.TmuxWindow
 	pickCursor int
@@ -148,6 +157,10 @@ func newModel(src controller, run runner) model {
 		errs:    make(map[docker.Runtime]string),
 		down:    make(map[docker.Runtime]bool),
 		windows: make(map[string][]docker.TmuxWindow),
+		nets:    make(map[string]netSnapshot),
+		tails:   make(map[string]*netTail),
+		logsDir: logsDirOf,
+		allow:   allowWithCommand,
 		input:   ti,
 		viewer:  viewport.New(),
 		width:   120,
@@ -188,7 +201,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = ""
 			m.statusExpiry = time.Time{}
 		}
-		return m, tea.Batch(tick(), m.pollTasks())
+		m.ticks++
+		return m, tea.Batch(tick(), m.pollTasks(), m.pollNet())
+
+	case netMsg:
+		// Keep the choice of refusal: the same line, and not the same place in the list.
+		snap := msg.snap
+		if old, ok := m.nets[msg.key]; ok {
+			snap.Sel = keepRefusal(old, snap)
+		}
+		m.nets[msg.key] = snap
+		return m, nil
+
+	case netAllowedMsg:
+		m.setStatus(netAllowStatus(msg))
+		return m, m.loadNet()
 
 	case sessionsMsg:
 		return m.applySessions(msg)
@@ -290,12 +317,14 @@ func (m model) applySessions(msg sessionsMsg) (tea.Model, tea.Cmd) {
 			delete(m.rows, key)
 			delete(m.marked, key)
 			delete(m.windows, key)
+			delete(m.nets, key)
+			delete(m.tails, key)
 		}
 	}
 	m.resort()
 	m.cursor = max(slices.Index(m.visible, prev), 0)
 	if prev == "" || m.current() == nil || rowKey(m.current().Runtime, m.current().ID) != prev {
-		return m, m.loadWindows()
+		return m, m.loadSelection()
 	}
 	return m, nil
 }
@@ -391,22 +420,34 @@ func (m model) handleTableKey(key string) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "?":
 		m.mode = modeHelp
+	case "A":
+		return m.allowSelected()
+	case "[", "]":
+		if s, ok := m.currentNet(); ok {
+			k := rowKey(r.Runtime, r.ID)
+			if key == "[" {
+				s.Sel = min(s.Sel+1, max(len(s.Summary.Last)-1, 0))
+			} else {
+				s.Sel = max(s.Sel-1, 0)
+			}
+			m.nets[k] = s
+		}
 	case "up", "k":
 		if m.cursor > 0 {
 			m.cursor--
-			return m, m.loadWindows()
+			return m, m.loadSelection()
 		}
 	case "down", "j":
 		if m.cursor < len(m.visible)-1 {
 			m.cursor++
-			return m, m.loadWindows()
+			return m, m.loadSelection()
 		}
 	case "home", "g":
 		m.cursor = 0
-		return m, m.loadWindows()
+		return m, m.loadSelection()
 	case "end", "G":
 		m.cursor = max(len(m.visible)-1, 0)
-		return m, m.loadWindows()
+		return m, m.loadSelection()
 	case "o":
 		m.sortBy = (m.sortBy + 1) % numSortColumns
 		m.resort()

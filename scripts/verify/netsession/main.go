@@ -15,6 +15,8 @@
 //	    -allow a,b         entries of allow
 //	    -tcp a:1,b:2       entries of tcp
 //	    -ports 3000,8081:8080
+//	    -logs-in DIR       make the session's log directory DIR/<id>, as a launch does, so that
+//	                       ccodolo net finds the session. The default is DIR/logs of -dir
 //	    -cred NAME=host+host a name in [network.credentials]. The real value is read from the
 //	                       environment variable NAME, as a launch reads it, and goes to the proxy
 //	                       only. agent.env gets the placeholder. Repeat the flag for more.
@@ -86,6 +88,7 @@ func start(args []string) error {
 	allow := fs.String("allow", "", "entries of allow")
 	tcp := fs.String("tcp", "", "entries of tcp")
 	ports := fs.String("ports", "", "ports")
+	logsIn := fs.String("logs-in", "", "make the session's log directory in DIR, as a launch does")
 	gwImage := fs.String("gateway-image", "", "gateway image, to start the git gateway as well")
 	keyFile := fs.String("key", "", "private key file, for the gateway")
 	host := fs.String("host", "forge", "forge host name")
@@ -159,6 +162,9 @@ func start(args []string) error {
 		return err
 	}
 	logDir := filepath.Join(*dir, "logs")
+	if *logsIn != "" {
+		logDir = filepath.Join(*logsIn, id)
+	}
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return err
 	}

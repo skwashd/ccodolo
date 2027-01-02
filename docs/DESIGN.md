@@ -156,10 +156,40 @@ long as it is open.
   tick.
 - tmux state is read when a session is selected, not per tick.
 - Streams pause during `tea.ExecProcess`.
+- The network view of a session (the refusals of its proxy) is read for the selected session only: when the
+  selection changes, after an action and every fifth tick. The log is read from where the last read stopped,
+  and the proxy's state is one `inspect`. Do not read it for every row, or on every tick.
+- `A` allows the host of a refusal by running `ccodolo net allow`, the same binary and command, so the key
+  and the command cannot differ. `a` stays the attach key, and a refusal that is a likely leak has no key.
 
 Attaching runs `docker exec` as a child of the Go process, which is the shape
 behind #29. If a terminal breaks there, the Unix fix is to hand off through
 `execCLI` and exec `ccodolo dashboard` again afterwards.
+
+## The Log and `ccodolo net`
+
+The proxy and the git gateway write one format, `internal/logline`, which `net log`, `net status` and the
+dashboard read. What the agent chooses (host, method, path) is text that someone reads in a terminal, so it is
+redacted and stripped of escape sequences before it is written, and stripped again by every reader. Keep
+both. A new field of text goes through `Line.Sanitize`, and a test sets every text field by reflection.
+
+- **A directory for each session.** The sidecars get `sidecar/logs/<session>/` and nothing above it, so
+  they cannot read, change or delete another session's log. The launch removes all but the newest 30. The
+  files are 0644 and the directory 0777 under `sidecar/` at 0700: the sidecar's user wrote the file, and
+  you have to read it.
+- **Sessions of a project** are the running proxies, found by their `ccodolo.role` label, that have a
+  directory in the project's logs. The agent container carries `ccodolo.session` so the dashboard finds its
+  log.
+- **A reload closes what it denies.** iron-proxy decides a request when it starts, and has no call to close
+  a connection. The proxy's front reads the TLS server name at the start of each connection and keeps the
+  connection in a set. A reload asks the old policy and the new one about each open host, and closes the
+  connection where the first said yes and the second says no. Any message about a deny says only what it
+  knows: how many were closed, how many it could not match to a host, and that those stay open.
+- **`allow` and `deny` write the file, then reload.** The file is the truth. They write by rename and stop if
+  it changed since it was read. They build the policy for each session's own agent (`ccodolo-proxy status`
+  says which), because a session started with `--agent` has other hosts.
+- **`OnReload`** is the hook for budgets and the judge's memory: it gets `netpolicy.Change` with the hosts that
+  changed.
 
 ## Configuration
 

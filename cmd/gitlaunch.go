@@ -22,6 +22,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/gitenv"
 	"github.com/skwashd/ccodolo/internal/gitkey"
 	"github.com/skwashd/ccodolo/internal/gitwire"
+	"github.com/skwashd/ccodolo/internal/logline"
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
@@ -273,21 +274,35 @@ func markGitKeyNoted(projectPath, fingerprint string) {
 }
 
 // ensureSidecarDirs makes the project's sidecar directory, closed to others,
-// and the logs directory in it. The gateway runs as a user that is not the
-// person's, so the logs directory has to be writable by it. It is world
-// writable and below a directory that only the person can open.
-func ensureSidecarDirs(projectPath string) (logDir string, err error) {
+// and a directory for session id in its logs directory, which is what the
+// sidecars of that session are given to write to. The sidecars run as a user
+// that is not the person's, so that directory has to be writable by it. It is
+// world writable and below a directory that only the person can open. A sidecar
+// has no other part of logs/ and so cannot read, change or delete the log of
+// another session.
+//
+// The logs of all but the newest logline.KeepSessions sessions are removed
+// first. Only the launch deletes them, so a sidecar needs no right to.
+func ensureSidecarDirs(projectPath, id string) (logDir string, err error) {
 	dir := docker.SidecarDir(projectPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("making %s: %w", dir, err)
 	}
-	logDir = filepath.Join(dir, "logs")
+	logs := filepath.Join(dir, "logs")
+	if err := os.MkdirAll(logs, 0o755); err != nil {
+		return "", fmt.Errorf("making %s: %w", logs, err)
+	}
+	// A failure to clear old logs is not worth stopping a launch for.
+	if _, err := logline.Prune(logs, logline.KeepSessions-1); err != nil {
+		fmt.Fprintln(os.Stderr, "Note: removing old logs:", err)
+	}
+	logDir = filepath.Join(logs, id)
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return "", fmt.Errorf("making %s: %w", logDir, err)
 	}
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(logDir, 0o777); err != nil { //nolint:gosec // see above: only the person can reach it
-			return "", fmt.Errorf("opening %s to the gateway: %w", logDir, err)
+			return "", fmt.Errorf("opening %s to the sidecars: %w", logDir, err)
 		}
 	}
 	return logDir, nil
@@ -329,7 +344,7 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 	if err != nil {
 		return nil, err
 	}
-	logDir, err := ensureSidecarDirs(projectPath)
+	logDir, err := ensureSidecarDirs(projectPath, id)
 	if err != nil {
 		return nil, err
 	}

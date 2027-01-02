@@ -115,7 +115,8 @@ this needs cgo, so a C compiler must be installed.
 The `completion` subcommand prints a shell completion script for `bash`,
 `zsh`, `fish`, or `powershell`. With it loaded, `--project <TAB>` completes
 the names of existing projects and `--agent <TAB>` completes the supported
-agents. The Homebrew cask installs the bash, zsh, and fish scripts for you;
+agents. `ccodolo net <TAB>` completes `log`, `allow`, `deny` and `status`, and `--project <TAB>`
+completes project names after each of them. The Homebrew cask installs the bash, zsh, and fish scripts for you;
 they load if your shell is set up for
 [Homebrew completions](https://docs.brew.sh/Shell-Completion). For other
 installs, load the script yourself. For example, add this to `~/.zshrc`:

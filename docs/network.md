@@ -294,7 +294,7 @@ the proxy which entry the connection is for, by its number in the list. The prox
 takes a number and never an address, so the agent can reach only what is listed.
 
 - **A `tcp` connection is not inspected.** Nothing is read, swapped or judged. The log has the host, the port, the
-  bytes each way and the time.
+  bytes each way and the time, and says that it was not inspected.
 - **A name in `tcp` must not lead to this machine, the link local range or a cloud metadata address.** The proxy
   looks the name up, and refuses the connection if any of its addresses is one of those. An IP address that you list
   is your word, and is not checked.
@@ -751,18 +751,139 @@ files and links. The proof in `ccodolo-agent hold` runs on loopback with every o
 commands that add an address and forward a connection run as the real program, up to the kernel's refusal of an address
 without `NET_ADMIN`.
 
+The log and `ccodolo net` were tested without a container. The log was tested with escape codes in a path, a host, a
+method, a rule and an error, and in every text field of a line by reflection, with a secret split by an escape code, with
+repeats joined against a clock that the test sets, and with the size limit, retention, the mode of the file and a file
+that grows while it is read. `net allow`, `net deny`, `net status` and `net log` were tested against a runtime that records
+each call: two sessions of one project, a session of another project, none running, every refusal in the table above, a
+reload that fails, a session started with `--agent`, the three answers about open connections, `--follow` across a
+second session that starts and an interrupt, and shell completion. The reload was tested against the real
+iron-proxy as a process (`scripts/verify.sh proxy`): a WebSocket to a denied host is closed and one to another host is
+not, a pooled connection is refused on its next request, requests made while a reload goes on get the old
+rules or the new ones and never a mix, the digest on each line and in `status`, and a full log. The dashboard was tested
+through its model with key messages, and never started in a terminal.
+
 Not tested, because it needs Docker, a Mac or a person: **every real container, a real GitHub token and `gh`.** That is the isolated network on any of
 the runtimes above, the sysctl that lets the proxy and the holder open ports below 1024 as a user that is not root,
 the proof inside a container, a `tcp` entry by name and by IP address, two on one port, an address that is not listed
 getting nothing, the published ports, the dashboard and `--exec` with a holder, `curl`, git over HTTPS, `npm`, `pip` and
-`go` with their presets, a proxy set in the Docker client's own config, IPv6, and two sessions of one project at once.
+`go` with their presets, a proxy set in the Docker client's own config, IPv6, and two sessions of one project at once, and a refused host that works after `net allow` in a running session with no restart.
 `scripts/verify.sh container` has each of these as a check and prints NOT RUN without Docker. The steps for a person on
 OrbStack, Docker Desktop, Colima and Windows are in [Testing](development/testing.md#network-launch-checks-for-a-person).
 The OrbStack path of the runtime socket is the one the documentation does not state: it is in the list from the name that
 OrbStack's own context uses.
 
+## The Log
+
+Each session writes a log of what it decided. The proxy and the git gateway write the same format, one
+JSON line for each request or connection, to a directory of the session:
+
+```text
+~/.ccodolo/projects/<project>/sidecar/logs/<session>/proxy.log
+~/.ccodolo/projects/<project>/sidecar/logs/<session>/git-gateway.log
+```
+
+The agent container never gets this directory, and a `[[volumes]]` entry that contains it, is inside it or
+links to it stops the launch. Each sidecar is given its own session's directory and no other, so it cannot
+read, change or delete the log of another session.
+
+A line has the time, the session, the policy (see below), whether the request was inspected in full, in
+part or not at all, the action (`http`, `tcp`, `git-fetch`, `git-push` or `sign`), the host, the port, the
+method, the path, the decision, the reason code, and the bytes the agent sent.
+
+- **Inspected in full, in part or not at all.** `full` is a request that the decision service read.
+  `part` is one whose body may have been cut. `none` is a `tcp` connection, which nothing reads.
+- **The policy** is a digest of the rules that were loaded when the line was written: the first 16 hex
+  digits of the SHA-256 of the policy document. `ccodolo net status` compares it with the saved rules.
+- **Redaction.** The log has the path only for a host that is in `allow`, with every query value dropped
+  (the names stay) and the fragment dropped. A secret of the session, in any form, is replaced by
+  `[redacted NAME]`. A path is cut at 200 bytes. No header, no body and no query value is ever written.
+- **Control characters.** The agent chooses the host, the method and the path, and you read the log in a
+  terminal. Escape sequences and control characters are removed before a line is written, and again
+  when a line is read by `net log`, `net status` and the dashboard.
+- **Repeats are joined.** The first refusal of a request is written at once. Refusals that are the same
+  (same action, host, port, method, reason code and path) within the next minute are counted and
+  written as one more line with `"repeat":true` and the count, when the minute ends or the session does.
+- **50 MB at most.** A file that gets to 50 MB gets one line that says so, and nothing more is written.
+  Requests are decided as before. `ccodolo net status` says that the log is full.
+- **30 sessions are kept.** A launch removes the directories of older sessions. The sidecars never delete
+  anything.
+
+Who can read it: the directory `sidecar/` is mode 0700, so only you (and root) can open it. The
+sidecars run as another user, so the directory of the session is mode 0777 and the files in it are
+0644, so that you can read what they wrote. On Linux the files belong to the sidecar's user id and not
+to you, and you can read and delete them anyway. On macOS with Docker Desktop, OrbStack or Colima, the
+files show as yours. On Windows the permission bits do nothing, and the directory inherits those of
+your profile.
+
+## Changing the Rules While a Session Runs
+
+A refusal tells the agent what to ask you to run. `ccodolo net` is that command, and the agent cannot run it:
+there is no ccodolo in its container.
+
+```bash
+ccodolo net log --project triage             # what was refused, newest last
+ccodolo net log --project triage --all --follow
+ccodolo net allow --project triage docs.example.com
+ccodolo net deny --project triage example.com
+ccodolo net status --project triage          # the saved rules, and what each session has loaded
+```
+
+**`net log`** shows the refusals of the project's running sessions, or of its latest session when none runs. It
+shows the last 50. A refusal that repeated is one line with a count. A likely leak of a secret
+(`secret_leak`) starts with `LEAK`, and is red in a terminal. `--all` shows every line, allowed requests and the
+sidecars' own lines too, from every session whose log is kept. `--follow` goes on showing new lines, across
+every running session of the project, until you press Ctrl+C. Each line is cleaned again as it is read: the
+file holds text that the agent chose.
+
+**`net allow` and `net deny`** do three things:
+
+1. They check the entry with the code that checks `allow` and `deny` at launch.
+2. They add it to `allow` or `deny` in the project's `ccodolo.toml`. The file is written the way
+   `--reconfigure` writes it: through a temporary file and a rename, and with every key kept. Comments and the
+   order of keys are not kept. The command stops without writing if the file changed since it read it.
+3. They send the new rules to each running proxy of the project, with `ccodolo-proxy reload` and the policy on
+   standard input. Each session has its own proxy, so each is reloaded. A session that was started with
+   `--agent` is reloaded with the rules for its own agent.
+
+With no session running they change the file and say so. A session that starts later has the new rules.
+
+They change inspected web access only. Credentials, the `tcp` list, the ports and the private hosts do not
+change on a reload, and a change that needs one is refused by the proxy with the reason.
+
+| If | Then |
+|----|------|
+| The entry is a `tcp` entry, an IP address, or a deny entry that would cover a `tcp` entry | Nothing changes. The message says to edit the `tcp` list in the file and start a new session. |
+| The entry is a wildcard or a preset for `allow` that takes in the name of a `tcp` entry | Nothing changes. A name cannot be in both lists, and the message names the `tcp` entry. |
+| The entry is in the other list of the project's file | Nothing changes. An entry cannot be in both lists of one file: remove it from the other list first. |
+| A `deny` entry in either file covers the entry | Nothing changes. `deny` always wins, so the allow would do nothing. The message names the entry and its file. |
+| The entry is in the list already | The file is not written. A session that does not have the rules yet is reloaded. |
+| The reload fails | The file has changed and the session has not, and the message says so. The reason is the proxy's own. A new session uses the new rules. |
+
+**A tighter rule and connections that are open.** The proxy decides a request when it starts. After `net deny`, a
+stream, a WebSocket or a pooled connection that an allowed request opened could still be open, and iron-proxy has
+no way to close one. The agent's end of every inspected connection is in the proxy sidecar, which reads the
+server name in the TLS handshake. A reload that refuses a host closes the open connections to it, and the command
+prints how many and for which host. A connection whose host could not be read is left open: the command says
+how many, and that they stay open until they end or the session restarts. A request on a pooled connection that is
+still open is decided again, and refused. The command never says that access is gone for a connection that it
+could not close. A proxy that does not report connections, which is an older one, gets the same answer: a stream
+may stay open until it ends or the session restarts.
+
+A reload keeps what budgets and the judge remember about hosts that did not change. Neither exists yet: the
+proxy calls a hook with the hosts that changed, so they can. It drops remembered approvals on every reload.
+
+**The dashboard** shows the count of refusals and the last few for the selected session, and `A` allows the host
+of the chosen one after a confirmation, by running `net allow`: see
+[Network](sessions.md#network).
+
+**`net status`** shows the saved rules, as a digest, and for each running session the digest that its proxy has
+loaded. They match when the session has the rules in the file. They differ when the file was edited by hand, or a
+reload failed, and one session can be behind another. Run `net allow` or `net deny` with an entry that is there
+already to send the rules to a session that is behind. It shows how many requests each session refused, and says when
+a log is full.
+
 ## Not in This Version
 
 The bad site lists, the budgets and the judge are not built.
-A launch with `unknown = "judge"` stops until they are, and so does a launch on Apple's runtime until the checks above have run. The log,
-`ccodolo net` and the dashboard's view of the proxy are not built either.
+A launch with `unknown = "judge"` stops until they are, and so does a launch on Apple's runtime until the checks above have run.

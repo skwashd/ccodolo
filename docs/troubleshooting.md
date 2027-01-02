@@ -152,9 +152,10 @@ these. The page for the feature is [Git Keys](git-keys.md).
 - **`ssh` in the container ignores the gateway.** A file in `~/.ssh/config` or in a mounted
   directory overrides ccodolo's system config. Remove it: see
   [Your Own SSH Config](git-keys.md#your-own-ssh-config).
-- **The gateway's log.** It is in `~/.ccodolo/projects/<project>/sidecar/logs/git-gateway.log`.
-  On Linux the gateway runs as another user, so the file can belong to a user id that is
-  not yours and may need `sudo` to read.
+- **The gateway's log.** It is in `~/.ccodolo/projects/<project>/sidecar/logs/<session>/git-gateway.log`.
+  On Linux the gateway runs as another user, so the file belongs to a user id that is not
+  yours. It is readable by you all the same, because the gateway makes it readable by anyone
+  who can open the directory, and only you can: see [The Log](network.md#the-log).
 - **A network named `ccodolosc-net-...` is left behind.** It is empty and harmless. The
   next launch removes it once it is more than ten minutes old. To remove it now, run
   `docker network rm <name>`, or `container network delete <name>`.

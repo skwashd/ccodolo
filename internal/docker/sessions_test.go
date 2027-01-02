@@ -156,3 +156,20 @@ func TestUnavailable(t *testing.T) {
 		t.Errorf("message = %q, want %q", err.Error(), want)
 	}
 }
+
+// The label that ties an agent container to its sidecars is read for both
+// runtimes, and only when it is a session id.
+func TestSessionReadsTheSidecarSessionLabel(t *testing.T) {
+	var s Session
+	applySessionMetadata(&s, map[string]string{LabelProject: "p", LabelSession: "0a1b2c3d"}, nil, "")
+	if s.SidecarSession != "0a1b2c3d" || s.Project != "p" {
+		t.Errorf("%+v", s)
+	}
+	for _, bad := range []string{"", "0A1B2C3D", "0a1b2c3", "0a1b2c3d4", "zzzzzzzz", "../../etc"} {
+		var s Session
+		applySessionMetadata(&s, map[string]string{LabelProject: "p", LabelSession: bad}, nil, "")
+		if s.SidecarSession != "" {
+			t.Errorf("%q was taken as a session id", bad)
+		}
+	}
+}

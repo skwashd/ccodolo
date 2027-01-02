@@ -107,7 +107,7 @@ func TestCloneFetchPushThroughGateway(t *testing.T) {
 	if len(protos) == 0 {
 		t.Error("GIT_PROTOCOL did not reach the forge")
 	}
-	if !strings.Contains(r.logs.String(), `"result":"allowed"`) {
+	if !strings.Contains(r.logs.String(), `"decision":"allowed"`) {
 		t.Errorf("no allowed line in the log:\n%s", r.logs.String())
 	}
 	assertNoSecrets(t, r)

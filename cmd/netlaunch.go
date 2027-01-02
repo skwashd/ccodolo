@@ -256,15 +256,15 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 			}
 		}
 	}
-	logDir, err := ensureSidecarDirs(projectPath)
-	if err != nil {
-		return nil, err
-	}
 	token, err := newToken()
 	if err != nil {
 		return nil, err
 	}
 	id, err := docker.NewSessionID(gitRandom)
+	if err != nil {
+		return nil, err
+	}
+	logDir, err := ensureSidecarDirs(projectPath, id)
 	if err != nil {
 		return nil, err
 	}

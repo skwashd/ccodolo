@@ -50,6 +50,10 @@ type RunExtras struct {
 	// Lock is set on Apple's runtime with [network] on: the container then starts
 	// as root with the route lock as its entrypoint (net_apple.go). Nil on Docker.
 	Lock *LockSpec
+	// Session is the id of the sidecar session, which the agent container is
+	// labelled with (ccodolo.session) so that the dashboard can find the session's
+	// log. Empty adds no label.
+	Session string
 	// After is called when the CLI has ended, on a platform where ccodolo
 	// stays alive to wait for it (Windows). On Unix the CLI replaces ccodolo,
 	// so it never runs, and the sidecars stop through their lifeline instead.
@@ -464,6 +468,9 @@ func runArgs(
 		// Every exec into this container goes through the lock's as-coder entry point, in
 		// the workspace: --exec and the dashboard read this label (ExecTarget).
 		args = append(args, "--label", LabelLock+"="+containerWorkspace)
+	}
+	if extras != nil && extras.Session != "" {
+		args = append(args, "--label", LabelSession+"="+extras.Session)
 	}
 
 	// A session with sidecars joins their network, or the holder's.

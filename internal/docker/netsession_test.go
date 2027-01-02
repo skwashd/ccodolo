@@ -96,7 +96,7 @@ func TestStartNetworkOrderAndArgv(t *testing.T) {
 		"--publish", "127.0.0.1:3000:3000", "--publish", "127.0.0.1:8081:8080",
 		"--tmpfs", "/run/ccodolo:rw,noexec,nosuid,uid=65532,gid=65532,mode=0700",
 		"--mount", "type=bind,source=/home/u/.ccodolo/projects/p/sidecar/logs,target=/var/log/ccodolo",
-		"docker.io/skwashd/ccodolo-proxy:v1", "-log-dir", "/var/log/ccodolo",
+		"docker.io/skwashd/ccodolo-proxy:v1", "-log-dir", "/var/log/ccodolo", "-session", "a1b2c3d4",
 	}
 	if !reflect.DeepEqual(f.call(7), wantProxy) {
 		t.Errorf("proxy argv:\n got %v\nwant %v", f.call(7), wantProxy)

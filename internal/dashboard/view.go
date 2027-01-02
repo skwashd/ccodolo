@@ -119,7 +119,7 @@ func (m model) viewTable() string {
 	b.WriteString(headerStyle.Render(ansi.Truncate(header, m.width, "")) + "\n")
 
 	// Leave room for the header, details pane, and footer.
-	tableHeight := max(m.height-12, 3)
+	tableHeight := max(m.height-12-strings.Count(m.viewNet(), "\n"), 3)
 	start := 0
 	if m.cursor >= tableHeight {
 		start = m.cursor - tableHeight + 1
@@ -180,6 +180,7 @@ func (m model) viewDetails() string {
 	b.WriteString("Workdir: " + r.Workdir + "\n")
 	if !r.Tmux {
 		b.WriteString(faintStyle.Render("No tmux: attach, background commands, and review are unavailable. s opens a shell.") + "\n")
+		b.WriteString(m.viewNet())
 		return b.String()
 	}
 	var shells, tasks []string
@@ -198,6 +199,7 @@ func (m model) viewDetails() string {
 	slices.Sort(shells)
 	b.WriteString("Shells: " + orDash(strings.Join(slices.Compact(shells), ", ")) + "\n")
 	b.WriteString("Tasks:  " + orDash(strings.Join(tasks, ", ")) + "\n")
+	b.WriteString(m.viewNet())
 	return b.String()
 }
 
@@ -280,6 +282,9 @@ const helpText = `ccodolo dashboard
              ~/.ccodolo/projects/<project>/common/.ccodolo/tasks/.
   t          List background commands: view output, attach, dismiss finished ones.
   r          Review the agent's scrollback (/ to search, n/N to step through matches).
+  [ ] A      For a session with [network]: [ and ] choose one of the last refusals shown
+             under the table, and A allows its host after a confirmation, as the
+             command ccodolo net allow does. A likely leak has no key that allows it.
   x          Stop the session, or every marked session.
   space      Mark a session for x.
   c          Remove stopped ccodolo containers.

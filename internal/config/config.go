@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/skwashd/ccodolo/internal/agent"
+	"github.com/skwashd/ccodolo/internal/fsutil"
 	"github.com/skwashd/ccodolo/internal/tool"
 )
 
@@ -458,24 +459,15 @@ func loadFile(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// Save writes a config to the given path.
+// Save writes a config to the given path, through a temporary file in the same
+// directory and a rename, so that a reader sees the old file or the new one and a
+// failure part way leaves the old one. The file keeps its mode.
 func Save(cfg *Config, path string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
-	f, err := os.Create(path)
+	out, err := encode(cfg)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-
-	enc := toml.NewEncoder(f)
-	if err := enc.Encode(cfg); err != nil {
-		return err
-	}
-	return f.Close()
+	return fsutil.WriteFile(path, out, filePerm(path))
 }
 
 // Merge combines global and project configs according to the merge semantics:

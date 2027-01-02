@@ -113,6 +113,62 @@ type ReloadRequest struct {
 type ReloadReply struct {
 	Version  int      `json:"version"`
 	Warnings []string `json:"warnings,omitempty"`
+	// Connections says what became of the connections that were open. It is nil
+	// from a proxy that does not report it, and the host then cannot say that
+	// any connection was closed.
+	Connections *ConnectionsReport `json:"connections,omitempty"`
+	// Policy is the digest of the policy that is loaded now.
+	Policy string `json:"policy,omitempty"`
+}
+
+// ConnectionsReport is what a reload did to the connections that were open
+// through the proxy's listeners for inspected traffic. A connection is closed
+// when the old policy let its host through and the new one does not: a stream,
+// a WebSocket or a pooled connection would otherwise go on, because the proxy
+// decides a request when it starts and a connection that an upgrade or a long
+// response holds open sends no more.
+type ConnectionsReport struct {
+	// Closed are the hosts whose open connections were closed, with how many.
+	Closed []ClosedHost `json:"closed,omitempty"`
+	// Unmatched is how many open connections had no server name that could be
+	// read, so that nobody knows which host they are for. They were not closed.
+	Unmatched int `json:"unmatched,omitempty"`
+}
+
+// ClosedHost is the connections of one host that a reload closed.
+type ClosedHost struct {
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Connections int    `json:"connections"`
+}
+
+// KindStatus asks a running proxy what it has loaded. The document is
+// {"kind":"status","version":1}, and the command makes it itself, so there
+// is nothing on standard input.
+const KindStatus = "status"
+
+// StatusReply is what "status" prints.
+type StatusReply struct {
+	Version int `json:"version"`
+	// Policy is the digest of the policy that is loaded, as
+	// netpolicy.Policy.Digest gives it.
+	Policy string `json:"policy"`
+	// Agent is the agent that the loaded policy is for. A session started with
+	// --agent has another one than the project's ccodolo.toml names, and a
+	// reload has to be built for the session's.
+	Agent string `json:"agent"`
+	// LogFull is true when the log file reached its size limit. Requests are
+	// decided as before.
+	LogFull bool `json:"log_full,omitempty"`
+}
+
+// StatusDocument is the document that "status" sends.
+func StatusDocument() []byte {
+	b, _ := json.Marshal(struct {
+		Kind    string `json:"kind"`
+		Version int    `json:"version"`
+	}{KindStatus, Version})
+	return b
 }
 
 // TCPEntries are the entries of tcp in a policy, in the order of their

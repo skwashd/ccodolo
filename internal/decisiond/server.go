@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -171,17 +172,32 @@ func (s *Server) TransformRequest(ctx context.Context, in *transformv1.Transform
 	req := toRequest(in)
 	d := s.within(ctx, req)
 	if s.observe != nil {
-		s.observe(Observation{Decision: d, Method: req.Method, Duration: time.Since(start)})
+		s.observe(s.observation(req, d, time.Since(start)))
 	}
 	return s.respond(d), nil
 }
 
-// Observation is what Observe gets: the decision, and the method and time of the
-// request. It has nothing else from the request, so a log of it holds no URL.
+// Observation is what Observe gets: the decision, the method and the time of the
+// request, and the request target (Target, "/path?query" or an absolute URL) as
+// the agent wrote it. The target is for the log, which must run it through
+// logline.RedactPath before it writes anything: it can hold a secret and
+// escape codes. InAllow says whether the host is in allow, which is when the
+// log keeps a path. Nothing else of the request is here: no header, no body.
 type Observation struct {
 	Decision netpolicy.Decision
 	Method   string
 	Duration time.Duration
+	Target   string
+	InAllow  bool
+}
+
+// observation makes the Observation of one decision.
+func (s *Server) observation(req netpolicy.Request, d netpolicy.Decision, took time.Duration) Observation {
+	o := Observation{Decision: d, Method: req.Method, Duration: took, Target: req.URL}
+	if st := s.state.Load(); st != nil && st.Policy != nil && d.Host != "" {
+		_, o.InAllow = st.Policy.Allowed(d.Host, d.Port)
+	}
+	return o
 }
 
 // TransformResponse lets every response through. This service decides requests
@@ -273,4 +289,30 @@ func (s *Server) respond(d netpolicy.Decision) *transformv1.TransformRequestResp
 		Body: []byte(d.Message(s.project)),
 	}
 	return out
+}
+
+// Allows reports whether the policy that is loaded now would let a request
+// through to host on port: the first request of a connection, a GET of "/",
+// with no body and no secret in it. The proxy asks it, before a reload and after,
+// to find the open connections that a reload has made unwelcome. It decides with
+// netpolicy.Decide and nothing else, so it does not count what the guard of
+// private addresses would add.
+func (s *Server) Allows(host string, port int) bool {
+	st := s.state.Load()
+	if st == nil {
+		return false
+	}
+	hostHeader := host
+	if port != 443 {
+		hostHeader = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return s.decide(netpolicy.Request{Method: "GET", URL: "/", Host: hostHeader, SNI: host}, st).Allow
+}
+
+// Policy returns the policy that is loaded now.
+func (s *Server) Policy() *netpolicy.Policy {
+	if st := s.state.Load(); st != nil {
+		return st.Policy
+	}
+	return nil
 }

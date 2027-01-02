@@ -1021,6 +1021,41 @@ net_credential_checks() {
   not_run "container/credentials: one session with a real API key and one with gh" "needs a person with a real key and a gh login: the steps are in docs/development/testing.md"
 }
 
+# net_allow_checks TMP HOME PROJECT AGENT: ccodolo net, against the session that
+# net_session_checks just started. The agent keeps running through all of it: the
+# point is that a refused host works after net allow, with no restart, and that a
+# host the preset let through is refused after net deny, and that the log and the
+# status say so. The probes refused example.net before this runs. The probes that
+# come later use registry.npmjs.org, so they run on the other sessions.
+net_allow_checks() {
+  local tmp=$1 home=$2 project=$3 agent=$4
+  local ccodolo=$tmp/ccodolo started dconf=${DOCKER_CONFIG:-$HOME/.docker}
+  started=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$agent" 2>/dev/null)
+  check "container/net command: net log shows the refusal of example.net that the probe made" \
+    bash -c "HOME='$home' DOCKER_CONFIG='$dconf' '$ccodolo' net log --project $project 2>&1 | grep -q example.net"
+  check "container/net command: net status names the running session" \
+    bash -c "HOME='$home' DOCKER_CONFIG='$dconf' '$ccodolo' net status --project $project 2>&1 | grep -q '^Session '"
+  if HOME="$home" DOCKER_CONFIG="$dconf" "$ccodolo" net allow --project "$project" example.net >"$LOG" 2>&1; then
+    pass "container/net command: net allow changes the file and reloads the running proxy"
+  else
+    fail "container/net command: net allow changes the file and reloads the running proxy" "$(tail -n 5 "$LOG" | tr '\n' ' ')"
+  fi
+  net_must_work "net allow: the host that was refused works, with no restart" \
+    'c=$(curl -s -m 15 -o /dev/null -w "%{http_code}" https://example.net/); test "$c" != 403 && test "$c" != 000'
+  check "container/net command: the agent container was not restarted by net allow" \
+    bash -c "test \"\$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' $agent)\" = '$started'"
+  check "container/net command: net status says the session has the saved rules after the reload" \
+    bash -c "HOME='$home' DOCKER_CONFIG='$dconf' '$ccodolo' net status --project $project 2>&1 | grep -q 'matches the saved rules'"
+  if HOME="$home" DOCKER_CONFIG="$dconf" "$ccodolo" net deny --project "$project" registry.npmjs.org >"$LOG" 2>&1; then
+    pass "container/net command: net deny reloads the running proxy"
+  else
+    fail "container/net command: net deny reloads the running proxy" "$(tail -n 5 "$LOG" | tr '\n' ' ')"
+  fi
+  net_must_work "net deny: a host that was allowed is refused, with no restart" \
+    'test "$(curl -s -m 15 -o /dev/null -w "%{http_code}" https://registry.npmjs.org/express)" = 403'
+  not_run "container/net command: net deny closes a stream or a WebSocket that is open" "the Go tests do it against the real iron-proxy as a process. A stream through a real container needs an upstream that the proxy can reach"
+}
+
 # net_session_checks TMP: the session of a launch with [network] on Docker, with
 # the sidecars started by the same code a launch uses and an agent that is the
 # project image running sleep. It builds an image with the project's CA, then
@@ -1076,7 +1111,7 @@ net_session_checks() {
 
   # --- [network] alone ---
   local d1=$tmp/net1 agent1=ccodolo-verify-net-agent1-$$
-  if ! net_start "$d1" -unknown deny -allow @npm,@github; then
+  if ! net_start "$d1" -unknown deny -allow @npm,@github -logs-in "$pdir/sidecar/logs"; then
     fail "container/network session: the sidecars start and take their settings" "netsession start failed"
     kill "$lpid" 2>/dev/null
     docker rm -f "$vmname" >/dev/null 2>&1
@@ -1112,6 +1147,8 @@ net_session_checks() {
   # A listener that the agent runs on a published port is not reachable: ports is for the tcp session.
   check "container/network session: the dashboard's listing has the agent and none of the sidecars" \
     bash -c "docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -qx $agent1 && ! docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -q ccodolosc"
+
+  net_allow_checks "$tmp" "$home" "$project" "$agent1"
 
   # The proof stops an agent that is on a network that is not what it should be.
   local events2=$tmp/net-proof-events port2 lpid2

@@ -898,6 +898,10 @@ func TestRunArgsWithExtras(t *testing.T) {
 			var stripped []string
 			for i := 0; i < len(got); i++ {
 				a := got[i]
+				if a == "--label" && got[i+1] == "ccodolo.session=a1b2c3d4" {
+					i++
+					continue
+				}
 				if a == "--network" || (a == "-e" && (strings.HasPrefix(got[i+1], "CCODOLO_LIFELINE=") || strings.HasPrefix(got[i+1], "CCODOLO_GIT_"))) {
 					i++
 					continue

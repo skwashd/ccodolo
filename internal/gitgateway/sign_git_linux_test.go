@@ -206,7 +206,7 @@ func TestGitSignsEverythingItWrites(t *testing.T) {
 				t.Errorf("a lightweight tag: %v\n%s", err, out)
 			}
 
-			if !strings.Contains(r.logs.String(), `"action":"sign","result":"allowed"`) {
+			if !strings.Contains(r.logs.String(), `"action":"sign","decision":"allowed"`) {
 				t.Errorf("no signature in the log:\n%s", r.logs.String())
 			}
 		})

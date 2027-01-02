@@ -205,7 +205,8 @@ The gateway is not a session. The dashboard and `--exec` list and attach to
 containers whose names start with `ccodolo-`, and the gateway and its network are
 named `ccodolosc-git-<id>` and `ccodolosc-net-<id>`, so the dashboard lists one
 session and not two. The gateway's log is in
-`~/.ccodolo/projects/<project>/sidecar/logs/`. The agent container never gets
+`~/.ccodolo/projects/<project>/sidecar/logs/<session>/git-gateway.log`, in the same format
+as the proxy's: see [The Log](network.md#the-log). The agent container never gets
 that directory: a `[[volumes]]` entry that contains it, is inside it, or links to
 it stops the launch.
 

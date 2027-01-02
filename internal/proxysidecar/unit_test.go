@@ -387,7 +387,7 @@ func TestLogLinesHoldNoRequestText(t *testing.T) {
 	if lines[0]["host"] != "up.example.com" || lines[0]["code"] != "not_allowed" || lines[0]["ms"] != 1.5 || lines[0]["time"] == nil {
 		t.Errorf("decision line %v", lines[0])
 	}
-	if lines[1]["host"] != "10.1.1.1" || lines[1]["bytes_in"] != float64(10) || lines[1]["bytes_out"] != float64(20) {
+	if lines[1]["host"] != "10.1.1.1" || lines[1]["bytes_sent"] != float64(10) || lines[1]["bytes_received"] != float64(20) {
 		t.Errorf("tcp line %v", lines[1])
 	}
 	var nilLog *Log
@@ -614,7 +614,7 @@ func TestLogMarksAnUnreadableBody(t *testing.T) {
 	l := NewLog(&buf, nil)
 	l.Decision(decisiond.Observation{Decision: netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed, Host: "example.com", Port: 443, Unreadable: true}, Method: "POST"})
 	out := buf.String()
-	for _, w := range []string{`"not_fully_checked":true`, `"body_unreadable":true`, `"code":"allowed"`} {
+	for _, w := range []string{`"inspected":"part"`, `"body_unreadable":true`, `"code":"allowed"`} {
 		if !strings.Contains(out, w) {
 			t.Errorf("the log lacks %s: %s", w, out)
 		}

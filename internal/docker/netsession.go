@@ -201,7 +201,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 	// 3. The proxy.
 	proxySpec := SidecarSpec{
 		Role: RoleProxy, ID: spec.ID, Image: spec.ProxyImage, Network: s.Outside,
-		Args:    []string{"-log-dir", proxyLogDir},
+		Args:    []string{"-log-dir", proxyLogDir, "-session", spec.ID},
 		Mounts:  []SidecarMount{{Host: spec.LogDir, Container: proxyLogDir}},
 		Tmpfs:   []SidecarTmpfs{{Path: proxywire.RunDir, UID: sidecarUID, GID: sidecarUID, Mode: "0700", NoSize: true}},
 		User:    "65532:65532",
@@ -422,6 +422,8 @@ func (s *NetSession) Stop() error {
 // first address. The certificate variables are the launch's to add.
 func (s *NetSession) RunExtras(token string) *RunExtras {
 	if s.Lock != nil {
+		// No Session on Apple's runtime yet: the label would change the
+		// argv that its golden test pins, which the work on that runtime owns.
 		return s.appleRunExtras(token)
 	}
 	life := []string{net.JoinHostPort(s.ProxyInside, strconv.Itoa(proxywire.LifelinePort))}
@@ -438,6 +440,7 @@ func (s *NetSession) RunExtras(token string) *RunExtras {
 			netproof.TargetsEnvVar + "=" + strings.Join(s.ProofTargets, " "),
 		},
 		NoPublish: true,
+		Session:   s.ID,
 	}
 	if s.Holder != "" {
 		x.JoinContainer = s.Holder

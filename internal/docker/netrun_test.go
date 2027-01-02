@@ -48,6 +48,9 @@ const goldenHead = "run --rm -it --detach-keys ctrl-] --cpus 2 --cap-drop ALL --
 
 const goldenTail = " --name ccodolo-p-wd-202612271200 --label ccodolo.project=p --label ccodolo.workdir=$W --label ccodolo.agent=claude --label ccodolo.tmux=1"
 
+// goldenTailSession is the tail of a session with sidecars, which the dashboard finds the sidecars' log by.
+const goldenTailSession = goldenTail + " --label ccodolo.session=a1b2c3d4"
+
 const goldenMounts = " -w /workspace/p/wd" +
 	" --mount type=bind,source=$W,target=/workspace/p/wd" +
 	" --mount type=bind,source=$P/commandhistory,target=/commandhistory" +
@@ -87,7 +90,7 @@ func TestAgentArgvGolden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := goldenHead + " --publish 127.0.0.1:3000:3000 --publish 127.0.0.1:8081:8080" + goldenTail +
+		want := goldenHead + " --publish 127.0.0.1:3000:3000 --publish 127.0.0.1:8081:8080" + goldenTailSession +
 			" --network ccodolosc-net-a1b2c3d4" + goldenMounts +
 			" -e CCODOLO_LIFELINE=172.19.0.2:7000 -e CCODOLO_GIT_GATEWAY=172.19.0.2:2222 -e CCODOLO_GIT_HOST=ssh-ed25519 AAAAgatewayhostkey" +
 			" -e CCODOLO_GIT_SESSION -e TERM=xterm-256color img"
@@ -98,7 +101,7 @@ func TestAgentArgvGolden(t *testing.T) {
 
 	t.Run("network alone", func(t *testing.T) {
 		s := netOnly(t, netSpec(t, nil))
-		want := goldenHead + goldenTail + " --network ccodolosc-net-a1b2c3d4-in --ip 172.25.125.5 --dns 172.25.125.2" + goldenMounts +
+		want := goldenHead + goldenTailSession + " --network ccodolosc-net-a1b2c3d4-in --ip 172.25.125.5 --dns 172.25.125.2" + goldenMounts +
 			" -e CCODOLO_LIFELINE=172.25.125.2:7000 -e CCODOLO_NET_PROOF=172.25.125.1 -e CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443 9.9.9.9:443 -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" +
 			" -e TERM=xterm-256color img"
 		// Ports are in the config, and the agent publishes none of them.
@@ -114,7 +117,7 @@ func TestAgentArgvGolden(t *testing.T) {
 	t.Run("both sections", func(t *testing.T) {
 		s := netOnly(t, withGit(t, netSpec(t, nil)))
 		gw := s.GatewayInside
-		want := goldenHead + goldenTail + " --network ccodolosc-net-a1b2c3d4-in --ip 172.25.125.5 --dns 172.25.125.2" + goldenMounts +
+		want := goldenHead + goldenTailSession + " --network ccodolosc-net-a1b2c3d4-in --ip 172.25.125.5 --dns 172.25.125.2" + goldenMounts +
 			" -e CCODOLO_LIFELINE=172.25.125.2:7000 " + gw + ":7000 -e CCODOLO_NET_PROOF=172.25.125.1 -e CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443 9.9.9.9:443" +
 			" -e CCODOLO_GIT_GATEWAY=" + gw + ":2222 -e CCODOLO_GIT_HOST=ssh-ed25519 AAAAgatewayhostkey" +
 			" -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt -e CCODOLO_GIT_SESSION -e TERM=xterm-256color img"
@@ -125,7 +128,7 @@ func TestAgentArgvGolden(t *testing.T) {
 
 	t.Run("network with a tcp entry", func(t *testing.T) {
 		s := netOnly(t, withHolder(t, netSpec(t, nil)))
-		want := goldenHead + goldenTail + " --network container:ccodolosc-hold-a1b2c3d4" + goldenMounts +
+		want := goldenHead + goldenTailSession + " --network container:ccodolosc-hold-a1b2c3d4" + goldenMounts +
 			" -e CCODOLO_LIFELINE=172.25.125.2:7000 127.0.0.1:7000 -e CCODOLO_NET_PROOF=172.25.125.1 -e CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443 9.9.9.9:443" +
 			" -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt -e TERM=xterm-256color img"
 		got := agentArgv(t, cfgWithPorts, add(s.RunExtras(testToken)))

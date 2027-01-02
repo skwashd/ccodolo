@@ -2,102 +2,164 @@ package proxysidecar
 
 import (
 	"bufio"
-	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"regexp"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skwashd/ccodolo/internal/decisiond"
+	"github.com/skwashd/ccodolo/internal/logline"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 )
 
-// Log writes one JSON line for each event, to the proxy's log. It holds names
-// and numbers, never a request line, a header, a body, a path or a query: iron-proxy's own
-// log has full URLs, and that is discarded (see FilterIronLog). Safe for
-// concurrent use. A nil Log writes nothing.
+// Log writes the proxy's lines in the format of internal/logline, which the
+// git gateway uses as well. It holds names and numbers and a path that has been
+// redacted (logline.RedactPath), never a request line, a header, a body or a
+// query value: iron-proxy's own log has full URLs, and that is discarded (see
+// FilterIronLog). Safe for concurrent use. A nil Log writes nothing.
 type Log struct {
-	mu  sync.Mutex
-	w   io.Writer
-	now func() time.Time
+	w      *logline.Writer
+	policy atomic.Value // string
+	redact atomic.Pointer[func([]byte) []byte]
+	// skip, when set, reports a decision that is not logged. It is set once,
+	// before the decision service starts: the proxy leaves its own probe out.
+	skip func(decisiond.Observation) bool
+}
+
+// LogOptions are the settings of a Log that the proxy's main sets.
+type LogOptions struct {
+	Session string
+	// Now is the clock. Nil is time.Now.
+	Now func() time.Time
+	// MaxBytes is the size of the file at which writing stops, and Size is what
+	// the file already holds. Zero MaxBytes is logline.DefaultMaxBytes.
+	MaxBytes, Size int64
+	// Window is how long repeats of a refusal are joined. Zero is a minute.
+	Window time.Duration
 }
 
 // NewLog makes a Log. A nil clock is time.Now.
 func NewLog(w io.Writer, now func() time.Time) *Log {
-	if now == nil {
-		now = time.Now
-	}
-	return &Log{w: w, now: now}
+	return NewLogWith(w, LogOptions{Now: now})
 }
 
-func (l *Log) write(v map[string]any) {
-	if l == nil || l.w == nil {
+// NewLogWith makes a Log from options.
+func NewLogWith(w io.Writer, o LogOptions) *Log {
+	l := &Log{}
+	l.policy.Store("")
+	l.w = logline.NewWriter(w, logline.Options{
+		Session: o.Session, Now: o.Now, MaxBytes: o.MaxBytes, Size: o.Size, Window: o.Window,
+		Policy: func() string { s, _ := l.policy.Load().(string); return s },
+		Redact: func(b []byte) []byte {
+			if f := l.redact.Load(); f != nil {
+				return (*f)(b)
+			}
+			return b
+		},
+	})
+	return l
+}
+
+// SetPolicy records the digest of the loaded policy, which each line carries.
+func (l *Log) SetPolicy(p *netpolicy.Policy) {
+	if l == nil || p == nil {
 		return
 	}
-	v["time"] = l.now().UTC().Format(time.RFC3339Nano)
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if enc.Encode(v) != nil {
+	l.policy.Store(p.Digest())
+}
+
+// SetSecrets sets the secrets that are taken out of every line before it is
+// written.
+func (l *Log) SetSecrets(s *netpolicy.SecretSet) {
+	if l == nil {
 		return
 	}
-	l.mu.Lock()
-	_, _ = l.w.Write(buf.Bytes())
-	l.mu.Unlock()
+	f := s.Redact
+	l.redact.Store(&f)
+}
+
+// Close writes the joined refusals that are waiting.
+func (l *Log) Close() {
+	if l != nil {
+		l.w.Close()
+	}
+}
+
+// Run flushes the joined refusals every few seconds until ctx ends.
+func (l *Log) Run(ctx context.Context) {
+	if l != nil {
+		l.w.Run(ctx)
+	}
+}
+
+// Full reports whether the file reached its size.
+func (l *Log) Full() bool { return l != nil && l.w.Full() }
+
+func (l *Log) write(v logline.Line) {
+	if l == nil {
+		return
+	}
+	l.w.Write(v)
 }
 
 // Event logs a line of the proxy itself, such as its start and its end.
-func (l *Log) Event(msg string) { l.write(map[string]any{"kind": "proxy", "msg": msg}) }
+func (l *Log) Event(msg string) { l.write(logline.Line{Kind: logline.KindProxy, Msg: msg}) }
 
 // Decision logs one decision of the decision service: the host and port that
-// were checked, the method, the code, the rule that decided, the name of the
-// variable when the decision is about a secret, and the time. It
-// has no path, query, header or body.
+// were checked, the method, the path (redacted), the code, the rule that
+// decided, the name of the variable when the decision is about a secret, and the
+// time. It has no query value, header or body.
 func (l *Log) Decision(o decisiond.Observation) {
+	if l != nil && l.skip != nil && l.skip(o) {
+		return
+	}
 	d := o.Decision
-	v := map[string]any{
-		"kind": "decision", "allow": d.Allow, "code": string(d.Code),
-		"method": o.Method, "ms": float64(o.Duration.Microseconds()) / 1000,
-	}
-	if d.Host != "" {
-		v["host"] = d.Host
-	}
-	if d.Port != 0 {
-		v["port"] = d.Port
-	}
-	if d.Rule != "" {
-		v["rule"] = d.Rule
-	}
-	if d.Secret != "" {
+	line := logline.Line{
+		Kind: logline.KindDecision, Action: logline.ActionHTTP, Inspected: logline.InspectedFull,
+		Method: o.Method, Code: string(d.Code), Decision: logline.DecisionRefused,
+		Host: d.Host, Port: d.Port, Rule: d.Rule,
 		// The name of the variable, from the user's own config. Never a value.
-		v["secret"] = d.Secret
+		Secret: d.Secret,
+		MS:     float64(o.Duration.Microseconds()) / 1000,
 	}
+	if d.Allow {
+		line.Decision = logline.DecisionAllowed
+	}
+	line.BodyUnreadable = d.Unreadable
 	if d.NotFullyChecked || d.Unreadable {
-		v["not_fully_checked"] = true
+		line.Inspected = logline.InspectedPart
 	}
-	if d.Unreadable {
-		// Its own reason: the body was whole, and its coding could not be read.
-		v["body_unreadable"] = true
+	if l != nil {
+		var redact func([]byte) []byte
+		if f := l.redact.Load(); f != nil {
+			redact = *f
+		}
+		line.Path = logline.RedactPath(o.Target, o.InAllow, redact)
 	}
-	l.write(v)
+	l.write(line)
 }
 
 // TCP logs one raw connection: the host and port of its entry, the bytes each
 // way and the time. Nothing is inspected, so there is nothing else to log.
 func (l *Log) TCP(e rawtcp.Event) {
-	v := map[string]any{"kind": "tcp", "result": e.Result, "entry": e.Number, "ms": float64(e.Duration.Microseconds()) / 1000}
-	if e.Host != "" {
-		v["host"], v["port"] = e.Host, e.Port
-	}
-	if e.Reason != "" {
-		v["reason"] = e.Reason
+	line := logline.Line{
+		Kind: logline.KindTCP, Action: logline.ActionTCP, Inspected: logline.InspectedNone,
+		Entry: e.Number, MS: float64(e.Duration.Microseconds()) / 1000,
+		Host: e.Host, Port: e.Port, Reason: e.Reason,
+		Decision: logline.DecisionRefused,
 	}
 	if e.Result == "connected" {
-		v["bytes_in"], v["bytes_out"] = e.BytesIn, e.BytesOut
+		line.Decision = logline.DecisionAllowed
+		line.BytesSent, line.BytesReceived = e.BytesIn, e.BytesOut
 	}
-	l.write(v)
+	if e.Result == "failed" {
+		line.Decision = "failed"
+	}
+	l.write(line)
 }
 
 var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+`)
@@ -122,7 +184,7 @@ func FilterIronLog(r io.Reader, l *Log) {
 		// that says so and holds none of it.
 		line, tooLong, err := readLine(br)
 		if tooLong {
-			l.write(map[string]any{"kind": "iron-proxy", "msg": "a line of iron-proxy's log was too long and was dropped"})
+			l.write(logline.Line{Kind: logline.KindIronProxy, Msg: "a line of iron-proxy's log was too long and was dropped"})
 		} else if len(line) > 0 {
 			filterLine(line, l)
 		}
@@ -159,34 +221,35 @@ func filterLine(raw []byte, l *Log) {
 	{
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {
-			l.write(map[string]any{"kind": "iron-proxy", "msg": redact(truncate(string(raw), 300))})
+			l.write(logline.Line{Kind: logline.KindIronProxy, Msg: redact(truncate(string(raw), 300))})
 			return
 		}
 		if a, ok := m["audit"].(map[string]any); ok {
 			if a["action"] != "error" {
 				return
 			}
-			v := map[string]any{"kind": "upstream_error"}
+			v := logline.Line{Kind: logline.KindUpstreamError}
 			if h, ok := a["host"].(string); ok {
-				v["host"] = hostOnly(h)
+				v.Host = hostOnly(h)
 			}
 			if s, ok := a["status_code"].(float64); ok {
-				v["status"] = int(s)
+				v.Status = int(s)
 			}
 			if e, ok := m["error"].(string); ok {
-				v["error"] = redact(truncate(e, 300))
+				v.Error = redact(truncate(e, 300))
 			}
 			l.write(v)
 			return
 		}
-		v := map[string]any{"kind": "iron-proxy"}
-		for _, k := range []string{"level", "msg"} {
-			if s, ok := m[k].(string); ok {
-				v[k] = redact(truncate(s, 300))
-			}
+		v := logline.Line{Kind: logline.KindIronProxy}
+		if s, ok := m["level"].(string); ok {
+			v.Level = redact(truncate(s, 300))
+		}
+		if s, ok := m["msg"].(string); ok {
+			v.Msg = redact(truncate(s, 300))
 		}
 		if e, ok := m["error"].(string); ok {
-			v["error"] = redact(truncate(e, 300))
+			v.Error = redact(truncate(e, 300))
 		}
 		l.write(v)
 	}

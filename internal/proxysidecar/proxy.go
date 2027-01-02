@@ -11,6 +11,7 @@ package proxysidecar
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,9 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skwashd/ccodolo/internal/ctlsock"
@@ -55,6 +58,18 @@ type Options struct {
 	// Log receives one JSON line for each event. Nil logs nothing.
 	Log io.Writer
 	Now func() time.Time
+	// Session is the session id that each line of the log carries.
+	Session string
+	// LogSize is how many bytes the log file already holds, LogMax the size at
+	// which it stops (zero means 50 MB), and LogWindow how long repeats of a
+	// refusal are joined (zero means a minute).
+	LogSize, LogMax int64
+	LogWindow       time.Duration
+	// OnReload is called after each reload that was accepted, with what changed.
+	// Budgets and the judge's memory use it to keep what they know about the
+	// hosts that did not change and to drop the rest. It runs before the reply,
+	// so it must not block.
+	OnReload func(netpolicy.Change)
 	// ChildEnv is the environment of iron-proxy, and nothing else is passed. A
 	// test sets SSL_CERT_FILE to trust its own server.
 	ChildEnv []string
@@ -99,9 +114,19 @@ type Proxy struct {
 	srv     *decisiond.Server
 	guard   *Guard
 
+	conns  ConnSet
+	digest string
+	agent  string
+
 	life     *lifeline.Holder
 	done     chan struct{}
 	doneOnce sync.Once
+
+	// probePath is the path of the watchdog's request: a random text that only this
+	// process has, so its own probe can be told from a request of the agent for
+	// the same name. probed counts the probes that were refused as they must be.
+	probePath string
+	probed    atomic.Int64
 }
 
 // loadedState is what a reload is checked against: these do not change.
@@ -151,10 +176,16 @@ func New(o Options) *Proxy {
 	if o.WatchFailures == 0 {
 		o.WatchFailures = 3
 	}
-	return &Proxy{
-		o: o, ports: ports, log: NewLog(o.Log, o.Now),
+	p := &Proxy{
+		o: o, ports: ports, log: NewLogWith(o.Log, LogOptions{Session: o.Session, Now: o.Now, Size: o.LogSize, MaxBytes: o.LogMax, Window: o.LogWindow}),
 		addrs: map[string]net.Addr{}, life: lifeline.New(), done: make(chan struct{}),
+		probePath: newProbePath(),
 	}
+	if p.log != nil {
+		// The refusal of the watchdog's own probe is not logged: see ownProbe.
+		p.log.skip = p.ownProbe
+	}
+	return p
 }
 
 // Done is closed when the proxy has stopped, and Err says why: nil when the
@@ -221,6 +252,7 @@ func (p *Proxy) finish(err error) {
 		} else {
 			p.log.Event("stopped")
 		}
+		p.log.Close()
 	})
 }
 
@@ -242,6 +274,7 @@ func (p *Proxy) Run(ctx context.Context, ln net.Listener) error {
 	defer loadTimer.Stop()
 	ctlErr := make(chan error, 1)
 	go func() { ctlErr <- ctlsock.ServeWithReload(ctx, ln, p.Load, p.Reload) }()
+	go p.log.Run(ctx)
 	select {
 	case err := <-ctlErr:
 		if err != nil {
@@ -314,6 +347,8 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.log.SetSecrets(plan.set)
+	p.log.SetPolicy(&pol)
 	// The real values are in plan and in the set, and nowhere else from here.
 	defer proxywire.Clear(req.Secrets)
 	defer plan.wipe()
@@ -399,6 +434,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 		carved[a] = true
 	}
 	p.mu.Lock()
+	p.digest, p.agent = pol.Digest(), pol.Agent
 	p.cfg = loadedState{ok: true, tcp: entries, https: https, carved: carved, project: req.Project, carvedList: private.Addresses, credentials: pol.Credentials}
 	p.mu.Unlock()
 
@@ -560,6 +596,15 @@ func (p *Proxy) listen(inside string, req proxywire.LoadRequest, https []int, en
 			return err
 		}
 		f := &Front{Target: local(target), Slots: slots, FirstByte: FirstByteWait}
+		if name != "http" {
+			// Port 80 takes a plain request only, and never an upgrade. The
+			// others take TLS, and a stream or a WebSocket on one can outlast a
+			// deny, so the front keeps them where a reload can close them.
+			f.Conns, f.Port = &p.conns, port
+			if name == "https" {
+				f.Port = 443 // the port the agent asked for, not the one this listens on
+			}
+		}
 		p.mu.Lock()
 		p.fronts = append(p.fronts, f)
 		p.mu.Unlock()
@@ -618,6 +663,12 @@ func (p *Proxy) listen(inside string, req proxywire.LoadRequest, https []int, en
 // private hosts were set at load, so a policy that needs any of them to change
 // is refused, and the proxy keeps the policy it has.
 func (p *Proxy) Reload(doc []byte) (any, error) {
+	var peek struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(doc, &peek) == nil && peek.Kind == proxywire.KindStatus {
+		return p.status(doc)
+	}
 	var req proxywire.ReloadRequest
 	if err := parse(doc, &req); err != nil {
 		return nil, err
@@ -677,7 +728,52 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	sort.Strings(private.Entries)
 	private.Addresses = state.carvedList
 	guard.Set(private)
+
+	// A connection that an allowed request opened can outlast the rule that let
+	// it in, so the open ones are looked at with the old policy and with the new.
+	// The old answer is taken before the swap and the new one after it.
+	open, unmatched := p.conns.Open()
+	wasAllowed := map[HostPort]bool{}
+	for _, hp := range open {
+		wasAllowed[hp] = srv.Allows(hp.Host, hp.Port)
+	}
+	old := srv.Policy()
 	srv.SetPolicy(&pol)
+	closed := p.conns.CloseWhere(func(hp HostPort) bool { return wasAllowed[hp] && !srv.Allows(hp.Host, hp.Port) })
+	report := &proxywire.ConnectionsReport{Unmatched: unmatched}
+	for hp, n := range closed {
+		report.Closed = append(report.Closed, proxywire.ClosedHost{Host: hp.Host, Port: hp.Port, Connections: n})
+	}
+	slices.SortFunc(report.Closed, func(a, b proxywire.ClosedHost) int {
+		return cmp.Or(strings.Compare(a.Host, b.Host), a.Port-b.Port)
+	})
+
+	digest := pol.Digest()
+	p.mu.Lock()
+	p.digest, p.agent = digest, pol.Agent
+	p.mu.Unlock()
+	p.log.SetPolicy(&pol)
 	p.log.Event("reloaded")
-	return &proxywire.ReloadReply{Version: proxywire.Version, Warnings: private.Warnings}, nil
+	if p.o.OnReload != nil {
+		p.o.OnReload(netpolicy.Diff(old, &pol))
+	}
+	return &proxywire.ReloadReply{Version: proxywire.Version, Warnings: private.Warnings, Connections: report, Policy: digest}, nil
+}
+
+// status answers a document of the status kind.
+func (p *Proxy) status(doc []byte) (any, error) {
+	var req struct {
+		Kind    string `json:"kind"`
+		Version int    `json:"version"`
+	}
+	if err := parse(doc, &req); err != nil || req.Version != proxywire.Version {
+		return nil, errors.New("the settings are not a status document of this version")
+	}
+	p.mu.Lock()
+	digest, agent, ok := p.digest, p.agent, p.cfg.ok
+	p.mu.Unlock()
+	if !ok {
+		return nil, errors.New("the proxy is not loaded")
+	}
+	return &proxywire.StatusReply{Version: proxywire.Version, Policy: digest, Agent: agent, LogFull: p.log.Full()}, nil
 }

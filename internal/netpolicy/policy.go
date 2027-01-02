@@ -2,6 +2,8 @@ package netpolicy
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -540,4 +542,18 @@ func (p *Policy) GitRules() gitrules.Rules {
 		rules = append(rules, gitrules.Host{Name: h.Host, Port: h.Port, Push: h.Push, Fetch: h.Fetch, Public: h.Public})
 	}
 	return rules
+}
+
+// Digest is a short name for the policy: the first 16 hex digits of the SHA-256
+// of its JSON. The proxy stamps it on each line of its log, and `ccodolo net
+// status` compares the digest of the saved rules with the one each running
+// proxy has loaded. Warnings are not part of the JSON, so they are not part of
+// it. A policy that is parsed and marshalled again has the same digest.
+func (p Policy) Digest() string {
+	b, err := p.Marshal()
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
 }
