@@ -138,6 +138,7 @@ type Guard struct {
 	mu     sync.RWMutex
 	carved map[netip.Addr]bool
 	exempt map[string]bool
+	host   map[netip.Addr]bool
 }
 
 // NewGuard makes a guard for the private hosts. A nil lookup is SystemLookup.
@@ -165,13 +166,31 @@ func (g *Guard) Set(h PrivateHosts) {
 	g.mu.Unlock()
 }
 
+// HostName is the name that a container has for the machine that runs it. Docker gives it to the
+// proxy for a judge on the host, and on Apple's runtime a rule of the user's makes it, which sends
+// the address to the loopback address of the Mac.
+const HostName = "host.docker.internal"
+
+// SetHost gives the guard the addresses that HostName has in this sidecar. They lead to the
+// machine that runs the containers, and need not be in a range that iron-proxy refuses, so the
+// guard refuses every name that leads to one, unless a rule of the user's allowed HostName itself.
+func (g *Guard) SetHost(addrs []netip.Addr) {
+	host := make(map[netip.Addr]bool, len(addrs))
+	for _, a := range addrs {
+		host[a.Unmap()] = true
+	}
+	g.mu.Lock()
+	g.host = host
+	g.mu.Unlock()
+}
+
 // Review is decisiond.Config.Review. It never allows what it was given a
 // refusal for, and any trouble is a refusal.
 func (g *Guard) Review(ctx context.Context, d netpolicy.Decision) netpolicy.Decision {
 	g.mu.RLock()
-	carved, exempt := g.carved, g.exempt
+	carved, exempt, host := g.carved, g.exempt, g.host
 	g.mu.RUnlock()
-	if !d.Allow || len(carved) == 0 || d.Host == "" {
+	if !d.Allow || (len(carved) == 0 && len(host) == 0) || d.Host == "" {
 		return d
 	}
 	if exempt[d.Host+":"+strconv.Itoa(d.Port)] {
@@ -186,8 +205,11 @@ func (g *Guard) Review(ctx context.Context, d netpolicy.Decision) netpolicy.Deci
 		// Still a refusal, but with a reason that says it is DNS and not policy.
 		return netpolicy.Decision{Code: netpolicy.CodeLookupFailed, Host: d.Host, Port: d.Port}
 	}
+	// The user's own rule for the name of the host is their word. The judge and unknown = "allow"
+	// are not.
+	named := d.Rule != "" && strings.EqualFold(strings.TrimSuffix(d.Host, "."), HostName)
 	for _, a := range addrs {
-		if carved[a.Unmap()] {
+		if carved[a.Unmap()] || (host[a.Unmap()] && !named) {
 			return netpolicy.Decision{Code: netpolicy.CodePrivateAddress, Host: d.Host, Port: d.Port}
 		}
 	}

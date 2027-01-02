@@ -31,7 +31,7 @@ ccodolo/
 │   ├── netlaunch.go                 # The launch with [network] on (Docker): reserved names, container ports, startNetwork (policy, the values of [network.credentials], CA, git key, the two load documents, StartNetwork), checkNetworkCredentialValues, runWithNetwork (files, launch lines, startAgent), networkLaunchLines. Shares gitlaunch.go's seams and startAgent
 │   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
 │   ├── netjudge.go                  # The parts of a launch that are about the judge: the address rule (checkJudgeAddress, seam judgeResolver), the key by name (checkNetworkJudgeKey, takeJudgeKey, which keeps it from the agent) and the launch lines. Nothing runs without unknown = "judge"
-│   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime (appleNetworkVerified, one variable), and unknown = "judge" on Apple's runtime
+│   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime (appleNetworkVerified, one variable)
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
 │   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
 │   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
@@ -230,7 +230,7 @@ ccodolo/
 ├── scripts/
 │   ├── verify.sh                    # Self-verification: quick, agents, container, proxy and apple modes (see Go Code Validation). apple is for a Mac and prints NOT RUN elsewhere
 │   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev, ccodolo-proxy:dev), or stages the build contexts of both architectures for the release (`stage`)
-│   ├── run-judge.sh                 # Starts Strands Decider on this machine, as a judge for a person's run of `scripts/verify.sh judge`
+│   ├── run-judge.sh                 # Starts Strands Decider on this machine, as a judge for a person's run of `scripts/verify.sh judge`, and makes the name host.docker.internal on Apple's runtime
 │   ├── sidecar-release.sh           # The registry side of a release: lookup of a version tag (index digest), and the check of a released binary against the registry
 │   ├── budgetreport/                # Go program: reads the log of a session and prints what the budget counted for each domain and the spread across sessions, to set the two limits from real use
 │   ├── recordnormal/                # Go program: makes testdata/leak/normal_standin.json with curl and git against public pages. A stand in, not a recording of an agent

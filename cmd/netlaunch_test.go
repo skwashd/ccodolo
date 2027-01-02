@@ -625,8 +625,7 @@ func TestNetworkOffLaunchesAsBefore(t *testing.T) {
 
 // --- the stops that remain ---
 //
-// unknown = "judge" is ready on Docker (task 18). Its tests are in netjudge_test.go. On Apple's
-// runtime it stays stopped: see TestAppleJudgeStopStays.
+// unknown = "judge" is ready on Docker and on Apple's runtime. Its tests are in netjudge_test.go.
 
 func TestNetworkNotReadyFor(t *testing.T) {
 	mk := func(network string) *config.Config {
@@ -641,7 +640,7 @@ func TestNetworkNotReadyFor(t *testing.T) {
 		"docker, allow":      {mk("allow"), docker.RuntimeDocker, ""},
 		"apple, deny":        {mk("deny"), docker.RuntimeApple, ""},
 		"apple, allow":       {mk("allow"), docker.RuntimeApple, ""},
-		"apple, judge":       {mk("judge"), docker.RuntimeApple, `unknown = "judge" is not ready on Apple's runtime`},
+		"apple, judge":       {mk("judge"), docker.RuntimeApple, ""},
 		"docker, judge":      {mk("judge"), docker.RuntimeDocker, ""},
 		"off":                {&config.Config{Agent: "claude"}, docker.RuntimeApple, ""},
 		"only a proxy_image": {&config.Config{Agent: "claude", Network: &config.NetworkConfig{ProxyImage: "x"}}, docker.RuntimeApple, ""},

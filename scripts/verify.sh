@@ -1320,7 +1320,7 @@ net_judge_checks() {
   docker rm -f "$agent" >/dev/null 2>&1
   docker network rm "$net_in" "$net_out" >/dev/null 2>&1
   kill "$jpid" 2>/dev/null
-  not_run "container/judge: a judge on Apple's runtime" "how a sidecar in a VM reaches a judge on the Mac is not settled, so the launch stops there (Judge Candidates in docs/development/testing.md)"
+  not_run "container/judge: a judge on Apple's runtime" "this mode needs Docker. On Apple's runtime the proxy's test question at launch is the check (Judge Candidates in docs/development/testing.md)"
 }
 
 # net_allow_checks TMP HOME PROJECT AGENT: ccodolo net, against the session that
@@ -2255,8 +2255,8 @@ APPLEEXEC
   apple_judge_routes "$nimage" "$macip"
 }
 
-# apple_judge_routes NIMAGE MACIP: how a sidecar could reach a judge that runs on the Mac. No launch
-# uses any of these yet (unknown = "judge" is stopped on Apple's runtime), so this passes and fails
+# apple_judge_routes NIMAGE MACIP: how a sidecar could reach a judge that runs on the Mac. What the
+# listener of these checks gets is the firewall's choice and not a judge's, so this passes and fails
 # nothing: it tries each candidate of Judge Candidates in docs/development/testing.md from a container on
 # a NAT network, which is what the proxy's outside network is, and says what each one got. The target
 # is the listener that these checks already run on every address of the Mac, which answers a connection
@@ -2264,7 +2264,7 @@ APPLEEXEC
 apple_judge_routes() {
   local nimage=$1 macip=$2 jnet=ccodolo-verify-judge-$$ port=$NETHOSTPORT gw here res summary="" label addr
   if ! container network create "$jnet" >"$LOG" 2>&1; then
-    not_run "apple/a sidecar reaches a judge on the Mac" "no launch uses this yet, and the routes could not be tried: container network create failed: $(tail -n 2 "$LOG" | tr '\n' ' ')"
+    not_run "apple/a sidecar reaches a judge on the Mac" "the routes could not be tried: container network create failed: $(tail -n 2 "$LOG" | tr '\n' ' ')"
     return
   fi
   gw=$(container network inspect "$jnet" 2>/dev/null | tr -d ' \n' | grep -o '"ipv4Gateway":"[0-9.]*"' | head -n1 | cut -d'"' -f4)
@@ -2293,7 +2293,7 @@ apple_judge_routes() {
     summary="$summary $label ($addr:$port): from a container it $res; from this Mac itself: $here."
   done
   container network delete "$jnet" >/dev/null 2>&1
-  not_run "apple/a sidecar reaches a judge on the Mac" "no launch uses this yet: unknown = \"judge\" is stopped on Apple's runtime until a route is chosen. What each route got, from a container on a NAT network to a listener on every address of this Mac:$summary The name exists only after 'sudo container system dns create host.container.internal --localhost 203.0.113.113'"
+  not_run "apple/a sidecar reaches a judge on the Mac" "this reports and does not check, because the firewall decides what this listener gets. A judge is checked by the proxy's test question at launch. What each route got, from a container on a NAT network to a listener on every address of this Mac:$summary The name exists only after 'sudo container system dns create host.container.internal --localhost 203.0.113.113'"
 }
 
 mode_apple() {

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/skwashd/ccodolo/internal/config"
-	"github.com/skwashd/ccodolo/internal/docker"
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
@@ -228,21 +227,6 @@ func TestRemoteJudgeIsSaidAtLaunch(t *testing.T) {
 		if !strings.Contains(lines, want) {
 			t.Errorf("lines lack %q:\n%s", want, lines)
 		}
-	}
-}
-
-// The Apple stop for the judge is its own, and stays when the stop for [network] is taken away.
-func TestJudgeStopsOnAppleWhateverElse(t *testing.T) {
-	cfg := &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "judge"}}
-	err := checkNetworkReady(cfg, docker.RuntimeApple)
-	if err == nil {
-		t.Fatal("no stop")
-	}
-	was := appleNetworkVerified
-	appleNetworkVerified = true
-	t.Cleanup(func() { appleNetworkVerified = was })
-	if err := checkNetworkReady(cfg, docker.RuntimeApple); err == nil || !strings.Contains(err.Error(), "Judge Candidates") && !strings.Contains(err.Error(), "settled or tested") {
-		t.Errorf("err = %v", err)
 	}
 }
 

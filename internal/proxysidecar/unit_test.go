@@ -212,6 +212,46 @@ func TestGuardReview(t *testing.T) {
 	}
 }
 
+// The name of the host leads to the machine that runs the containers. The judge and
+// unknown = "allow" cannot open it, under that name or another, and a rule of the user's for the
+// name itself can.
+func TestGuardRefusesTheHostUnlessTheUserNamedIt(t *testing.T) {
+	table := map[string]string{HostName: "203.0.113.113", "alias.example.com": "203.0.113.113", "public.example.com": "93.184.216.34"}
+	lookups := 0
+	g := NewGuard(PrivateHosts{}, func(_ context.Context, h string) ([]netip.Addr, error) {
+		lookups++
+		ip, ok := table[h]
+		if !ok {
+			return nil, fmt.Errorf("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr(ip)}, nil
+	})
+	ctx := context.Background()
+	d := func(host, rule string) netpolicy.Decision {
+		return netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed, Host: host, Port: 8080, Rule: rule}
+	}
+	// With no address for the host, the guard does nothing and looks nothing up.
+	if got := g.Review(ctx, d(HostName, "")); !got.Allow || lookups != 0 {
+		t.Errorf("with no host address: %+v, %d lookups", got, lookups)
+	}
+	g.SetHost([]netip.Addr{netip.MustParseAddr("203.0.113.113")})
+	for name, tc := range map[string]struct {
+		d    netpolicy.Decision
+		want netpolicy.Code
+	}{
+		"the name, allowed by the judge or by unknown": {d(HostName, ""), netpolicy.CodePrivateAddress},
+		"the name, by a rule of the user's":            {d(HostName, "host.docker.internal:8080"), netpolicy.CodeAllowed},
+		"another name for the address":                 {d("alias.example.com", ""), netpolicy.CodePrivateAddress},
+		"another name, by a rule":                      {d("alias.example.com", "*.example.com"), netpolicy.CodePrivateAddress},
+		"a public name":                                {d("public.example.com", ""), netpolicy.CodeAllowed},
+	} {
+		got := g.Review(ctx, tc.d)
+		if got.Code != tc.want || got.Allow != (tc.want == netpolicy.CodeAllowed) {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+}
+
 func TestReviewRefusesACutBodyWhenTheProxyWouldCutIt(t *testing.T) {
 	g := NewGuard(PrivateHosts{}, nil)
 	d := netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed, Host: "up.example.com", Port: 443, NotFullyChecked: true}

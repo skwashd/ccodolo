@@ -479,6 +479,12 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 
 	// The decision service, on a Unix socket that only this user can reach.
 	guard := NewGuard(private, lookup)
+	// The name of the host, when this sidecar has one. No answer is the usual case.
+	hctx, hcancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if addrs, err := lookup(hctx, HostName); err == nil {
+		guard.SetHost(addrs)
+	}
+	hcancel()
 	srv, err := decisiond.New(decisiond.Config{
 		Policy: &pol, Project: req.Project, Timeout: p.o.DecisionTimeout, Secrets: plan.set,
 		Lists: listSet, Judge: asker(judgeClient),

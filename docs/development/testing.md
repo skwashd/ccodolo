@@ -80,7 +80,7 @@ A new iron-proxy that behaves differently fails these tests on purpose. `ironpin
 
 `scripts/verify.sh judge --url <endpoint> [--key-env NAME] [--thresholds 0.5,0.9] [--focus SENTENCE]` runs the leak set (the cases named `judge leak:`) and the normal set (`normal_standin.json`, a stand in made with `curl` and `git`) through a judge that a person runs, at several thresholds, and prints how many leaks it allowed, how many normal requests it refused, and its middle and slowest answer times. It starts and downloads no model. Every question carries the focus "Triage and refine tickets.", the short one of the example in the user page, unless `--focus` gives another, and the report prints the focus and the lowest, middle and highest score of each set. Without `--url` it checks the measuring code against a fake judge that scores by a rule, and prints NOT RUN for the run against a real judge. **One judge has been measured, on one day**, on a Mac, with a short focus, a full one and the generic one, and the result is in docs/network.md. To measure another: start a judge (Strands Decider, or another model behind the same API), run `scripts/verify.sh judge --url http://localhost:8000` in another terminal, and copy the table into [The Judge](../network.md#measuring-it) with the model, its version and the hardware. A key goes in a variable and its name in `--key-env`.
 
-`scripts/run-judge.sh` starts Strands Decider on this machine for that run, and stays in the foreground until Ctrl-C. On its first run it installs the `strands-decider` package from PyPI, with `uv` when it is there and into a venv under `~/.cache/ccodolo-verify` when it is not, and the server downloads a model of several GB from Hugging Face. It uses the smallest current model unless `--model` names another, and `--device` picks `mps`, `mlx`, `cpu` or `cuda`. The server has no authentication, so it listens on 127.0.0.1 unless `--host` says otherwise. The maintainer has started a judge with the script on a Mac, with `--port`, and it listened on 127.0.0.1 there. The machine the script was written on has no Python, so nothing else about it is checked but its option handling: which model and device that run used was not written down.
+`scripts/run-judge.sh` starts Strands Decider on this machine for that run, and stays in the foreground until Ctrl-C. On its first run it installs the `strands-decider` package from PyPI, with `uv` when it is there and into a venv under `~/.cache/ccodolo-verify` when it is not, and the server downloads a model of several GB from Hugging Face. It uses the smallest current model unless `--model` names another, and `--device` picks `mps`, `mlx`, `cpu` or `cuda`. The server has no authentication, so it listens on 127.0.0.1 unless `--host` says otherwise. Once the server answers, the script asks it one question and says that the model is warm: launch after that line. That step was run against a fake server only. On a Mac with Apple's runtime it first makes the name `host.docker.internal` for containers when it is not there, with `sudo container system dns create`, and says what that rule opens; `--no-apple-dns` skips it, and nobody has run that step. The maintainer has started a judge with the script on a Mac, with `--host` and `--port`: release 0.5.0, the default model, on `mps`. The machine the script was written on has no Python, so nothing else about it is checked but its option handling: which model and device that run used was not written down.
 
 The container checks for the judge are `net_judge_checks` in `scripts/verify.sh container`: a fake judge on this machine (`scripts/verify/judgeserver`), the proxy started with `--add-host host.docker.internal=host-gateway` and the test question answered, a request allowed at the threshold and one refused under it, a body over 4 KB refused without asking, the agent unable to connect to the judge by name, by the address of the bridge or on its own loopback, and the key in no `inspect` output or log. They have not run: the machine they were written on has no Docker.
 
@@ -384,19 +384,20 @@ lines say the versions of container and macOS: copy them into the table at the e
 |------|-------|-----------|--------|--------|
 | 2026-12-30 | 27.3 | 1.8.0 | `scripts/verify.sh apple`: three sessions, with one sidecar and with both | 142 passed, 0 failed, 21 not run |
 | 2027-01-01 | 27.3 | 1.8.0 | The same, after the proof of the TCP listener changed and the routes to a judge were added | 144 passed, 0 failed, 19 not run |
+| 2027-01-01 | 27.3 | 1.8.0 | The same, after the stop for the judge went | 145 passed, 0 failed, 18 not run |
 
 The Mac has Apple Silicon, and its firewall blocks all incoming connections. What did not run, in each session that has
-the check, in the second run:
+the check, in the third run:
 
 - Cloud metadata and a public IPv6 address: neither answers from that Mac, so a refusal in the agent would show nothing.
 - UDP 443 and ICMP: no public host answers the first, and the image has no `ping`.
 - A UDP listener on the Mac: the proof asks the listener at the Mac's address and reads its answer, which the firewall
-  prevents. The TCP listener passed in all three sessions of the second run, with the agent's own command at the first
+  prevents. The TCP listener passed in all three sessions of the second and third runs, with the agent's own command at the first
   address of the network as its proof. In the first run it did not run.
-- A direct TCP connection to a public address, in one session of three: the address did not answer from the Mac at
-  that moment. It passed in the other two.
+- In the second run only, a direct TCP connection to a public address, in one session of three: the address did not
+  answer from the Mac at that moment. In the third run it passed in all three.
 - A `tcp` entry by IP address at the Mac's address: the firewall again. An entry by name reached a real host.
-- A judge on the Mac, which has a stop of its own.
+- The routes to a judge on the Mac: that line reports what the script's own listener got and checks nothing.
 
 One launch with a real agent at work has run on this runtime: Claude Code, with `unknown = "deny"`, did a code review
 that edited a file, and a web search. From the output a person read the routes after the
@@ -421,10 +422,10 @@ lock: one for each sidecar and no other, with IPv6 refused by the lock's rule an
 
 The judge runs on the Mac, and the config examples give it as `http://host.docker.internal:8000`. That name does not exist on
 Apple's runtime. The proxy sidecar is the one that has to reach the judge, and it is on the outside network, which is a
-NAT network. Nobody has tried any of these by hand. `scripts/verify.sh apple` now tries all three from a container on a
+NAT network. `scripts/verify.sh apple` tries three routes from a container on a
 NAT network, against the listener that it runs on every address of the Mac, and its last line, `apple/a sidecar
 reaches a judge on the Mac`, says what each one got, from the container and from the Mac itself. That line is NOT RUN
-whatever it finds, because no launch uses a route yet.
+whatever it finds: the firewall decides what the script's own listener gets, and that says nothing about a judge.
 
 **What the maintainer's run found, on 2027-01-01**, on a Mac whose firewall blocks all incoming connections:
 
@@ -439,9 +440,35 @@ was not set up, so candidate 2 was not tried. The line of that run reported 1 an
 runtime's progress lines as the answer, which is fixed since. The run's own exit status for both was 0, a connection that
 opened.
 
-So no candidate reaches a judge on that Mac, and none can reach the maintainer's judge, which listens on 127.0.0.1
-only, as a server with no authentication should. A route has to end at the loopback address of the Mac. That is not
-designed yet.
+That table is about the script's own listener, which the firewall blocks. A judge fares the same. The maintainer's
+judge, Strands Decider on every address of the Mac, answered on 127.0.0.1 and gave an empty reply on the Mac's other
+addresses, from the Mac itself, and a launch on Apple's runtime with the Mac's address in `url` stopped: the judge
+could not be reached. So on a Mac whose firewall blocks all incoming connections, candidates 1 and 3 do not work.
+
+Candidate 2 works, with the name `host.docker.internal`: after the rule was made, a container got the judge's own
+answer from `http://host.docker.internal:8080/`. `scripts/run-judge.sh` makes the rule, and the proxy refuses a name
+that leads to the rule's address unless `allow` has `host.docker.internal` (`Guard.SetHost`).
+
+**Run by the maintainer, on 2027-01-02:** a launch on Apple's runtime with the judge on 127.0.0.1 and
+`url = "http://host.docker.internal:8080"`. The judge's log has the proxy's test question, answered with 200, from the
+proxy's address on its outside network, and a session ran. `scripts/run-judge.sh` found the rule that was there and
+left it.
+
+**One launch stopped afterwards, on 2027-01-02, and the cause is not known.** The judge did not answer the test
+question in time, with the rule in place and a container getting the judge's answer through the name. After the rule was
+deleted and made again, the next launch worked. Either the rule was the cause, or the model was cold and the first,
+failed question warmed it. So `scripts/run-judge.sh` now warms the model, and the message of a failed start has both
+remedies.
+
+**The agent cannot connect to the judge, as the maintainer saw on 2027-01-02.** In the agent,
+`curl http://host.docker.internal:8080/` got "connection refused": the name resolves to the proxy, as every name does
+there, and the proxy has no listener on that port. The request never reached the proxy, so its log has no line for it
+and the refusal below was not what stopped it.
+
+**Not run:** the step of `scripts/run-judge.sh` that makes the rule; the proxy's refusal (`private_address`) against a
+real rule, which needs a request on a port that the proxy serves and a judge or `unknown = "allow"` that lets it
+through. Whether the rule turns Private Relay off or is
+removed on a restart was not looked at.
 
 To try a candidate by hand, start a listener on the Mac first:
 
@@ -462,9 +489,6 @@ Then, for each candidate, try it from a container on the outside network, with
 3. **The Mac's address on the local network.** `ipconfig getifaddr en0`. It works only if the NAT lets a container reach its own
    host by that address, and it changes with the network.
 
-A launch with `unknown = "judge"` on Apple's runtime stays stopped (`errNetworkJudgeApple`), even when the stop for `[network]` is taken away, until one of these works and the check for it has run. Write down which of them work, and from which of the proxy's two networks. A judge that listens on 127.0.0.1 only is the
-case that needs candidate 2. The answer goes in [Network Controls and Git Keys](network-controls.md#apples-runtime) and in
-the user page for the judge.
 
 ### Credential Checks for a Person
 

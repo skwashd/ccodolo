@@ -6,6 +6,7 @@ import (
 
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/docker"
+	"github.com/skwashd/ccodolo/internal/judge"
 )
 
 // TestAppleNetworkStopIsGone pins that runtime = "apple" with [network] on launches.
@@ -39,19 +40,32 @@ func TestAppleNetworkStopIsGone(t *testing.T) {
 	}
 }
 
-// The judge has a stop of its own on Apple's runtime, which did not go with the
-// other one.
-func TestAppleJudgeStopStays(t *testing.T) {
-	was := appleNetworkVerified
-	appleNetworkVerified = true
-	t.Cleanup(func() { appleNetworkVerified = was })
-	cfg := &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "deny"}}
+// The judge has no stop of its own on Apple's runtime: it goes with the one for [network].
+func TestAppleJudgeIsReadyWithTheRest(t *testing.T) {
+	cfg := &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "judge"}}
 	if err := checkNetworkReady(cfg, docker.RuntimeApple); err != nil {
-		t.Errorf("with the variable true, Apple's runtime still stopped: %v", err)
+		t.Errorf("the judge on Apple's runtime stopped: %v", err)
 	}
-	cfg.Network.Unknown = "judge"
-	if err := checkNetworkReady(cfg, docker.RuntimeApple); err == nil || !strings.Contains(err.Error(), `unknown = "judge" is not ready`) {
-		t.Errorf("the judge stop went with it: %v", err)
+	// Docker's name for the host is taken there too: a rule of the user's makes it. The proxy is
+	// given no --add-host, which Apple's runtime does not have.
+	cfg.Network.Judge = &config.NetworkJudge{URL: "http://host.docker.internal:8000"}
+	if err := checkNetworkReady(cfg, docker.RuntimeApple); err != nil {
+		t.Errorf("host.docker.internal on Apple's runtime: %v", err)
+	}
+	reach := judge.Reach{Host: "host.docker.internal", HostGateway: true}
+	if got := proxyAddHosts(reach, docker.RuntimeApple); got != nil {
+		t.Errorf("--add-host on Apple's runtime: %v", got)
+	}
+	if got := proxyAddHosts(reach, docker.RuntimeDocker); len(got) != 1 || got[0] != docker.HostGatewayAddHost {
+		t.Errorf("--add-host on Docker: %v", got)
+	}
+	if got := proxyAddHosts(judge.Reach{Host: "10.0.0.5"}, docker.RuntimeDocker); got != nil {
+		t.Errorf("--add-host for an address: %v", got)
+	}
+	appleNetworkVerified = false
+	t.Cleanup(func() { appleNetworkVerified = true })
+	if err := checkNetworkReady(cfg, docker.RuntimeApple); err == nil {
+		t.Error("with the variable false, the judge on Apple's runtime did not stop")
 	}
 }
 

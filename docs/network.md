@@ -7,8 +7,7 @@
 > has also worked with a real agent on both, in a few sessions. [What Was Tested](#what-was-tested) lists what that
 > covers and what it does not.
 >
-> One setting still stops the launch with a message: `unknown = "judge"` on Apple's runtime.
-> `--build-only`, `--exec` and `ccodolo dump` still work.
+> `--build-only`, `--exec` and `ccodolo dump` work whatever `[network]` says.
 >
 > **`unknown = "judge"` is built, and has been measured once.** One small model has run against two small
 > sets of requests, and a short `focus` made it refuse every normal request. [The Judge](#the-judge) says what that means.
@@ -953,7 +952,11 @@ is started with `--add-host host.docker.internal=host-gateway`, so ccodolo adds 
 network that has no route to the host, and does not get the name. Run the judge on every address of the host (not only `127.0.0.1`), because the proxy comes from the bridge.
 `scripts/verify.sh container` checks that the agent cannot connect to a judge on the host, and it passed in a person's run by the name `host.docker.internal` and on the agent's own loopback address. By the host's address on the proxy's network it did not run on a Mac.
 
-On Apple's runtime a launch with `unknown = "judge"` stays stopped: how a sidecar in a VM reaches a judge on the Mac is not settled, and the judge is untested there.
+On Apple's runtime the name `host.docker.internal` does not exist until you make it, once, with `sudo container system dns create host.docker.internal --localhost 203.0.113.113`. It sends that address to the loopback address of the Mac, so the judge can listen on `127.0.0.1` only, and `url` is `http://host.docker.internal:8000` as on Docker. `scripts/run-judge.sh` makes the name when it is not there. Without the name the launch stops when the proxy asks its test question, and the message has the command. The Mac's own address works in `url` too, with the judge on every address, but not on a Mac whose firewall blocks all incoming connections: the maintainer's launch stopped there.
+
+**The rule is for the whole Mac.** Every container on it can then reach every server that listens on `127.0.0.1` of the Mac, with or without ccodolo. An agent that ccodolo runs with `[network]` on has no route to that address, and the proxy refuses a name that leads to it with `private_address`, whatever the judge or `unknown = "allow"` says. Only `host.docker.internal` in `allow`, which is your word, opens it. A container with no `[network]` has no such limit. Remove the rule with `sudo container system dns delete host.docker.internal`.
+
+The maintainer has launched on Apple's runtime with a judge on `127.0.0.1` and `url = "http://host.docker.internal:8080"`: the judge answered the proxy's test question, and a session ran. The proxy's refusal is tested with a fake lookup only.
 
 ### Measuring It
 
@@ -1110,7 +1113,7 @@ host name that was checked, and, for a secret, the name of the variable (never a
 | `body_unreadable` | A body in a coding that the proxy cannot read (not gzip or deflate), or that did not unpack, to a host not in `allow`. To a host in `allow` it passes, and the log says so |
 | `secret_leak` | The real value of any secret that the proxy holds, anywhere, or a placeholder where it is not swapped: another host, the URL, a header name, the body, or plain HTTP. This is logged as a likely leak. A body that does not unpack within 32 MiB, or is in a coding that is not read, is treated as `body_cut`. |
 | `credential_pinned` | A key, token or cookie that is not your placeholder, sent to a host that has a credential |
-| `private_address` | A name that leads to the address of a private web host that is listed in `allow` with its port, under another name |
+| `private_address` | A name that leads to the address of a private web host that is listed in `allow` with its port, under another name. Also a name that leads to the machine that runs the containers, as `host.docker.internal` does, unless `allow` has that name |
 | `body_too_large` | A request to a host in `allow` whose body is 16 MiB or more, while the proxy it runs on would cut it short without saying so |
 | `lookup_failed` | The proxy had to look the name up, because a private host is listed, and could not. This is DNS and not policy. |
 | `internal_error`, `timeout`, `no_decision` | The service failed, took more than 20 seconds, or no check decided. These are refusals. |
@@ -1496,7 +1499,7 @@ can pass, and it passes with `judge_allowed`; `FuzzDecide` has the same judge. T
 asked about once, allowed at the threshold, refused under it with the text above, answered from memory the second time, and asked again after a reload; the judge's key goes to the judge and is in
 no question or log line; a judge that is down is refused and then not asked; a launch with a judge that gives no answer stops with its address; and a reload cannot change the judge. The launch was
 tested with the fake Docker server: `--add-host` is on the proxy's argv and no other, the key is in the load document only, and with `unknown = "deny"` nothing about the judge is loaded or printed.
-**Not tested:** any real model in a launch; Strands Decider itself in a container (the fields were read from its files); the number of leaks a real judge lets through in a session and how many normal requests it refuses; Apple's runtime. `scripts/verify.sh container` ran the judge's checks with a test judge on a real Docker host, and they passed.
+**Not tested:** any real model in a launch; Strands Decider itself in a container (the fields were read from its files); the number of leaks a real judge lets through in a session and how many normal requests it refuses; a launch with a judge on Apple's runtime, by any script. `scripts/verify.sh container` ran the judge's checks with a test judge on a real Docker host, and they passed.
 
 ## The Log
 
@@ -1613,5 +1616,4 @@ a log is full.
 
 ## Not in This Version
 
-A launch on Apple's runtime with `unknown = "judge"` stops until how a sidecar reaches a judge on the Mac is settled.
 One judge has been measured, once: [Measuring It](#measuring-it).

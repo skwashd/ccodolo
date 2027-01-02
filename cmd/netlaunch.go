@@ -15,6 +15,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/docker"
 	"github.com/skwashd/ccodolo/internal/extensions"
 	"github.com/skwashd/ccodolo/internal/gitenv"
+	"github.com/skwashd/ccodolo/internal/judge"
 	"github.com/skwashd/ccodolo/internal/netca"
 	"github.com/skwashd/ccodolo/internal/netcred"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
@@ -202,6 +203,20 @@ func certVars(cfg *config.Config) ([]string, []string) {
 	return out, warnings
 }
 
+// proxyAddHosts is the --add-host of the proxy for a judge on the host, as host.docker.internal.
+// Only the proxy is given the name: the agent is on an isolated network with no route to the
+// host. Apple's runtime has no --add-host: there the name is a rule that the user makes once.
+func proxyAddHosts(reach judge.Reach, rt docker.Runtime) []string {
+	if reach.HostGateway && rt == docker.RuntimeDocker {
+		return []string{docker.HostGatewayAddHost}
+	}
+	return nil
+}
+
+// appleJudgeNameHint goes with a failed start on Apple's runtime when the judge is at
+// host.docker.internal: the name is not the runtime's own, and a rule that the user makes gives it.
+const appleJudgeNameHint = "On Apple's runtime the name host.docker.internal exists only after `sudo container system dns create host.docker.internal --localhost 203.0.113.113`, which scripts/run-judge.sh runs. If the name is there, ask the judge a question and launch again, because a cold model can be slower than the test question allows. If it still fails, delete the name with `sudo container system dns delete host.docker.internal` and make it again. docs/network.md, Reaching a Judge on the Host, has what that rule opens"
+
 // startNetwork does the steps before the agent: the policy, the ports, the CA, the
 // git key when [git] is on, the settings of each sidecar, and then the session.
 // When it returns an error nothing it made is left running. The CA key, the git
@@ -323,11 +338,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		TCPIPs: tcpIPs, Layout: layout, Ports: ports,
 		ProxyMemory: cfg.Network.ProxyMemory, MaxConnections: cfg.Network.Connections(),
 	}
-	if reach.HostGateway {
-		// The judge is on the host, as host.docker.internal. Only the proxy is given the name,
-		// and only here: the agent is on an isolated network with no route to the host.
-		spec.ProxyAddHosts = []string{docker.HostGatewayAddHost}
-	}
+	spec.ProxyAddHosts = proxyAddHosts(reach, rt)
 	var info gitLaunchInfo
 	var keys gitKeys
 	if cfg.GitEnabled() {
@@ -357,6 +368,9 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	}
 	s, err := b.StartNetwork(ctx, spec)
 	if err != nil {
+		if reach.HostGateway && rt == docker.RuntimeApple {
+			return nil, fmt.Errorf("%w. %s", err, appleJudgeNameHint)
+		}
 		return nil, err
 	}
 	nl := &netLaunch{session: s, token: token, policy: policy, lists: lists}

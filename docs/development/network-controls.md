@@ -513,7 +513,7 @@ entry has no holder here: its address goes on `lo` and its forwarder starts in t
 | A subnet choice | The runtime picks it. A tcp address inside it is not a problem, because an address on `lo` wins. | |
 | An isolated mode | The read back checks `mode` (`hostOnly` for the agent's network, `nat` for the other), a subnet and a gateway, from `container network inspect`. The gateway is the Mac, and is the proof's first address. | Whether the proof, which cannot tell "no route" from "nothing listens", passes beside a listener on the Mac. The script has one. |
 | `--sysctl` | NET_BIND_SERVICE for the proxy, and the lock's write for `coder`. | Neither works on its own: a capability that is only added does not reach a user that is not root, and `/proc/sys` is read only. For the proxy, ccodolo-proxy carries a file capability in the image, raises it and hands it to iron-proxy. For the lock, the forwarder keeps NET_BIND_SERVICE as an ambient capability instead of the write, Both passed in a person's run. |
-| `host.docker.internal` | Nothing yet. | [Judge Candidates](testing.md#judge-candidates) has three to try. |
+| `host.docker.internal` | No `--add-host` there. The user makes the name once with `container system dns create`, and the proxy refuses a name that leads to its address unless `allow` has it. | [Judge Candidates](testing.md#judge-candidates) has what was tried. |
 
 **What the first spike left.** The spike ran one sidecar. The lock takes a list, and the tests run it with one and with
 two, but only a Mac can say that two work.

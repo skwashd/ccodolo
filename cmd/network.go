@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/skwashd/ccodolo/internal/agent"
@@ -19,15 +18,6 @@ import (
 // the real value, and a name with no value, a value that is too short, or a
 // host that the swap cannot cover stops the launch where it is found (see
 // startNetwork and proxywire.CheckSecrets).
-var (
-	// errNetworkJudgeApple stops a launch with unknown = "judge" on Apple's runtime. On Docker the
-	// judge works. How a sidecar in a VM on a Mac reaches a judge that runs on the Mac is not settled:
-	// see "Judge Candidates" in docs/development/testing.md. A limit that has not been seen to hold
-	// is a faked one, so this stays when appleNetworkVerified goes to true, until a person has run it.
-	errNetworkJudgeApple = errors.New(`unknown = "judge" is not ready on Apple's runtime in this version of ccodolo: how the proxy sidecar, which runs in a VM, reaches a judge on the Mac has not been settled or tested, and without it every unknown host would be refused. ` +
-		`Use runtime = "docker", or unknown = "deny" or "allow", or set enabled = false in [network]. --build-only, --exec and ` + "`ccodolo dump` still work")
-)
-
 // appleNetworkVerified was the stop for runtime = "apple" with [network] on, and
 // is true since a person ran scripts/verify.sh apple on a Mac with both sidecars
 // and no check failed: the route lock, the sidecars on two networks, the proxy's
@@ -60,9 +50,6 @@ func checkNetworkReady(cfg *config.Config, rt docker.Runtime) error {
 	if rt != docker.RuntimeDocker && !appleReady {
 		return fmt.Errorf("[network] is not ready on %s in this version of ccodolo: it works on Docker and on Apple's runtime only, so the agent would not be limited. "+
 			`Use runtime = "docker", or set enabled = false in [network]. --build-only, --exec and `+"`ccodolo dump` still work", runtimeLabel(rt))
-	}
-	if cfg.Network.Unknown == "judge" && rt == docker.RuntimeApple {
-		return errNetworkJudgeApple
 	}
 	return checkNetworkAgent(cfg, rt)
 }
