@@ -45,8 +45,32 @@ func TestDockerfileAgreesWithTheConstants(t *testing.T) {
 			t.Errorf("a base that is not pinned by digest: %s", l)
 		}
 	}
-	if !strings.HasSuffix(has("COPY --from=iron --chmod=0755 /usr/local/bin/iron-proxy"), " "+proxywire.IronProxyPath) {
-		t.Error("iron-proxy is copied to the wrong place")
+	// ccodolo-proxy goes through the stage that gives it the file capability, which Apple's
+	// runtime needs for ports 53, 80 and 443. That stage runs the ccodolo-proxy of the build's
+	// architecture, and marks the one of the target. The last copy has no mode and no owner: a
+	// change of owner takes the capability away. iron-proxy comes from the pinned image as it
+	// is: it gets the capability from ccodolo-proxy when it starts.
+	bin := path.Base(proxywire.BinaryPath)
+	for _, want := range []string{
+		// Not scratch: BuildKit runs a scratch stage on the target's platform whatever
+		// --platform says, and the step then runs the wrong program under emulation.
+		"FROM --platform=$BUILDPLATFORM " + ironpin.Image + "@" + ironpin.ImageDigest + " AS caps",
+		"USER 0:0",
+		"ARG BUILDARCH",
+		"COPY --from=iron --chmod=0755 /usr/local/bin/iron-proxy " + proxywire.IronProxyPath,
+		"COPY --chmod=0755 bin/${TARGETARCH}/" + bin + " /target/ccodolo-proxy",
+		"COPY --chmod=0755 bin/${BUILDARCH}/" + bin + " /ccodolo-proxy",
+		`RUN ["/ccodolo-proxy", "bind-capability", "/target/ccodolo-proxy"]`,
+		"COPY --from=caps /target/ccodolo-proxy " + proxywire.BinaryPath,
+	} {
+		if has(want) != want {
+			t.Errorf("the Dockerfile has no line %q", want)
+		}
+	}
+	for _, l := range lines {
+		if strings.HasPrefix(l, "RUN ") && !strings.Contains(l, "bind-capability") {
+			t.Errorf("a build step that is not the capability: %s", l)
+		}
 	}
 	// A COPY with --chmod gives the mode to the directories that it makes too. With a mode
 	// that has no execute bit, the user of the image cannot enter them: /etc held
@@ -59,17 +83,25 @@ func TestDockerfileAgreesWithTheConstants(t *testing.T) {
 	if l := has("COPY --from=iron /etc/ssl/certs/ca-certificates.crt"); !strings.HasSuffix(l, " /etc/ssl/certs/ca-certificates.crt") {
 		t.Errorf("the CA bundle of iron-proxy is copied to the wrong place: %s", l)
 	}
-	if !strings.HasSuffix(has("COPY --chmod=0755 bin/${TARGETARCH}/ccodolo-proxy "), " "+proxywire.BinaryPath) {
-		t.Error("ccodolo-proxy is copied to the wrong place")
-	}
 	if !strings.HasSuffix(has("COPY --chmod=0755 bin/${TARGETARCH}/ccodolo-agent "), " "+isidecar.HelperPath) {
 		t.Error("the helper is copied to the wrong place")
 	}
 	if l := has("COPY --chown="); !strings.HasSuffix(l, " "+proxywire.RunDir) || path.Dir(proxywire.SocketPath) != proxywire.RunDir || path.Dir(proxywire.DecisionSocketPath) != proxywire.RunDir {
 		t.Errorf("the run directory is not %s: %s", proxywire.RunDir, l)
 	}
-	if u := has("USER "); u == "USER root" || u == "USER 0" || strings.HasPrefix(u, "USER 0:") {
-		t.Errorf("the image runs as root: %s", u)
+	// The image's user is the USER of the last stage. The stage of the capability has one
+	// too, root, and that stage is not in the image.
+	u := ""
+	for _, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "FROM "):
+			u = ""
+		case strings.HasPrefix(l, "USER "):
+			u = l
+		}
+	}
+	if u == "" || u == "USER root" || u == "USER 0" || strings.HasPrefix(u, "USER 0:") {
+		t.Errorf("the image runs as root, or its last stage names no user: %q", u)
 	}
 	if l := has("LABEL "); l != `LABEL `+isidecar.InterfaceLabel+`="`+strconv.Itoa(proxywire.Version)+`"` {
 		t.Errorf("the label is %s", l)

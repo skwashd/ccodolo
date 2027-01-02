@@ -1,6 +1,8 @@
 // Command ccodolo-proxy is the proxy sidecar. "serve" opens the control
 // socket and waits for settings. "load" sends it the settings from standard
-// input, and "reload" a new policy. See internal/proxysidecar.
+// input, and "reload" a new policy. "bind-capability" is for the image build:
+// it lets iron-proxy and this program open low ports where the runtime has no
+// other way. See internal/proxysidecar.
 package main
 
 import (
@@ -36,6 +38,8 @@ func main() {
 		err = send(os.Args[2:], proxywire.KindReload, os.Stdin, os.Stdout)
 	case "status":
 		err = status(os.Args[2:], os.Stdout)
+	case "bind-capability":
+		err = bindCapabilityCmd(os.Args[2:], os.Stdout)
 	default:
 		usage(os.Stderr)
 		os.Exit(2)
@@ -51,6 +55,7 @@ func usage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "       ccodolo-proxy load [-socket PATH] < settings.json")
 	_, _ = fmt.Fprintln(w, "       ccodolo-proxy reload [-socket PATH] < policy.json")
 	_, _ = fmt.Fprintln(w, "       ccodolo-proxy status [-socket PATH]")
+	_, _ = fmt.Fprintln(w, "       ccodolo-proxy bind-capability [-check] FILE...")
 }
 
 func serve(args []string) error {
@@ -80,6 +85,11 @@ func serve(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Before anything listens and before iron-proxy starts: on Apple's runtime the right to
+	// open ports 53, 80 and 443 comes from this program's file capability. See bindcap.go.
+	if _, err := raiseBindCapability(); err != nil {
+		return fmt.Errorf("raise the capability for low ports: %w", err)
+	}
 	if err := proxysidecar.HardenProcess(); err != nil {
 		return fmt.Errorf("harden the process: %w", err)
 	}

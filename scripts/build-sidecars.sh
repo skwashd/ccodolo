@@ -16,7 +16,10 @@
 #       compiled here and the image is assembled without emulation.
 #
 # The context of an image holds bin/<arch>/<program> for each program, and
-# run-ccodolo. The Dockerfile copies bin/$TARGETARCH, which BuildKit sets.
+# run-ccodolo. The Dockerfile copies bin/$TARGETARCH, which BuildKit sets. The
+# proxy's Dockerfile also runs bin/$BUILDARCH/ccodolo-proxy in a build step, so
+# the architecture of the machine that builds has to be one of those staged: a
+# development build stages exactly that one, and the release stages both.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

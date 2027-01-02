@@ -278,7 +278,10 @@ lines say the versions of container and macOS: copy them into the table at the e
 
 **What nobody knows yet**, with what to look at:
 
-- *How the proxy opens ports 53, 80 and 443.* **It cannot yet, and the first session of the check fails there.** What a person's
+- *How the proxy opens ports 53, 80 and 443.* **Settled by a person's runs: with a file capability on ccodolo-proxy,
+  which raises it and hands it to iron-proxy. Three sessions passed here, and the same image passed
+  `scripts/verify.sh container` on Docker.** An earlier form, with the capability and its effective flag on both
+  programs, passed here and could not start on Docker. Two ways failed before that. What a person's
   runs and the source of Apple's runtime say (the `container` release that the first line of the check prints, and the
   `containerization` release that it pins):
   - A capability that is only added does not reach a user that is not root. The runtime sets no ambient capabilities, so the
@@ -289,15 +292,43 @@ lines say the versions of container and macOS: copy them into the table at the e
   - `--user` with a name needs a passwd file in the image, which the proxy's image does not have. Numbers work.
   - There is no `--sysctl` flag.
 
-  What is left to try, and nobody has: a file capability (`cap_net_bind_service=ep`) on `iron-proxy` in the image, with the
-  proxy as its own user and `NET_BIND_SERVICE` added, as now. The runtime does not set `no_new_privs`, keeps the bounding set
-  and unpacks extended attributes, so the program should get the capability when it starts. Docker sets `no_new_privs`, so
-  the file capability does nothing there. It is not known whether the image build keeps the attribute. The other way is for
+  What is built: the file capability `cap_net_bind_service=p`, permitted only, on `ccodolo-proxy`, with the proxy as
+  its own user and `NET_BIND_SERVICE` added, as before. The runtime does not set `no_new_privs`, keeps the bounding set
+  and unpacks extended attributes, so the program starts with the capability in its permitted set. `serve` makes it
+  effective, for ports 80 and 443, and ambient, so that iron-proxy, its child, has it for port 53. The image build sets
+  the attribute with `ccodolo-proxy bind-capability` in a stage that runs on the build's own platform, and stops if the
+  attribute is not there afterwards.
+
+  What the runs of a person showed, with the earlier form (`cap_net_bind_service=ep` on both programs): the image
+  build, the store and the unpacking keep the attribute, a container with the flags of a launch has `NET_BIND_SERVICE`
+  in its bounding set and `no_new_privs` off, both programs took their ports, and three sessions passed. On Docker that
+  form could not start: the kernel refuses a program with an effective file capability that is not in the bounding
+  set, and a launch there drops every capability. `no-new-privileges` does not make the kernel ignore the file, which is
+  what this page said before the run. Without the effective flag the program starts with nothing there.
+
+  A person's run of the present form passed: raising the capability and making it ambient works on this runtime. The
+  check answers with lines of its own, before the first session:
+  - "ccodolo-proxy carries the file capability" reads the attribute in a container, and prints what it found.
+  - "ccodolo-proxy raises NET_BIND_SERVICE for itself and its child, and holds nothing else". The process that checks
+    is ccodolo-proxy, and it raises the capability the way `serve` does, so the `CapPrm`, `CapEff`, `CapAmb` and
+    `CapBnd` lines above it are what the proxy will have.
+  - The first session says whether the ports open, port 53 being iron-proxy's, and prints the proxy's log if they do not.
+
+  `scripts/verify.sh container` checks the attribute too, that ccodolo-proxy starts with every capability dropped and
+  holds none, and that iron-proxy has no file capability. Those passed in a person's run on OrbStack. The other way is for
   the proxy to listen on high ports and for the lock to redirect 53, 80 and 443 to them: the kernel of the runtime has the
   NAT modules, and the project image would need the tool.
-- *The lock's write for low ports.* For a tcp entry on a port below 1024 the lock sets ip_unprivileged_port_start to 0 for
-  coder and the forwarder, and stops the container if it cannot. The same read only `/proc/sys` will stop it. Nobody has run
-  that part: the check does not get that far.
+- *How the forwarder listens below 1024.* The lock used to write ip_unprivileged_port_start for a tcp entry on such a
+  port, and a person's run showed that it cannot: `/proc/sys` is read only, and the second and third session stopped
+  there. Now the container gets `NET_BIND_SERVICE` when there is such an entry, and the lock starts the forwarder with
+  that one capability, as an ambient capability, and `no_new_privs`. **Settled by a person's run**, with one sidecar
+  and with both: `setpriv` keeps the capability across the change of user (the check "the forwarder is coder with
+  NET_BIND_SERVICE and nothing else"), the entries on ports 80 and 443 answer, and `coder` is refused a low port
+  ("coder itself cannot listen on a port below 1024"). If the forwarder does not start, the agent does not either, and
+  the check prints the last lines of the agent's log, where `setpriv` says why.
+- *The dashboard's commands through the lock.* A person's run showed the lock refusing `tmux` because it is not an
+  absolute path. A command by name now goes through `/usr/bin/env`. **Settled by a person's run**: the checks "a
+  background command of the dashboard" and "the dashboard lists tmux windows through the lock" pass in all three sessions.
 - *Whether a bind mount of the log directory can be written by user 65532.* It can: the proxy wrote its log there in a
   person's run.
 - *Whether root in an exec has the capabilities that `setpriv` needs.* Apple's runtime gives a process from `exec` the capability
@@ -308,8 +339,35 @@ lines say the versions of container and macOS: copy them into the table at the e
 - *Whether the forwarder of the tcp entries is listening before the agent starts.* The forwarder holds the lifeline on
   127.0.0.1:7000, and the agent's `hold` waits for it. The tcp checks run as soon as the agent is up: if the entry by name
   is refused, look at that first.
-- *Whether a tcp address outside the runtime's subnets works.* The lock puts it on lo, and the proxy connects to the real
-  host through the outside network's NAT. The checks use the Mac's LAN address for this. An address inside the subnet of the
+- *Whether a tcp address outside the runtime's subnets works.* **Not known: the check has not run with a receiver that
+  answers.** The lock puts the address on lo, and the proxy connects to the real host through the outside network's NAT.
+  The checks use the Mac's LAN address for this. In a person's runs the entry by IP address got no answer, and then
+  the check did not run, because its receiver did not answer on the Mac itself. The receiver was on a fixed port, and
+  the same Mac answers the same program on a port that the system picks, so the likeliest reason is that something else
+  there had the fixed port. That guess was wrong: on a picked port the receiver did not answer either. The proof is now
+  made by `scripts/verify/echoserver -ask`, and a person's run gave the reason: at the Mac's address the connection
+  opened and closed with nothing, and at the loopback address the same receiver answered. That is what the macOS
+  firewall does to a program that it blocks, and the firewall of that Mac was set to block all incoming connections
+  (`socketfilterfw --getblockall`). So on a Mac whose firewall blocks the receiver, this check does not run, and it
+  says so.
+
+  The check that does not depend on the Mac is "an entry by name reaches its real host": a `tcp` entry for
+  `smtp.gmail.com:587`, whose mail server greets first, read through the entry's loopback address in the agent. It is the
+  whole way of a `tcp` entry: the forwarder, the proxy and the outside network's NAT. **It passed in a person's run**,
+  with one sidecar and with both. The other tcp checks stop at the forwarder.
+- *Whether the lock keeps the agent from the Mac, on a Mac with its firewall on.* **Shown for TCP, and not for UDP.**
+  The Mac of the person who ran the checks blocks all incoming connections. The check "a TCP listener on this machine"
+  is a connection that must not open, and that firewall still lets a connection to a blocked program open, and then
+  closes it (seen in the same runs). So a connection that does not open in the agent is the lock's doing, and the
+  check passed there with the listener proved at the loopback address. The proof is now the agent's own command at the
+  first address of the network, which is the Mac, and nobody has run it in that form. The check "a UDP listener on
+  this machine" is a packet that must not come back, and the firewall drops it whatever the lock does, so on such a Mac
+  it does not run and says so. What the runs show besides is the route table (the sidecars and nothing else), that
+  `coder` cannot change it, and that a public address is refused over TCP and UDP.
+- *Whether IPv6 is off.* `/proc/sys` is read only, so the lock's rule stands in for the sysctl, and the interface
+  keeps a link local route. The check of a public IPv6 address does not run on a Mac with no IPv6. The check "coder
+  cannot open an IPv6 connection on the link" does not need one: the kernel must answer "Network is unreachable" at
+  once. **It passed in a person's run**, with one sidecar and with both. An address inside the subnet of the
   agent's network or of the outside network is refused by the launch, and so is the Mac's own address on the agent's
   network: write down the subnets that the runtime chose.
 - *Which interface has the default route* when a container has two networks. The source says only the first, and the

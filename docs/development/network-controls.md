@@ -444,18 +444,24 @@ So ccodolo closes it from inside. Each container has its own VM and its own rout
 **The lock.** `embedded/scripts/lock.sh` is in the image only for Apple's runtime with `[network]` on
 (`RenderDockerfileWithLock`; the image of Docker is what it was, and a golden file pins it). It is the entrypoint of
 the agent's container, which starts as root in `/` with `--cap-drop ALL` and `--cap-add` for `NET_ADMIN`, `SETUID`,
-`SETGID` and `SETPCAP` (`lockContainerArgs`). In order, it:
+`SETGID` and `SETPCAP`, and `NET_BIND_SERVICE` as well when a `tcp` entry is on a port below 1024
+(`lockContainerArgs`). In order, it:
 
 1. Refuses to run with no sidecar address, and refuses an argument that is not what it says: addresses are four numbers
    with no leading zero, so none can be an option of `ip`.
 2. Removes every IPv4 route of the main table, and adds one `/32` route to each sidecar on `eth0`.
 3. Turns IPv6 off: it writes 1 to `disable_ipv6` for `all` and `default` and reads it back, and where that cannot be done
    it adds `ip -6 rule add pref 1 unreachable`. With no IPv6 in the kernel it does nothing, and says nothing.
-4. Adds each IP address of a `tcp` entry to `lo`, and with `--low-ports` lets `coder` listen below 1024 by writing
-   `ip_unprivileged_port_start`. It stops if it cannot.
+4. Adds each IP address of a `tcp` entry to `lo`. It writes no sysctl: `/proc/sys` is read only in every container of
+   this runtime, so `ip_unprivileged_port_start` cannot be set.
 5. Reads the table back. It must hold the sidecars' routes and no others, and the same number of them.
 6. Starts the forwarder of the `tcp` entries, which is `setpriv` itself in the background: `coder` with nothing from its
-   first instruction, so no process stays root and nothing is written after the drop. It holds the lifeline on
+   first instruction, so no process stays root and nothing is written after the drop. With `--low-ports`, which is for a
+   `tcp` entry on a port below 1024, the forwarder keeps one capability, `NET_BIND_SERVICE`, in every set (it is ambient,
+   because `coder` is not root), with `no_new_privs`. The container has that capability only then
+   (`lockContainerArgs`), and the forwarder is the only process that keeps it: the agent and every exec end with every
+   set empty, so `coder` itself cannot listen below 1024, which it can on Docker. The agent cannot take the capability
+   from the forwarder, because the kernel lets a process trace only one whose capabilities it holds. It holds the lifeline on
    `127.0.0.1:7000`, which the agent's `hold` connects to before it starts the agent. That is how the agent never starts
    before the forwarder listens, with no sleep, and it is the mechanism of task 11's holder.
 7. Becomes `coder` through `setpriv` with every capability set empty and `no_new_privs`, in the project directory, and
@@ -472,10 +478,11 @@ and the like in `[environment]`, `passthrough_vars` and `[secrets]` for this mod
 what a program does as it starts (`checkLockEnvironment`).
 
 **Every `container exec` ends as `coder` with nothing.** A process that `exec` starts is not a child of PID 1, so with
-`--user coder` it would keep the container's four capabilities in its bounding set and have no `no_new_privs`. So in a
+`--user coder` it would keep the container's capabilities in its bounding set and have no `no_new_privs`. So in a
 container that has the lock, `execArgs` in `internal/docker/exec_argv.go` makes every exec root and runs
 `/etc/ccodolo/lock.sh --as-coder --workdir <workspace> -- <command>`, which is the same drop as the agent's (one variable
-in one script) and a change to the workspace. The workspace is an argument that ccodolo builds from a container path
+in one script) and a change to the workspace. The lock takes a command with an absolute path only, so a command by name
+(`tmux`, `sh`, `ps`) goes through `/usr/bin/env`, which looks it up as `coder`, after the drop. The workspace is an argument that ccodolo builds from a container path
 (checked with `path`, and `/` if it is not clean), and the container says that it has the lock with the label
 `ccodolo.lock`, which `--exec` reads with `container inspect` and the dashboard reads from its listing (`ExecTarget`).
 Without the lock, Apple's runtime gets `--user coder` and Docker gets nothing, as before. `execArgs` is the one function
@@ -485,8 +492,16 @@ for `scripts/verify.sh apple` to say.
 
 **The sidecars.** Each is started on the outside network and the agent's network at once, in that order
 (`SidecarSpec.Networks`): the source gives the default route to the first interface only
-(`IsolatedInterfaceStrategy`). The proxy has `--cap-add NET_BIND_SERVICE`, which is **not enough** for a user that is not root to open ports 53, 80 and 443 there
-([Testing](testing.md#the-apple-runtime-checklist)), and publishes `ports` with `--publish`. A tcp
+(`IsolatedInterfaceStrategy`). The proxy has `--cap-add NET_BIND_SERVICE`, which on its own is **not enough** for a user that is not root to open ports
+53, 80 and 443 there: the runtime sets no ambient capabilities, so the user's program starts without it. The flag keeps
+the capability in the bounding set, and `ccodolo-proxy` in the image carries the file capability
+`cap_net_bind_service=p`, which is permitted only. The kernel puts the capability in the program's permitted set when
+it starts. `ccodolo-proxy serve` then makes it effective, for its own ports 80 and 443 and any other port of `allow`
+or `ports`, and ambient, so that `iron-proxy`, its child, has it for port 53 (`raiseBindCapability`). Nothing else in
+the container has any capability. The image build sets the attribute with `ccodolo-proxy bind-capability` in a stage
+of `sidecar/proxy/Dockerfile`, because an image from scratch has no `setcap`. An earlier form, in which both programs
+carried the capability with the effective flag, cannot start on Docker, so it was replaced. A person's run of this one
+passed on Apple's runtime and on Docker ([Testing](testing.md#the-apple-runtime-checklist)). The proxy publishes `ports` with `--publish`. A tcp
 entry has no holder here: its address goes on `lo` and its forwarder starts in the lock.
 
 **What Apple's runtime does not have, and what the code does.**
@@ -494,10 +509,10 @@ entry has no holder here: its address goes on `lo` and its forwarder starts in t
 | Missing | What the code does | To find out on a Mac |
 |---------|--------------------|----------------------|
 | `network connect` | Starts each sidecar on both networks. | Whether two `--network` flags give `eth0` the outside network. |
-| `--ip` | Reads each address with `container inspect`. No address plan, and no fixed address for the agent. A sidecar at a tcp entry's address stops the launch. A tcp entry at the Mac's address (the network's first), or anywhere in the subnet of the agent's network or of the outside network, stops it too: the lock puts a listed address on `lo`, and the proxy would look for the real host on the network it is on. An address elsewhere is allowed, and whether the proxy reaches it through the outside network's NAT is unknown. | The shape of `inspect`. Whether a tcp address elsewhere works. |
+| `--ip` | Reads each address with `container inspect`. No address plan, and no fixed address for the agent. A sidecar at a tcp entry's address stops the launch. A tcp entry at the Mac's address (the network's first), or anywhere in the subnet of the agent's network or of the outside network, stops it too: the lock puts a listed address on `lo`, and the proxy would look for the real host on the network it is on. An address elsewhere is allowed, and whether the proxy reaches it through the outside network's NAT is unknown: the check of it has not run with a receiver that answers. | The shape of `inspect`. Whether a tcp address elsewhere works. |
 | A subnet choice | The runtime picks it. A tcp address inside it is not a problem, because an address on `lo` wins. | |
 | An isolated mode | The read back checks `mode` (`hostOnly` for the agent's network, `nat` for the other), a subnet and a gateway, from `container network inspect`. The gateway is the Mac, and is the proof's first address. | Whether the proof, which cannot tell "no route" from "nothing listens", passes beside a listener on the Mac. The script has one. |
-| `--sysctl` | NET_BIND_SERVICE for the proxy, and the lock's write for `coder`. | Neither works: a capability that is only added does not reach a user that is not root, and `/proc/sys` is read only. A file capability on iron-proxy is what is left to try. |
+| `--sysctl` | NET_BIND_SERVICE for the proxy, and the lock's write for `coder`. | Neither works on its own: a capability that is only added does not reach a user that is not root, and `/proc/sys` is read only. For the proxy, ccodolo-proxy carries a file capability in the image, raises it and hands it to iron-proxy. For the lock, the forwarder keeps NET_BIND_SERVICE as an ambient capability instead of the write, Both passed in a person's run. |
 | `host.docker.internal` | Nothing yet. | [Judge Candidates](testing.md#judge-candidates) has three to try. |
 
 **What the first spike left.** The spike ran one sidecar. The lock takes a list, and the tests run it with one and with
@@ -1670,7 +1685,21 @@ memory.
   Ports 53, 80 and 443 need the right to open a low port with no capability: on Docker, the sysctl
   `net.ipv4.ip_unprivileged_port_start=0`, which a container with a network of its own has by default and a
   launch sets again. A capability added to a user that is not root does not help on Docker (Docker sets no
-  ambient capabilities). On Apple's runtime it does not help either: with `NET_BIND_SERVICE` added, iron-proxy was refused port 53, and the proxy cannot write the sysctl as root because `/proc/sys` is read only. That is why the launch there is still stopped.
+  ambient capabilities). On Apple's runtime it does not help either: with `NET_BIND_SERVICE` added, iron-proxy was refused
+  port 53, and the proxy cannot write the sysctl as root because `/proc/sys` is read only. So `ccodolo-proxy` in the
+  image carries the file capability `cap_net_bind_service=p`. The kernel puts that one capability in the program's
+  permitted set when it starts, if the capability is in the container's bounding set and `no_new_privs` is off. That is
+  so on Apple's runtime, where the proxy has `--cap-add NET_BIND_SERVICE`. There `ccodolo-proxy serve` makes it
+  effective and ambient, and holds it for as long as it runs, and iron-proxy, its child, has it too: each can open a
+  low port in its own container, and no more. On Docker the capability is not in the bounding set, so the program starts
+  with nothing, with or without `no-new-privileges`, and neither program holds any capability at all.
+
+  The capability has no effective flag, and that matters. With the flag, the kernel refuses to start a program whose
+  capability is not in the bounding set, and `no-new-privileges` does not change that: an earlier form of the image
+  had the flag on both programs, and a person's run of `scripts/verify.sh container` stopped with
+  `exec: "/usr/local/bin/ccodolo-proxy": operation not permitted`. The present form passed a person's runs on both
+  runtimes. The launch on Apple's runtime is still stopped, because one check there has not run: a `tcp` entry by IP
+  address.
 - The proxy's log goes to its standard output, or to `proxy.log` in the directory given with `-log-dir`. Each
   line is JSON with a `kind`: `decision` (host, port, method, code, rule, time in milliseconds, and
   `not_fully_checked`), `tcp` (entry, host, port, result, bytes each way, time), `upstream_error` (host, status and the

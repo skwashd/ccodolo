@@ -213,7 +213,7 @@ ccodolo/
 │       └── rewrite_test.go
 ├── sidecar/
 │   └── git-gateway/main.go          # ccodolo-git-gateway: `serve` and `load`. The logic is in internal/gitgateway
-│   └── proxy/main.go                # ccodolo-proxy: `serve`, `load` and `reload`. The logic is in internal/proxysidecar
+│   └── proxy/main.go                # ccodolo-proxy: `serve`, `load` and `reload`. The logic is in internal/proxysidecar. bindcap*.go is `bind-capability`, which the image build runs to put the file capability for low ports on ccodolo-proxy, and the code that raises it in `serve`
 ├── embedded/
 │   ├── embed.go                     # go:embed directives
 │   ├── Dockerfile.tmpl              # Templatized Dockerfile

@@ -63,8 +63,13 @@ import (
 //     does NOT work: Apple's runtime sets no ambient capabilities, so the user loses the
 //     capability when its program starts, and iron-proxy was refused port 53 (a person's run
 //     of scripts/verify.sh apple, container 1.8.0). /proc/sys is read only there, so the proxy
-//     cannot set the sysctl itself as root either. What is left to try is in
-//     docs/development/testing.md, The Apple Runtime Checklist. The launch stays stopped.
+//     cannot set the sysctl itself as root either. So ccodolo-proxy carries a file capability
+//     in the image (sidecar/proxy/Dockerfile), permitted only, which the kernel honours
+//     because the flag keeps NET_BIND_SERVICE in the bounding set and the runtime sets no
+//     no_new_privs. ccodolo-proxy raises it for ports 80 and 443 and hands it to iron-proxy
+//     for port 53. A person's run of scripts/verify.sh apple passed that way. One check of
+//     it has not run (a tcp entry by IP address): docs/development/testing.md, The Apple
+//     Runtime Checklist. The launch stays stopped.
 //   - No holder. A tcp entry's IP address is added to lo by the lock, and its
 //     forwarder starts from the lock as coder.
 //   - No --subnet choice. The runtime picks the agent's subnet. A listed address in
@@ -262,8 +267,8 @@ func (n appleNet) check(want, mode string) error {
 
 // appleProxyCap is meant to let the proxy, which is not root, listen on ports 53, 80 and 443.
 // Docker does it with a sysctl, which Apple's runtime has no flag for. On its own the capability
-// is not enough there: see the list above. It stays in the bounding set, which a file
-// capability on iron-proxy would need.
+// is not enough there: see the list above. It keeps the capability in the bounding set, which
+// the file capability on ccodolo-proxy in the proxy's image needs.
 const appleProxyCap = "NET_BIND_SERVICE"
 
 // startNetworkApple is StartNetwork for Apple's runtime. In this order, removing

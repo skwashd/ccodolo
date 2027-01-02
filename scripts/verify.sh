@@ -786,6 +786,17 @@ proxy_image_checks() {
   want=$(cd "$ROOT" && go run ./scripts/verify/proxycheck pin -arch "$(go env GOARCH)" | sed -n 's/^version=//p')
   check "container/proxy image runs the pinned iron-proxy ($want)" \
     bash -c "docker run --rm --pull never --entrypoint /usr/local/bin/iron-proxy $img version | grep -qx '$want'"
+  # The file capability is for Apple's runtime. The image built here must carry it too, because the
+  # release builds the same Dockerfile. It has no effective flag, so a launch on Docker, which drops
+  # every capability, starts the program with nothing. With the flag the kernel refuses to start it:
+  # a person's run had "exec: operation not permitted". The second check is that start, and it does
+  # not set no-new-privileges, which a launch does, because the start must not depend on it.
+  check "container/proxy image: ccodolo-proxy carries the file capability cap_net_bind_service=p" \
+    docker run --rm --pull never --entrypoint /usr/local/bin/ccodolo-proxy "$img" bind-capability -check /usr/local/bin/ccodolo-proxy
+  check "container/proxy image: ccodolo-proxy starts with every capability dropped, and holds none" \
+    bash -c "docker run --rm --pull never --user 65532:65532 --cap-drop ALL --read-only --entrypoint /usr/local/bin/ccodolo-proxy $img bind-capability -check /usr/local/bin/ccodolo-proxy | grep -Ec '^(raised=false|Cap(Prm|Eff|Amb|Bnd):[[:space:]]+0000000000000000)\$' | grep -qx 5"
+  check "container/proxy image: iron-proxy has no file capability" \
+    bash -c "docker run --rm --pull never --entrypoint /usr/local/bin/ccodolo-proxy $img bind-capability -check /usr/local/bin/iron-proxy 2>&1 | grep -q 'no data available'"
   if limit 30 docker run --rm "$img" -load-wait 1s >"$LOG" 2>&1; then
     fail "container/proxy serve stops when it gets no settings" "it exited 0"
   elif grep -q 'no settings arrived' "$LOG"; then
@@ -1987,6 +1998,30 @@ apple_exit_cleanup() {
   rm -rf "${APPLE_TMP:-}" "$LOG"
 }
 
+# apple_proxy_capability: ccodolo-proxy in the proxy image carries the file capability that lets a
+# user that is not root open a low port, and in a container with the flags of a launch it can raise
+# it. The process that checks is ccodolo-proxy itself, and it raises the capability the way "serve"
+# does, so what it prints is what the proxy will hold: NET_BIND_SERVICE permitted, effective (for
+# its own ports 80 and 443) and ambient (for iron-proxy and port 53), and nothing else. The output
+# is printed on a pass as well, so a session that fails later can be read against it.
+apple_proxy_capability() {
+  local name="apple/proxy image: ccodolo-proxy carries the file capability cap_net_bind_service=p" rc=0 set ok=1
+  limit 60 container run --rm --user 65532:65532 --cap-drop ALL --cap-add NET_BIND_SERVICE \
+    --entrypoint /usr/local/bin/ccodolo-proxy ccodolo-proxy:dev bind-capability -check /usr/local/bin/ccodolo-proxy >"$LOG" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then pass "$name"; else fail "$name" "exit $rc"; fi
+  sed 's/^/        /' "$LOG"
+  name="apple/proxy container: ccodolo-proxy raises NET_BIND_SERVICE for itself and its child, and holds nothing else"
+  grep -qx 'raised=true' "$LOG" || ok=0
+  for set in CapPrm CapEff CapAmb CapBnd; do
+    grep -Eq "^$set:[[:space:]]+0000000000000400\$" "$LOG" || ok=0
+  done
+  if [ "$ok" -eq 1 ]; then
+    pass "$name"
+  else
+    fail "$name" "raised must be true, and CapPrm, CapEff, CapAmb and CapBnd above must each be 0000000000000400"
+  fi
+}
+
 # apple_checks TMP: the session of a launch with [network] on Apple's runtime, in three sessions:
 # [network] alone (one sidecar, no tmux), with a tcp entry and the agent under tmux (one sidecar),
 # and with [git] as well (both sidecars, tcp entries on ports 80 and 443).
@@ -2005,6 +2040,7 @@ apple_checks() {
     return
   fi
   pass "apple/sidecar images build"
+  apple_proxy_capability
   if ! HOME="$home" "$tmp/ccodolo" --project "$project" --create-new --agent opencode --tools nodejs --build-only >"$LOG" 2>&1; then
     fail "apple/create the project" "ccodolo failed"
     tail -n 20 "$LOG" | sed 's/^/        /'
