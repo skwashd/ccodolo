@@ -51,6 +51,11 @@ type State struct {
 	// decodes what is inside every tunnel: with SNI only passthrough, the
 	// CONNECT is the only request there is.
 	DeferConnect bool
+	// Secrets are the secrets of the session, for the check before deny. They
+	// are the real values, so the set lives only in the memory of the proxy
+	// sidecar, comes from its load document and never from the policy, and
+	// shows a count when it is printed or marshalled. Nil is none.
+	Secrets *SecretSet
 	// Now is the time for checks that need one. Decide never reads a clock.
 	Now time.Time
 }
@@ -80,9 +85,13 @@ const (
 	CodeBodyCut          Code = "body_cut"          // a body that may be cut, to a host not in allow
 	CodePrivateAddress   Code = "private_address"   // a name that leads to the address of a private web host listed with its port
 	CodeBodyTooLarge     Code = "body_too_large"    // an allowed request whose body the proxy cannot send on whole
+	CodeBodyUnreadable   Code = "body_unreadable"   // a body in a coding that cannot be read, to a host not in allow
 	CodeLookupFailed     Code = "lookup_failed"     // a name that the proxy could not look up, when it had to
 	CodeNotAllowed       Code = "not_allowed"       // no rule, and unknown does not allow it
 	CodeJudgeUnavailable Code = "judge_unavailable" // no rule, unknown is "judge", and there is no judge yet
+	CodeSecretLeak       Code = "secret_leak"       // a placeholder where it does not belong, or the real value of a credential: a likely leak
+	CodeSecretHost       Code = "secret_host"       // a secret that was passed in, to a host that is not in allow
+	CodePinned           Code = "credential_pinned" // a credential that is not ours, to a host that has one
 	CodeNoDecision       Code = "no_decision"       // no check decided: the answer is no
 	CodeInternal         Code = "internal_error"    // Decide or its server failed
 	CodeTimeout          Code = "timeout"           // the answer took too long
@@ -95,6 +104,7 @@ func Codes() []Code {
 		CodeBadRequest, CodeHostMismatch, CodePort, CodePlainHTTP, CodeIPAddress,
 		CodeDNSOverHTTPS, CodeDenied, CodeGitRepository, CodeGitRequest,
 		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision,
+		CodeSecretLeak, CodeSecretHost, CodePinned, CodeBodyUnreadable,
 		CodeInternal, CodeTimeout,
 	}
 }
@@ -113,8 +123,17 @@ type Decision struct {
 	// NotFullyChecked is true for an allowed request whose body may have been
 	// cut, so the part after the cut was not seen.
 	NotFullyChecked bool
+	// Unreadable is true for an allowed request whose body is in a coding that the
+	// search could not read, or failed to unpack: it was searched as far as it could
+	// be. It is not the same as NotFullyChecked, which is a body that was cut, and
+	// the proxy refuses an allowed request for that and not for this.
+	Unreadable bool
 	// Push is true for a refusal of a Git request that needs the right to push.
 	Push bool
+	// Secret is the name of the variable that a refusal for a secret is about. It
+	// is a name from the user's own config and never a value, and it is for the log
+	// and the dashboard. The text for the agent does not repeat it.
+	Secret string
 	// Hint is true when adding Host to allow would make the request pass. Only
 	// then does the refusal mention `ccodolo net allow`.
 	Hint bool
@@ -142,6 +161,11 @@ type Call struct {
 	Path   string
 	Query  string
 	Header map[string][]string
+	// Unreadable is true when the body is in a coding that the search cannot read, or
+	// failed to unpack, so it was searched only as far as it could be. Nothing was cut.
+	Unreadable bool
+	// busy is true when there was no place to unpack the body in.
+	busy bool
 	// Truncated is true when the body may have been cut.
 	Truncated bool
 }

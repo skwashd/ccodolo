@@ -70,10 +70,18 @@ func (d Decision) Message(project string) string {
 		fmt.Fprintf(&sb, "that request to %s is too large to check, and %s is not in allow.%s", name, name, noRoute)
 	case CodePrivateAddress:
 		fmt.Fprintf(&sb, "%s leads to the address of a private host that this project listed under another name.%s", name, noRoute)
+	case CodeBodyUnreadable:
+		fmt.Fprintf(&sb, "that request to %s has a body in a coding that this proxy cannot read, or that did not unpack, so it could not be checked for secrets, and %s is not in allow.%s", name, name, noRoute)
 	case CodeBodyTooLarge:
 		fmt.Fprintf(&sb, "that request to %s has a body that this proxy cannot send on whole, so it was refused and not cut short.%s", name, noRoute)
 	case CodeLookupFailed:
 		fmt.Fprintf(&sb, "%s could not be looked up, so the request was refused. This is a DNS problem and not the policy of this project. It may pass if you try again.", name)
+	case CodeSecretLeak:
+		fmt.Fprintf(&sb, "that request to %s carries a secret in a place it does not belong, so it was refused. This is logged as a likely leak.%s", name, noRoute)
+	case CodeSecretHost:
+		fmt.Fprintf(&sb, "that request to %s carries the value of %s, which this project passed in with passthrough_vars or [secrets], and %s is not in allow for this project.%s", name, d.secretNames(), name, noRoute)
+	case CodePinned:
+		fmt.Fprintf(&sb, "%s takes the credential that this project gave the agent, and no other. A request with its own key, token or cookie was refused. Send the request with no credential, or with the one the agent was given.%s", name, noRoute)
 	case CodeHostMismatch:
 		fmt.Fprintf(&sb, "that request names more than one host, so it was refused.%s", noRoute)
 	case CodeBadRequest:
@@ -108,4 +116,13 @@ func safeProject(s string) bool {
 		}
 	}
 	return true
+}
+
+// secretNames is the variables that a refusal for a secret is about, for the text
+// of the refusal. They are names from the user's own config, never values.
+func (d Decision) secretNames() string {
+	if d.Secret == "" {
+		return "a variable"
+	}
+	return strings.ReplaceAll(d.Secret, ",", " and ")
 }

@@ -142,11 +142,6 @@ func rawPath(target string) string {
 	return p
 }
 
-// checkSecrets is where task 13 refuses a request that carries a secret that
-// ccodolo passed in, unless it goes to that secret's own host. It comes before
-// deny. It does nothing yet, and nothing swaps a credential yet either.
-func checkSecrets(*Call) *Decision { return nil }
-
 // checkDeny refuses what an entry of deny names, on any port that it names.
 func checkDeny(c *Call) *Decision {
 	if c.State.Policy.Denied(c.Host, c.Port) {
@@ -165,13 +160,16 @@ func checkLists(*Call) *Decision { return nil }
 // in allow that cannot be helped, because a Git push or an upload needs it,
 // and checkAllow marks it. To any other host it is refused.
 func checkBodyLimit(c *Call) *Decision {
-	if !c.Truncated {
+	if !c.Truncated && !c.Unreadable {
 		return nil
 	}
 	if _, ok := c.State.Policy.Allowed(c.Host, c.Port); ok {
 		return nil
 	}
-	return refuse(CodeBodyCut)
+	if c.Truncated {
+		return refuse(CodeBodyCut)
+	}
+	return refuse(CodeBodyUnreadable)
 }
 
 // checkAllow lets through the hosts in allow: the entries the user wrote, the
@@ -181,7 +179,7 @@ func checkAllow(c *Call) *Decision {
 	if !ok {
 		return nil
 	}
-	return &Decision{Allow: true, Code: CodeAllowed, Rule: r.pattern(), NotFullyChecked: c.Truncated}
+	return &Decision{Allow: true, Code: CodeAllowed, Rule: r.pattern(), NotFullyChecked: c.Truncated, Unreadable: c.Unreadable}
 }
 
 // checkUnknown decides what no rule names, by the unknown setting. "judge"

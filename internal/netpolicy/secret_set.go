@@ -1,0 +1,361 @@
+package netpolicy
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// SecretInput is one secret that the proxy sidecar is given, and what it needs
+// to know about it. The values are the real ones: the set that is made from
+// them lives only in the memory of the proxy sidecar. Name is the name of the
+// variable, and is the only text of a secret that an error or a log line may
+// carry.
+type SecretInput struct {
+	Name string
+	// Value is the real value.
+	Value []byte
+	// Credential is true for a name in [network.credentials]. Its Placeholder is
+	// what the agent holds, and Hosts are the only hosts that Placeholder may
+	// go to. A secret that is not a credential has neither: it is a value that
+	// the user passed in (passthrough_vars or [secrets]), and the agent holds
+	// the real one.
+	Credential  bool
+	Placeholder []byte
+	Hosts       []string
+}
+
+// SecretSet is the secrets of a session, searched for in every request: the
+// real value and the placeholder of each credential, and the value of each
+// secret that was passed through, each in all its forms (see secretForms). It
+// holds real values in its tables, so it is built in the proxy sidecar from the
+// load document, kept in memory, and never written, logged or put in the policy.
+// It is safe for concurrent use, because nothing changes it after NewSecretSet.
+//
+// Its String, GoString and MarshalJSON give a count and nothing else, so a
+// State that is printed or marshalled does not show a value.
+type SecretSet struct {
+	creds []credential
+	// entries are what a pattern can be: the real value or the placeholder of a
+	// credential, or the value of a secret passed through.
+	entries []secretEntry
+	auto    *automaton
+	// owners maps a pattern id to the entries that have that form. Two entries
+	// can have the same form only when they are the same bytes.
+	owners             [][]int32
+	plens              []int
+	ignored            []string
+	shortened, dropped []string
+	// slots limits how many bodies are unpacked at once.
+	slots chan struct{}
+}
+
+type credential struct {
+	name  string
+	hosts []string
+}
+
+type secretKind uint8
+
+const (
+	kindCredentialValue secretKind = iota
+	kindPlaceholder
+	kindPassedThrough
+)
+
+type secretEntry struct {
+	name string
+	kind secretKind
+	cred int // index in creds, or -1
+	// raw is the text of a placeholder, for the header check. It is not secret: the
+	// agent holds it. A value has none, and the tables hold its forms.
+	raw []byte
+}
+
+// ErrSecretShort is returned by NewSecretSet for a credential whose value is
+// shorter than MinSecretLen. A value that is passed through and is that short
+// is ignored.
+var ErrSecretShort = errors.New("the value is too short to search for")
+
+// NewSecretSet builds the set. Errors name a variable and never show a value.
+// A credential needs a placeholder and a host, and its placeholder may not be
+// found inside its value or the other way round, or inside another secret's
+// forms: a request that carries the placeholder must not be mistaken for one
+// that carries the value.
+func NewSecretSet(in []SecretInput) (*SecretSet, error) {
+	s := &SecretSet{slots: make(chan struct{}, MaxUnpacking)}
+	var patterns [][]byte
+	index := map[string]int32{}
+	addPatterns := func(entry int32, name string, value []byte) {
+		w := windowOf(value)
+		if len(w) < len(value) && !slices.Contains(s.shortened, name) {
+			s.shortened = append(s.shortened, name)
+		}
+		for _, f := range secretForms(w) {
+			id, ok := index[string(f)]
+			if !ok {
+				id = int32(len(patterns))
+				index[string(f)] = id
+				patterns = append(patterns, f)
+				s.owners = append(s.owners, nil)
+				s.plens = append(s.plens, len(f))
+			}
+			s.owners[id] = append(s.owners[id], entry)
+		}
+	}
+	names := map[string]bool{}
+	nCreds := 0
+	for _, x := range in {
+		if x.Credential {
+			nCreds++
+		}
+	}
+	if nCreds > MaxSecrets {
+		return nil, fmt.Errorf("there are %d credentials, and at most %d can be searched for", nCreds, MaxSecrets)
+	}
+	passedKept := 0
+	for _, x := range in {
+		if x.Name == "" {
+			return nil, errors.New("a secret has no name")
+		}
+		if names[x.Name] {
+			return nil, fmt.Errorf("the secret %s is given twice", x.Name)
+		}
+		names[x.Name] = true
+		if len(x.Value) < MinSecretLen {
+			if x.Credential {
+				return nil, fmt.Errorf("the value of %s: %w", x.Name, ErrSecretShort)
+			}
+			s.ignored = append(s.ignored, x.Name)
+			continue
+		}
+		if !x.Credential {
+			if passedKept >= MaxSecrets-nCreds {
+				s.dropped = append(s.dropped, x.Name)
+				continue
+			}
+			passedKept++
+			s.entries = append(s.entries, secretEntry{name: x.Name, kind: kindPassedThrough, cred: -1})
+			addPatterns(int32(len(s.entries)-1), x.Name, x.Value)
+			continue
+		}
+		if len(x.Placeholder) < MinSecretLen {
+			return nil, fmt.Errorf("the placeholder of %s is too short", x.Name)
+		}
+		if len(x.Hosts) == 0 {
+			return nil, fmt.Errorf("the credential %s has no host", x.Name)
+		}
+		hosts := make([]string, 0, len(x.Hosts))
+		for _, h := range x.Hosts {
+			n, err := NormalizeHost(h)
+			if err != nil || AddressLike(n) {
+				return nil, fmt.Errorf("the credential %s has a host that is not a name", x.Name)
+			}
+			hosts = append(hosts, n)
+		}
+		slices.Sort(hosts)
+		ci := len(s.creds)
+		s.creds = append(s.creds, credential{name: x.Name, hosts: slices.Compact(hosts)})
+		s.entries = append(s.entries, secretEntry{name: x.Name, kind: kindCredentialValue, cred: ci})
+		addPatterns(int32(len(s.entries)-1), x.Name, x.Value)
+		s.entries = append(s.entries, secretEntry{name: x.Name, kind: kindPlaceholder, cred: ci, raw: slices.Clone(x.Placeholder)})
+		addPatterns(int32(len(s.entries)-1), x.Name, x.Placeholder)
+	}
+	// A form that two entries share must mean the same thing for both. Two names
+	// that hold the same token are fine, and so are two credentials that have the
+	// same value. A placeholder is its own, and is never a value.
+	for _, o := range s.owners {
+		for _, e := range o[1:] {
+			if s.entries[e].kind != s.entries[o[0]].kind || s.entries[e].kind == kindPlaceholder {
+				return nil, fmt.Errorf("%s and %s share a form, so a request that has one cannot be told from a request that has the other. Remove one of them", s.entries[o[0]].name, s.entries[e].name)
+			}
+		}
+	}
+	if len(patterns) > 0 {
+		s.auto = buildAutomaton(patterns)
+		if n := s.TableBytes(); n > MaxTableBytes {
+			return nil, fmt.Errorf("the secrets need a search table of %d MiB, and at most %d MiB is allowed", n>>20, MaxTableBytes>>20)
+		}
+	}
+	return s, nil
+}
+
+// Len is the number of secrets in the set that are searched for.
+func (s *SecretSet) Len() int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, e := range s.entries {
+		if e.kind != kindPlaceholder {
+			n++
+		}
+	}
+	return n
+}
+
+// Ignored are the names of the secrets that were too short to search for.
+func (s *SecretSet) Ignored() []string {
+	if s == nil {
+		return nil
+	}
+	return slices.Clone(s.ignored)
+}
+
+// CredentialNames are the names of the credentials, in the order they were given.
+func (s *SecretSet) CredentialNames() []string {
+	if s == nil {
+		return nil
+	}
+	out := make([]string, len(s.creds))
+	for i, c := range s.creds {
+		out[i] = c.name
+	}
+	return out
+}
+
+// String shows a count and nothing else.
+func (s *SecretSet) String() string {
+	return fmt.Sprintf("SecretSet(%d secrets)", s.Len())
+}
+
+// GoString is the same, so %#v does not print the tables.
+func (s *SecretSet) GoString() string { return s.String() }
+
+// MarshalJSON gives a count and nothing else, so a State is safe to marshal.
+func (s *SecretSet) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Secrets int `json:"secrets"`
+	}{s.Len()})
+}
+
+// hostIndex returns the credentials whose hosts include host.
+func (s *SecretSet) credentialsFor(host string) []int {
+	if s == nil {
+		return nil
+	}
+	var out []int
+	for i, c := range s.creds {
+		if _, ok := slices.BinarySearch(c.hosts, host); ok {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// Match is a place in a text where a secret was found.
+type Match struct {
+	Name       string
+	Start, End int
+}
+
+// Find returns every place in b where a secret occurs in any form, with the
+// name of its variable, in the order of their ends. It is the search that the
+// decision uses, and a log or a redaction can use it to take a value out of
+// text before the text is written. It reads b, repeats nothing of it, and
+// finds nothing in a text that has a form cut by an encoding it does not know.
+func (s *SecretSet) Find(b []byte) []Match {
+	if s == nil || s.auto == nil {
+		return nil
+	}
+	var out []Match
+	s.auto.scan(b, func(id int32, end int) {
+		for _, e := range s.owners[id] {
+			out = append(out, Match{Name: s.entries[e].name, Start: end - s.plens[id], End: end})
+		}
+	})
+	return out
+}
+
+// Redact returns b with each occurrence of a secret, in any form, replaced by
+// "[redacted NAME]", where NAME is the variable. It is for text that is about
+// to be written, such as a log line. It never returns the secret, and returns b
+// itself when there is nothing to take out.
+func (s *SecretSet) Redact(b []byte) []byte {
+	if s == nil || s.auto == nil {
+		return b
+	}
+	spans := s.Find(b)
+	if len(spans) == 0 {
+		return b
+	}
+	slices.SortFunc(spans, func(a, c Match) int {
+		if a.Start != c.Start {
+			return a.Start - c.Start
+		}
+		return c.End - a.End
+	})
+	var sb strings.Builder
+	pos := 0
+	for _, sp := range spans {
+		if sp.End <= pos {
+			continue
+		}
+		start := max(sp.Start, pos)
+		sb.Write(b[pos:start])
+		sb.WriteString("[redacted " + sp.Name + "]")
+		pos = sp.End
+	}
+	sb.Write(b[pos:])
+	return []byte(sb.String())
+}
+
+// TableBytes is the size of the search table, for tests and for the launch to
+// report. It is nodes times byte classes times four.
+func (s *SecretSet) TableBytes() int {
+	if s == nil || s.auto == nil {
+		return 0
+	}
+	return len(s.auto.next) * 4
+}
+
+// The limits of the search. A value is searched for by a window of its bytes
+// when it is longer than WindowBytes, at most MaxSecrets values are searched
+// for, and the table has a size limit. Without them the table grew by about 23
+// pattern bytes, and a full row, for each byte of a value: 50 KB of values (a few
+// PEM keys) needed hundreds of megabytes and killed the proxy during load.
+const (
+	// WindowBytes is how much of a long value is searched for. Every form of a value
+	// contains the same form of any window of it, because each form is made a
+	// byte at a time (escapes, hex) or, for base64, is made at all three alignments
+	// with the characters at the edges that depend on neighbours cut off. So a
+	// request that carries the whole value, in any form, carries the window's form
+	// and is found. A request that carries only the window is found too: that is a
+	// leak of a part of the value, and is as unwanted. The window is from the middle,
+	// because the start and the end of a key file are the same in every key.
+	WindowBytes = 64
+	// MaxSecrets is how many values are searched for. A credential is always
+	// searched for, and a value passed in that does not fit is dropped and named.
+	MaxSecrets = 64
+	// MaxTableBytes is the size limit of the table.
+	MaxTableBytes = 96 << 20
+)
+
+// windowOf returns the part of v that is searched for.
+func windowOf(v []byte) []byte {
+	if len(v) <= WindowBytes {
+		return v
+	}
+	start := (len(v) - WindowBytes) / 2
+	return v[start : start+WindowBytes]
+}
+
+// Shortened are the names of the values that are longer than WindowBytes, so a
+// window of them is searched for and not the whole. Dropped are the names of
+// passed in values that were left out because the set was full.
+func (s *SecretSet) Shortened() []string {
+	if s == nil {
+		return nil
+	}
+	return slices.Clone(s.shortened)
+}
+
+// Dropped: see Shortened.
+func (s *SecretSet) Dropped() []string {
+	if s == nil {
+		return nil
+	}
+	return slices.Clone(s.dropped)
+}
