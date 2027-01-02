@@ -2,6 +2,7 @@ package gitkey
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -155,10 +156,10 @@ func TestTerminalPromptWithNoTerminal(t *testing.T) {
 	defer func() { _ = w.Close() }()
 	var out bytes.Buffer
 
-	if _, err := TerminalPrompt(r, &out, "~/.ssh/id")(); err != ErrNoTerminal {
+	if _, err := TerminalPrompt(context.Background(), r, &out, "~/.ssh/id")(); err != ErrNoTerminal {
 		t.Errorf("a pipe gave %v, want ErrNoTerminal", err)
 	}
-	if _, err := TerminalPrompt(nil, &out, "x")(); err != ErrNoTerminal {
+	if _, err := TerminalPrompt(context.Background(), nil, &out, "x")(); err != ErrNoTerminal {
 		t.Errorf("a nil file gave %v, want ErrNoTerminal", err)
 	}
 	if out.Len() != 0 {
@@ -168,7 +169,7 @@ func TestTerminalPromptWithNoTerminal(t *testing.T) {
 	// And through Load: a key that needs a passphrase stops with the message.
 	key := testKeys(t)[0]
 	file := encodings[0].encode(t, key.priv, []byte("p"))
-	_, _, lerr := loadFile(t, file, TerminalPrompt(r, &out, "key"))
+	_, _, lerr := loadFile(t, file, TerminalPrompt(context.Background(), r, &out, "key"))
 	if lerr == nil || !strings.Contains(lerr.Error(), "no terminal") {
 		t.Errorf("Load = %v, want the no terminal message", lerr)
 	}

@@ -99,9 +99,9 @@ sidecar section gets neither. Its Dockerfile and image tag do not change.
 With a sidecar section on, ccodolo does this before each build:
 
 1. It works out the image. With no `gateway_image`, that is the image of the
-   same release as ccodolo, and the digest that the release was built with is
-   checked. A `gateway_image` with no tag or digest gets the release's tag and
-   the same digest check. A `gateway_image` with a tag or a digest is used as it
+   same release as ccodolo. A release of ccodolo checks the digest that it was
+   built with. A `gateway_image` with no tag or digest gets the release's tag and
+   the same check. A `gateway_image` with a tag or a digest is used as it
    is, and ccodolo says that it cannot check its contents.
 2. It pulls the image only when it is not in the local store. A failed pull stops
    the launch and names the reference. ccodolo never tries another registry.
@@ -111,15 +111,19 @@ With a sidecar section on, ccodolo does this before each build:
    that version, the launch stops.
 4. It copies `ccodolo-agent` out of the image with
    `run --rm --entrypoint /ccodolo-agent <image> export`, which works on both
-   runtimes, and keeps the copy in `~/.ccodolo/cache/sidecar/`, named by image ID.
+   runtimes. The image is one that ccodolo cannot check, so the container gets
+   nothing it does not need: on Docker no network, no capabilities, no new
+   privileges, a read only file system and no pull, and on Apple's runtime no
+   capabilities. ccodolo keeps the copy in `~/.ccodolo/cache/sidecar/`, named by image ID.
    Later launches start no container.
 5. It adds the program to the build context, so its contents are part of the image
    tag, and the image installs it at `/usr/local/bin/ccodolo-agent`.
 
-A build of ccodolo that was installed with `go install` uses the tag of its
-version, and says that it has no digest to check. A build from a checkout is a
-development build. It uses `ccodolo-git-gateway:dev` from the local store and never
-pulls. Make that image with `scripts/build-sidecars.sh [docker|container]`.
+A build of ccodolo with no digest, such as one installed with `go install`, uses
+the tag of its version and says once that it did not check the digest. A build
+from a checkout is a development build, even from a clean tag, and so is a
+snapshot. It uses `ccodolo-git-gateway:dev` from the local store, whatever
+`gateway_image` names, and never pulls. Make that image with `scripts/build-sidecars.sh [docker|container]`.
 
 At the top of `/usr/local/bin/ccodolo-startup`, before git hygiene and the tool
 hooks, the image runs `ccodolo-agent hold` when the environment variable

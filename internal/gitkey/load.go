@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
@@ -103,7 +104,7 @@ func (l loader) load(ctx context.Context, ref string, prompt Prompt) (*Key, erro
 		return nil, err
 	}
 	defer zero(data)
-	return parse(ref, data, prompt)
+	return parse(ctx, ref, data, prompt)
 }
 
 func (l loader) readOnePassword(ctx context.Context, ref string) ([]byte, error) {
@@ -129,15 +130,21 @@ func (l loader) readFile(ref string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Stat before open, following symlinks: opening a named pipe blocks
+	// until something writes to it, and nothing can interrupt that.
+	pre, err := os.Stat(path)
+	if err != nil {
+		return nil, fileError(ref, err)
+	}
+	if pre.IsDir() {
+		return nil, fmt.Errorf("%s is a directory: key must name the private key file", ref)
+	}
+	if !pre.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file (a pipe, socket or device?): key must name the private key file", ref)
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil, fmt.Errorf("the key file %s does not exist: check key in [git]", ref)
-		case errors.Is(err, fs.ErrPermission):
-			return nil, fmt.Errorf("ccodolo cannot read the key file %s: check who owns it and who may read it", ref)
-		}
-		return nil, fmt.Errorf("the key file %s cannot be opened: check key in [git]", ref)
+		return nil, fileError(ref, err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -145,8 +152,8 @@ func (l loader) readFile(ref string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the key file %s cannot be read: check key in [git]", ref)
 	}
-	if info.IsDir() {
-		return nil, fmt.Errorf("%s is a directory: key must name the private key file", ref)
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file: key must name the private key file", ref)
 	}
 	if info.Size() > maxKeyBytes {
 		return nil, fmt.Errorf("%s is bigger than %d KB, so it is not an SSH private key: check key in [git]", ref, maxKeyBytes/1024)
@@ -165,6 +172,16 @@ func (l loader) readFile(ref string) ([]byte, error) {
 	return data, nil
 }
 
+func fileError(ref string, err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("the key file %s does not exist: check key in [git]", ref)
+	case errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("ccodolo cannot read the key file %s: check who owns it and who may read it", ref)
+	}
+	return fmt.Errorf("the key file %s cannot be opened: check key in [git]", ref)
+}
+
 // expand turns "~" and "~/..." into a path under the home directory. Other
 // forms stay as they are. "~user" is not supported: config validation only
 // allows "~" and "~/", and an absolute path does not need it.
@@ -181,10 +198,23 @@ func (l loader) expand(ref string) (string, error) {
 
 // parse turns file or 1Password content into a Key. It never puts data, or
 // anything a parser says about it, in an error.
-func parse(ref string, data []byte, prompt Prompt) (*Key, error) {
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil, notAKey(ref, data)
+func parse(ctx context.Context, ref string, data []byte, prompt Prompt) (*Key, error) {
+	// openssl ecparam -genkey writes an EC PARAMETERS block before the key.
+	// Move to the first block that is not one of those, and parse from there,
+	// because the library reads only the first block.
+	var block *pem.Block
+	for rest := data; ; {
+		var next []byte
+		block, next = pem.Decode(rest)
+		if block == nil {
+			return nil, notAKey(ref, data)
+		}
+		if block.Type != "EC PARAMETERS" {
+			data = rest
+			break
+		}
+		clear(block.Bytes)
+		rest = next
 	}
 	defer clear(block.Bytes)
 
@@ -199,7 +229,7 @@ func parse(ref string, data []byte, prompt Prompt) (*Key, error) {
 		}
 	case "RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY":
 	default:
-		return nil, fmt.Errorf("%s holds a %s block, not a private key ccodolo can read: use an OpenSSH, PKCS#1, SEC1 or PKCS#8 private key", ref, strings.ToLower(sanitizeLabel(block.Type, 32)))
+		return nil, notPrivate(ref, block.Type)
 	}
 
 	raw, err := ssh.ParseRawPrivateKey(data)
@@ -208,7 +238,7 @@ func parse(ref string, data []byte, prompt Prompt) (*Key, error) {
 		if !errors.As(err, &missing) {
 			return nil, unreadable(ref)
 		}
-		raw, err = withPassphrase(ref, data, prompt)
+		raw, err = withPassphrase(ctx, ref, data, prompt)
 		if err != nil {
 			return nil, err
 		}
@@ -217,16 +247,23 @@ func parse(ref string, data []byte, prompt Prompt) (*Key, error) {
 }
 
 // withPassphrase asks for a passphrase until the key opens or the tries run
-// out. A wrong passphrase and a damaged key give the same answer from the
-// parser, so after the last try the error mentions both.
-func withPassphrase(ref string, data []byte, prompt Prompt) (any, error) {
+// out. Only x509.IncorrectPasswordError means a wrong passphrase: the library
+// returns it for a wrong OpenSSH passphrase (the check values do not match) and
+// for a wrong passphrase on a legacy PEM key. Anything else, such as a cipher
+// or KDF the library does not know, would fail with the right passphrase too,
+// so it stops at once. A damaged key can look like a wrong passphrase, so the
+// last message mentions that.
+func withPassphrase(ctx context.Context, ref string, data []byte, prompt Prompt) (any, error) {
 	if prompt == nil {
 		return nil, noTerminal(ref)
 	}
 	for try := 1; try <= passphraseTries; try++ {
-		pass, err := prompt()
+		pass, err := askWithContext(ctx, prompt)
 		if err != nil {
 			zero(pass)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("cancelled while asking for the passphrase for %s: %w", ref, ctx.Err())
+			}
 			if errors.Is(err, ErrNoTerminal) {
 				return nil, noTerminal(ref)
 			}
@@ -237,8 +274,55 @@ func withPassphrase(ref string, data []byte, prompt Prompt) (any, error) {
 		if err == nil {
 			return raw, nil
 		}
+		if !errors.Is(err, x509.IncorrectPasswordError) {
+			return nil, fmt.Errorf("%s is encrypted in a way ccodolo cannot read (an unsupported cipher or key derivation): re-encrypt it with the default cipher using 'ssh-keygen -p -f <file>', or remove the passphrase", ref)
+		}
 	}
 	return nil, fmt.Errorf("the passphrase for %s was not accepted after %d tries: check it, or that the key file is not damaged", ref, passphraseTries)
+}
+
+// askWithContext runs prompt so that a cancelled ctx returns at once. The read
+// itself cannot be stopped from here, so it is left to finish in its own
+// goroutine, which clears whatever it gets. TerminalPrompt restores the
+// terminal itself when its context ends.
+func askWithContext(ctx context.Context, prompt Prompt) ([]byte, error) {
+	type result struct {
+		pass []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		p, err := prompt()
+		done <- result{p, err}
+	}()
+	select {
+	case r := <-done:
+		return r.pass, r.err
+	case <-ctx.Done():
+		go func() {
+			r := <-done
+			zero(r.pass)
+		}()
+		return nil, ctx.Err()
+	}
+}
+
+// knownLabels are the PEM labels that may be named in a message. A label comes
+// from the file, or from a 1Password field that may hold something else, so
+// any other label is not shown.
+var knownLabels = map[string]bool{
+	"CERTIFICATE": true, "TRUSTED CERTIFICATE": true, "X509 CRL": true,
+	"CERTIFICATE REQUEST": true, "NEW CERTIFICATE REQUEST": true,
+	"DH PARAMETERS": true, "DSA PRIVATE KEY": true, "DSA PARAMETERS": true,
+	"PGP PRIVATE KEY BLOCK": true, "PGP PUBLIC KEY BLOCK": true,
+	"SSH2 PUBLIC KEY": true, "SSH2 ENCRYPTED PRIVATE KEY": true,
+}
+
+func notPrivate(ref, label string) error {
+	if knownLabels[label] {
+		return fmt.Errorf("%s holds a %s block, not a private key ccodolo can read: use an OpenSSH, PKCS#1, SEC1 or PKCS#8 private key", ref, strings.ToLower(label))
+	}
+	return fmt.Errorf("%s holds a PEM block that is not a private key ccodolo can read: use an OpenSSH, PKCS#1, SEC1 or PKCS#8 private key", ref)
 }
 
 // finish checks the key's type and builds the Key.

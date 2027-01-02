@@ -94,7 +94,13 @@ func renderDockerfile(cfg *config.Config, helper bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return renderFrom(cfg, meta, resolved, helper)
+}
 
+// renderFrom renders the Dockerfile for an agent and a resolved tool set. It is
+// the seam that lets a test pass stand ins, so a golden file pins the template
+// and not the versions in the catalog.
+func renderFrom(cfg *config.Config, meta agent.Meta, resolved []tool.ResolvedTool, helper bool) (string, error) {
 	var toolLines []string
 	for _, rt := range resolved {
 		if len(rt.DockerLines) > 0 {

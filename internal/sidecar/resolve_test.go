@@ -37,7 +37,7 @@ func TestResolve(t *testing.T) {
 		{"go install, repository only", goInst, "example.com/gw", "example.com/gw:1.4.0", false, false, "no digest"},
 		{"go install, a tag", goInst, "example.com/gw:x", "example.com/gw:x", false, false, "cannot check"},
 		{"development, nothing set", devBuild, "", "ccodolo-git-gateway:dev", true, false, "none"},
-		{"development, repository only", devBuild, "example.com/gw", "example.com/gw:dev", true, false, "none"},
+		{"development, repository only", devBuild, "example.com/gw", "ccodolo-git-gateway:dev", true, false, "none"},
 		{"development, a tag", devBuild, "example.com/gw:x", "example.com/gw:x", false, false, "cannot check"},
 	}
 	for _, tc := range cases {
@@ -97,31 +97,52 @@ func TestSplit(t *testing.T) {
 	}
 }
 
-func TestCurrentIsDevelopmentWithoutVersion(t *testing.T) {
-	old := Version
-	t.Cleanup(func() { Version = old })
-	Version = "v3.1.0"
-	if got := Current().Version; got != "3.1.0" {
-		t.Errorf("a leading v should go: %q", got)
+func TestReleaseFrom(t *testing.T) {
+	d := map[string]string{GitGateway: dig, Proxy: ""}
+	cases := []struct {
+		name       string
+		ld, mainV  string
+		vcs        bool
+		want       string // the version, or "" for a development build
+		wantDigest bool
+	}{
+		{"release by ldflags", "1.4.0", "", true, "1.4.0", true},
+		{"release by ldflags with a v", "v1.4.0", "", false, "1.4.0", true},
+		{"dev with no build info", "dev", "", false, "", false},
+		{"empty with no build info", "", "(devel)", true, "", false},
+		{"snapshot", "0.9.2-SNAPSHOT-abc1234", "", true, "", false},
+		{"snapshot even without a revision", "0.9.2-SNAPSHOT-abc1234", "v0.9.2", false, "", false},
+		{"pseudo version", "dev", "v0.9.3-0.20260101000000-abcdef123456", false, "", false},
+		{"dirty", "dev", "v1.4.0+dirty", false, "", false},
+		{"release candidate", "1.4.0-rc1", "", false, "", false},
+		{"go install", "dev", "v1.4.0", false, "1.4.0", true},
+		{"go install with an empty ldflags version", "", "v1.4.0", false, "1.4.0", true},
+		{"clean checkout of a tag records its revision", "dev", "v1.4.0", true, "", false},
 	}
-	Version = "dev"
-	// go test builds are "(devel)", so this is a development build.
-	if got := Current().Version; got != "" {
-		t.Errorf("dev should be a development build, got %q", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := releaseFrom(tc.ld, tc.mainV, tc.vcs, d)
+			if got.Version != tc.want {
+				t.Fatalf("version %q, want %q", got.Version, tc.want)
+			}
+			if _, has := got.Digests[GitGateway]; has != tc.wantDigest {
+				t.Errorf("digest present = %v, want %v", has, tc.wantDigest)
+			}
+			if _, has := got.Digests[Proxy]; has {
+				t.Error("an empty digest must not be recorded")
+			}
+		})
 	}
 }
 
-func TestReleaseVersionPattern(t *testing.T) {
-	for v, want := range map[string]bool{
-		"v1.4.0":                               true,
-		"(devel)":                              false,
-		"":                                     false,
-		"v1.4.1-0.20260101000000-abcdef123456": false,
-		"v1.4.0+dirty":                         false,
-		"v1.4.0-rc1":                           false,
-	} {
-		if releaseVersion.MatchString(v) != want {
-			t.Errorf("%q: want %v", v, want)
-		}
+func TestDevelopmentBuildIgnoresConfiguredRepository(t *testing.T) {
+	got, err := ResolveFor(devBuild, "registry.example.com:5000/mirror/ccodolo-proxy", Proxy)
+	if err != nil || got.Image != "ccodolo-proxy:dev" || !got.Local {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	// A tag or digest is still used exactly, and may be pulled.
+	got, _ = ResolveFor(devBuild, "registry.example.com/x:3", Proxy)
+	if got.Image != "registry.example.com/x:3" || got.Local {
+		t.Errorf("got %+v", got)
 	}
 }

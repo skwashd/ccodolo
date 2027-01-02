@@ -6,28 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/skwashd/ccodolo/internal/config"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files in testdata/")
-
-// goldenConfigs are the configs whose Dockerfile and image tag must not
-// change while no sidecar section is on. Rule 1 of plans/network-and-git: the
-// default is byte for byte what it was. A change to the template, the
-// dotfiles or the scripts rotates these on purpose, and says so in its commit
-// message.
-var goldenConfigs = map[string]*config.Config{
-	"default": {Agent: "claude"},
-	"tools": {
-		Agent: "opencode",
-		Tools: map[string]string{"python": "", "uv": ""},
-		Build: config.BuildConfig{
-			RootSteps:   []string{"RUN echo root"},
-			CustomSteps: []string{"RUN echo custom"},
-		},
-	},
-}
 
 func checkGolden(t *testing.T, name, got string) {
 	t.Helper()
@@ -50,7 +31,7 @@ func checkGolden(t *testing.T, name, got string) {
 func TestGoldenDefaultDockerfileAndTag(t *testing.T) {
 	for name, cfg := range goldenConfigs {
 		t.Run(name, func(t *testing.T) {
-			df, err := RenderDockerfile(cfg)
+			df, err := renderFrom(cfg, standInAgent, standInTools, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -63,8 +44,21 @@ func TestGoldenDefaultDockerfileAndTag(t *testing.T) {
 	}
 }
 
+// RenderDockerfile, which takes the real catalog, is the stand in render with
+// the real agent and tools: no helper lines appear for a config with no section.
+func TestRenderDockerfileHasNoHelperByDefault(t *testing.T) {
+	df, err := RenderDockerfile(goldenConfigs["default"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(df, "ccodolo-agent") || strings.Contains(df, "CCODOLO_LIFELINE") {
+		t.Error("the default Dockerfile must not mention the helper")
+	}
+}
+
 func TestHelperDockerfileInstallsAgentAndLifeline(t *testing.T) {
-	df, err := RenderDockerfileWithHelper(goldenConfigs["default"])
+	cfg := goldenConfigs["default"]
+	df, err := renderFrom(cfg, standInAgent, standInTools, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +79,7 @@ func TestHelperDockerfileInstallsAgentAndLifeline(t *testing.T) {
 		}
 	}
 	// Everything else is the default Dockerfile, line for line.
-	def, _ := RenderDockerfile(goldenConfigs["default"])
+	def, _ := renderFrom(cfg, standInAgent, standInTools, false)
 	var kept []string
 	for _, l := range strings.Split(df, "\n") {
 		if strings.Contains(l, "ccodolo-agent") || strings.Contains(l, "CCODOLO_HELD") ||
@@ -102,7 +96,7 @@ func TestHelperDockerfileInstallsAgentAndLifeline(t *testing.T) {
 func TestHelperContentsChangeTheTag(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ccodolo-agent")
-	df, _ := RenderDockerfileWithHelper(goldenConfigs["default"])
+	df, _ := renderFrom(goldenConfigs["default"], standInAgent, standInTools, true)
 	tags := map[string]bool{}
 	for _, content := range []string{"one", "two"} {
 		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
@@ -113,7 +107,7 @@ func TestHelperContentsChangeTheTag(t *testing.T) {
 	if len(tags) != 2 {
 		t.Error("another helper must give another tag")
 	}
-	def, _ := RenderDockerfile(goldenConfigs["default"])
+	def, _ := renderFrom(goldenConfigs["default"], standInAgent, standInTools, false)
 	if tags[ImageTag("p", "claude", def, nil)] {
 		t.Error("the default tag must differ from a helper tag")
 	}

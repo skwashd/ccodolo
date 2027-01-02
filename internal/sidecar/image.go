@@ -47,9 +47,9 @@ func OSExec(binary string, args []string, stdout, stderr io.Writer) error {
 	return cmd.Run()
 }
 
-// inspectArgs, pullArgs and exportArgs build the argv after the binary. Docker
-// and Apple's container take the same tokens for all three, and the function
-// takes the binary so that a divergence lands in one place.
+// inspectArgs, pullArgs and exportArgs build the argv after the binary. The
+// binary is a parameter so that a divergence between the runtimes lands in one
+// place.
 func inspectArgs(_ string, image string) []string {
 	return []string{"image", "inspect", image}
 }
@@ -58,8 +58,22 @@ func pullArgs(_ string, image string) []string {
 	return []string{"image", "pull", image}
 }
 
-func exportArgs(_ string, image string) []string {
-	return []string{"run", "--rm", "--entrypoint", HelperPath, image, "export"}
+// exportArgs runs an image that ccodolo cannot check only to print one file, so
+// it takes away everything that run does not need. The image was pulled and
+// checked by Ensure just before, so Docker is told not to pull again, which
+// would otherwise reach a registry on a missing tag. Apple's container takes
+// only --cap-drop among these: it is the one flag that internal/docker also
+// uses for that runtime, and each container there is a VM of its own.
+func exportArgs(binary string, image string) []string {
+	args := []string{"run", "--rm", "--cap-drop", "ALL"}
+	if binary != "container" {
+		args = append(args,
+			"--pull", "never",
+			"--network", "none",
+			"--security-opt", "no-new-privileges",
+			"--read-only")
+	}
+	return append(args, "--entrypoint", HelperPath, image, "export")
 }
 
 // Present reports whether the image is in the local store.

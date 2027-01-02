@@ -72,34 +72,15 @@ RUN sh -c "$(curl -fsSL https://github.com/deluan/zsh-in-docker/releases/downloa
 # ── Bundled dev tools ────────────────────────────────
 USER root
 
-# Tool: nodejs (26-slim)
+# Tool: nodejs (0.0.1-slim)
 
-COPY --from=docker.io/library/node:26-slim /usr/local/bin/node /usr/local/bin/node
-
-COPY --from=docker.io/library/node:26-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
-
-RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+COPY --from=registry.invalid/node:0.0.1-slim /usr/local/bin/node /usr/local/bin/node
 
 
 
-# Tool: python (3.15-slim)
+# Tool: exampletool (0.0.2)
 
-COPY --from=docker.io/library/python:3.15-slim /usr/local/lib/python3.15 /usr/local/lib/python3.15
-
-COPY --from=docker.io/library/python:3.15-slim /usr/local/lib/libpython3.15.so* /usr/local/lib/
-
-COPY --from=docker.io/library/python:3.15-slim /usr/local/bin/python3* /usr/local/bin/
-
-COPY --from=docker.io/library/python:3.15-slim /usr/local/bin/pip* /usr/local/bin/
-
-RUN ln -sf /usr/local/bin/python3 /usr/local/bin/python && ldconfig
-
-
-
-# Tool: uv (0.14.0-trixie)
-
-COPY --from=ghcr.io/astral-sh/uv:0.14.0-trixie /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/
+RUN echo install exampletool 0.0.2
 
 
 
@@ -130,6 +111,18 @@ RUN printf '%s\n' \
     > /usr/local/bin/ccodolo-startup \
  && chmod 0755 /usr/local/bin/ccodolo-startup
 
+# Startup hook: exampletool (0.0.2)
+RUN mkdir -p /etc/ccodolo/startup.d \
+ && printf '%s\n' \
+    '# ccodolo startup hook: exampletool' \
+    'for __v in EXAMPLE_TOKEN; do' \
+    '    eval "__val=\${$__v:-}"' \
+    '    [ -n "$__val" ] || { echo "skipping exampletool hook: $__v not set"; exit 0; }' \
+    'done' \
+    'printf '\''%s\n'\'' "$EXAMPLE_TOKEN" | exampletool login' \
+    > /etc/ccodolo/startup.d/01-exampletool.sh \
+ && chmod 0755 /etc/ccodolo/startup.d/01-exampletool.sh
+
 
 # ── npm config & agent installation ─────────────────
 USER coder
@@ -137,7 +130,7 @@ USER coder
 # npm global config
 RUN printf 'prefix=/home/coder/.local/\ncache=/home/coder/.npm\nglobal=true\n' > ~/.npmrc
 
-RUN npm install -g opencode-ai@v1.19.6 && node "$(npm root -g)/opencode-ai/postinstall.mjs" && "$(npm root -g)/opencode-ai/bin/opencode.exe" --version
+RUN npm install -g example-agent@0.0.1
 
 # ── Squash into single layer ─────────────────────────
 FROM scratch
@@ -152,9 +145,15 @@ ENV SAVEHIST=100000
 ENV LANG=en_US.UTF-8
 ENV LANGUAGE=en_US:en
 
-ENV PATH="/home/coder/.local/bin:$PATH"
+ENV EXAMPLE_TOOL_HOME="/opt/exampletool"
+
+ENV PATH="/usr/local/node/bin:/home/coder/.local/bin:$PATH"
+
+ENV EXAMPLE_FLAG=1
+
+ENV EXAMPLE_HOME=/home/coder/.example
 
 
 USER coder
 WORKDIR /workspace
-ENTRYPOINT ["/usr/local/bin/ccodolo-startup","opencode","--yolo"]
+ENTRYPOINT ["/usr/local/bin/ccodolo-startup","example-agent","--yes"]

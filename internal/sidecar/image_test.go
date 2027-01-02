@@ -40,7 +40,7 @@ func (f *fake) exec(binary string, args []string, stdout, stderr io.Writer) erro
 		}
 		f.present[image] = true
 	case args[0] == "run":
-		_, _ = stdout.Write(f.export[args[4]])
+		_, _ = stdout.Write(f.export[args[len(args)-2]])
 	}
 	return nil
 }
@@ -53,7 +53,7 @@ func (f *fake) engine(binary string) Engine {
 	return Engine{Binary: binary, Exec: f.exec}
 }
 
-func TestArgvIsTheSameOnBothRuntimes(t *testing.T) {
+func TestArgv(t *testing.T) {
 	for _, bin := range []string{"docker", "container"} {
 		if got := inspectArgs(bin, "img"); !reflect.DeepEqual(got, []string{"image", "inspect", "img"}) {
 			t.Errorf("%s inspect: %v", bin, got)
@@ -61,7 +61,11 @@ func TestArgvIsTheSameOnBothRuntimes(t *testing.T) {
 		if got := pullArgs(bin, "img"); !reflect.DeepEqual(got, []string{"image", "pull", "img"}) {
 			t.Errorf("%s pull: %v", bin, got)
 		}
-		want := []string{"run", "--rm", "--entrypoint", "/ccodolo-agent", "img", "export"}
+		want := []string{"run", "--rm", "--cap-drop", "ALL", "--pull", "never", "--network", "none",
+			"--security-opt", "no-new-privileges", "--read-only", "--entrypoint", "/ccodolo-agent", "img", "export"}
+		if bin == "container" {
+			want = []string{"run", "--rm", "--cap-drop", "ALL", "--entrypoint", "/ccodolo-agent", "img", "export"}
+		}
 		if got := exportArgs(bin, "img"); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s export: %v", bin, got)
 		}

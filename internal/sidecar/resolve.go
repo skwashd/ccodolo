@@ -46,31 +46,56 @@ var (
 	ProxyDigest      string
 )
 
-// releaseVersion is a module version that names a release. A build from a
-// checkout has "(devel)" or a pseudo version with +dirty, and is not one.
-var releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+// releaseVersion is the form of a release: 1.4.0, with or without a leading v.
+// goreleaser stamps it without one, and a module version has one. A snapshot
+// (0.9.2-SNAPSHOT-abc1234), a pseudo version, +dirty and "(devel)" are none of
+// them.
+var releaseVersion = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
 
-// Current returns the release of this binary. A version from -ldflags wins.
-// Without it, the module version of a go install build is used, and a build
-// from a checkout, which has none, is a development build.
+// Current returns the release of this binary.
 func Current() Release {
-	r := Release{Version: strings.TrimPrefix(Version, "v")}
-	if r.Version == "dev" {
-		r.Version = ""
-	}
-	if r.Version == "" {
-		if info, ok := debug.ReadBuildInfo(); ok {
-			if v := info.Main.Version; releaseVersion.MatchString(v) {
-				r.Version = strings.TrimPrefix(v, "v")
+	var mainVersion string
+	var vcs bool
+	if info, ok := debug.ReadBuildInfo(); ok {
+		mainVersion = info.Main.Version
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" {
+				vcs = true
 			}
 		}
 	}
-	r.Digests = map[string]string{}
-	if GitGatewayDigest != "" {
-		r.Digests[GitGateway] = GitGatewayDigest
+	return releaseFrom(Version, mainVersion, vcs, map[string]string{
+		GitGateway: GitGatewayDigest,
+		Proxy:      ProxyDigest,
+	})
+}
+
+// releaseFrom decides what a build is, from the version that -ldflags set, the
+// module version in its build info, and whether the build info records a
+// version control revision. It is pure.
+//
+// Only a plain release version counts: from -ldflags, which is a release
+// build, or from the build info of a build with no revision, which is what
+// go install module@version gives. Go also stamps a plain vX.Y.Z on a build
+// from a clean checkout of a tag, but that build records the revision, so it is
+// a development build. So is anything else, such as a snapshot.
+func releaseFrom(ldflagsVersion, mainVersion string, vcs bool, digests map[string]string) Release {
+	r := Release{Digests: map[string]string{}}
+	switch {
+	case releaseVersion.MatchString(ldflagsVersion):
+		r.Version = strings.TrimPrefix(ldflagsVersion, "v")
+	case ldflagsVersion == "" || ldflagsVersion == "dev":
+		if !vcs && releaseVersion.MatchString(mainVersion) {
+			r.Version = strings.TrimPrefix(mainVersion, "v")
+		}
 	}
-	if ProxyDigest != "" {
-		r.Digests[Proxy] = ProxyDigest
+	if r.Version == "" {
+		return r
+	}
+	for name, d := range digests {
+		if d != "" {
+			r.Digests[name] = d
+		}
 	}
 	return r
 }
@@ -117,18 +142,15 @@ func ResolveFor(rel Release, configured, name string) (Ref, error) {
 	switch {
 	case rel.Version == "":
 		// A development build never pulls: the image is the one that
-		// scripts/build-sidecars.sh made.
-		local := repo
-		if configured == "" {
-			local = name
-		}
-		return Ref{Image: local + ":" + DevTag, Local: true}, nil
+		// scripts/build-sidecars.sh made, under its short local name, whatever
+		// repository is configured.
+		return Ref{Image: name + ":" + DevTag, Local: true}, nil
 	case rel.Digests[name] != "":
 		return Ref{Image: repo + ":" + rel.Version + "@" + rel.Digests[name], Checked: true}, nil
 	default:
 		return Ref{
 			Image:  repo + ":" + rel.Version,
-			Notice: fmt.Sprintf("Using %s: this build of ccodolo has no digest to check it against.", repo+":"+rel.Version),
+			Notice: fmt.Sprintf("Using %s: this build of ccodolo has no digest, so it did not check that the image is the one released with this version.", repo+":"+rel.Version),
 		}, nil
 	}
 }

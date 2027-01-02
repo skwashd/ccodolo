@@ -49,6 +49,7 @@ ccodolo/
 │   ├── sidecar/
 │   │   ├── resolve.go               # Resolve: which sidecar image a launch uses (release, go install, development build)
 │   │   └── image.go                 # Pull, label check and helper export through the Exec seam, argv in pure functions; the cache by image ID
+│   ├── ctlsock/                     # Control socket of a sidecar: Serve takes one JSON document, Send is the `load` client. Knows nothing of what the document means
 │   ├── dashboard/                   # `ccodolo dashboard` TUI (bubbletea)
 │   │   ├── dashboard.go             # Run(), backend detection
 │   │   ├── sources.go               # Stats/events feeds per backend, pause while attached
@@ -61,7 +62,8 @@ ccodolo/
 │   │   ├── build.go                 # Image build orchestration, build-context staging
 │   │   ├── build_test.go
 │   │   ├── dockerfile.go            # Dockerfile template rendering
-│   │   ├── golden_test.go           # Golden Dockerfile and tag of the default image (testdata/), and the helper variant
+│   │   ├── golden_test.go           # Golden Dockerfile and tag with no section on (testdata/), and the helper variant
+│   │   ├── standin_test.go          # Made up agent and tools that the goldens render from, so a catalog bump does not change them
 │   │   ├── dockerfile_test.go
 │   │   ├── exec_unix.go             # execCLI: replace the process via execve (see Architecture Notes)
 │   │   ├── exec_windows.go          # execCLI: child process with inherited console (no execve on Windows)
@@ -99,6 +101,9 @@ ccodolo/
 │   │   ├── opencodetext.go          # Raw-text rules for OpenCode config files: {env:} and {file:} substitution
 │   │   ├── codex.go                 # mcp_servers and plugins in config.toml, -c overrides for repository servers and plugins
 │   │   └── testdata/                # Golden files: args and file contents per case
+│   ├── gitgateway/                  # The git gateway: token line, SSH server, command parser (fuzzed), repository rules, upstream relay, public check, lifeline, log. known_hosts.txt holds the shipped forge keys and where each came from. Tests use an in process forge and real git
+│   ├── gitrules/                    # Standard library only: Access, KnownForge, NormalizeRepository, CheckRepository. internal/config and the gateway both call it
+│   ├── gitwire/                     # Standard library only: the `load` document and reply, ports, the socket path, the token line format
 │   ├── fsutil/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
 │   │   ├── copy_test.go
@@ -146,6 +151,8 @@ ccodolo/
 │       ├── git.go                   # exec-based git helpers
 │       ├── version_test.go
 │       └── rewrite_test.go
+├── sidecar/
+│   └── git-gateway/main.go          # ccodolo-git-gateway: `serve` and `load`. The logic is in internal/gitgateway
 ├── embedded/
 │   ├── embed.go                     # go:embed directives
 │   ├── Dockerfile.tmpl              # Templatized Dockerfile

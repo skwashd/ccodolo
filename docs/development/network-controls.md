@@ -127,14 +127,15 @@ proxy_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-proxy"
 gateway_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-git-gateway"
 ```
 
-- **No tag or digest:** ccodolo adds the tag for its own version and checks the
-  digest that it was released with. A mirror that copies images keeps the digest,
-  so this proves that it is the same image.
-  A `go install` build has a version but no digest. It uses the version tag and
-  says that the digest was not checked. A build from a checkout is a development
-  build: it uses `ccodolo-git-gateway:dev` and `ccodolo-proxy:dev` from the local
+- **No tag or digest:** ccodolo adds the tag for its own version. A release checks
+  the digest that it was built with, and a mirror that copies images keeps the
+  digest, so this proves that it is the same image. A build with no digest, such
+  as a `go install` build, uses the version tag and says once that it did not
+  check. A build from a checkout, even from a clean tag, or a snapshot, is a
+  development build: whatever the key names, it uses `ccodolo-git-gateway:dev` and `ccodolo-proxy:dev` from the local
   image store, never pulls, and names `scripts/build-sidecars.sh` when one is
-  missing.
+  missing. The export step runs with no network and no capabilities, because the
+  image is not one that ccodolo can check.
 - **A tag or digest:** ccodolo uses exactly that. This is for an image that you
   rebuilt or scanned and signed again. ccodolo cannot check its contents, and says
   so at launch. A label on the image has to name an interface version that this
@@ -546,6 +547,17 @@ host_key = "ssh-ed25519 AAAA..."
 - **HTTPS remotes** get the same rules when `[network]` is on too. The decision
   service applies it, and otherwise the agent could change protocol to get round it.
 
+### The Gateway Program
+
+The program is `sidecar/git-gateway`, and the logic is in `internal/gitgateway`. Its pieces:
+
+- **Start.** `ccodolo-git-gateway serve` opens the control socket at `/run/ccodolo/gateway.sock` and listens on nothing else. `load` reads one JSON document from standard input (`gitwire.LoadRequest`) and prints the reply (`gitwire.LoadReply`). The socket takes one document: a second is refused, and a document that is refused stops the gateway. Then it listens on 2222 (SSH) and 7000 (the lifeline). The socket code is `internal/ctlsock`, with nothing in it about git, so the proxy sidecar can use it.
+- **Two waits.** Without settings, the gateway stops after two minutes. After them, it stops after two minutes without a lifeline, and when the first lifeline closes. A second lifeline connection is closed at once.
+- **The token line** is `<token> <host> <port>\n`, at most 512 bytes in five seconds, read a byte at a time so nothing of the handshake is taken. A bad line or token closes the connection at once, both ways. The host `ccodolo-sign.invalid` is refused until signing is built.
+- **The command** is parsed by `gitgateway.ParseCommand`, which takes only the exact forms git writes, and is fuzzed. The gateway sends the forge a command that `UpstreamCommand` builds from the parsed parts, and never the client's string.
+- **Host keys.** A host that has `host_key` is checked against it alone. A known forge without one is checked against `internal/gitgateway/known_hosts.txt`, which says where each key came from. The shared rule is in `internal/gitrules`, which `internal/config` also calls. A test checks that the forges in the file are the ones `config.KnownForge` names.
+- **Names on other hosts.** A host that is not a known forge compares the path exactly, so `ssh://git@host/owner/repo` (a leading slash) does not match `owner/repo`. Use the `git@host:owner/repo` form for such a host.
+
 With `[network]`, an SSH config that skips the gateway has no route out, so it fails.
 
 The base image has no SSH client, so ccodolo adds `openssh-client` when `[git]` is on.
@@ -633,7 +645,7 @@ use the forge's branch rules.
   it does for `[secrets]`.
 - A path is read on the host, and a path that ends in `.pub` is refused. If the key has a
   passphrase, ccodolo asks for it without echo, three times at most, and stops when it
-  has no terminal. The gateway gets the key with the passphrase removed.
+  has no terminal or on Ctrl+C. Only a wrong passphrase is tried again. The gateway gets the key with the passphrase removed.
 - Any of OpenSSH, PKCS#1, SEC1 and PKCS#8 text is read. `internal/gitkey` turns it into one
   format, an unencrypted OpenSSH private key, so the gateway reads only that one. Ed25519,
   ECDSA and RSA work. A PKCS#8 key with a passphrase is refused. 1Password gives PKCS#8
