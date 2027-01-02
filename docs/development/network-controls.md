@@ -619,7 +619,13 @@ use the forge's branch rules.
 
 - `op://...` needs the 1Password build. 1Password asks for approval at launch, as
   it does for `[secrets]`.
-- A path is read on the host. If the key has a passphrase, ccodolo asks for it.
+- A path is read on the host, and a path that ends in `.pub` is refused. If the key has a
+  passphrase, ccodolo asks for it without echo, three times at most, and stops when it
+  has no terminal. The gateway gets the key with the passphrase removed.
+- Any of OpenSSH, PKCS#1, SEC1 and PKCS#8 text is read. `internal/gitkey` turns it into one
+  format, an unencrypted OpenSSH private key, so the gateway reads only that one. Ed25519,
+  ECDSA and RSA work. A PKCS#8 key with a passphrase is refused. 1Password gives PKCS#8
+  unless the reference ends in `?ssh-format=openssh`, and either works.
 - A hardware key, such as a `sk-` key or one in the Secure Enclave, cannot be
   exported. It stops the launch with a message that says so.
 

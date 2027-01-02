@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1password/onepassword-sdk-go"
 )
@@ -19,6 +20,18 @@ type fakeReader struct {
 	gotEnvID *string
 	resp     onepassword.GetVariablesResponse
 	err      error
+
+	// For Resolve.
+	gotRef   *string
+	secret   string
+	secretEr error
+}
+
+func (f fakeReader) Resolve(_ context.Context, ref string) (string, error) {
+	if f.gotRef != nil {
+		*f.gotRef = ref
+	}
+	return f.secret, f.secretEr
 }
 
 func (f fakeReader) GetVariables(_ context.Context, environmentID string) (onepassword.GetVariablesResponse, error) {
@@ -241,5 +254,85 @@ func TestConnectCheckedOpensAfterCheck(t *testing.T) {
 	}
 	if gotAccount != "work" || got == nil {
 		t.Errorf("opened for account %q, reader %v", gotAccount, got)
+	}
+}
+
+func TestOnePasswordResolveSecret(t *testing.T) {
+	var gotAccount, gotRef string
+	p := onePassword{
+		getenv: envWith("work"),
+		connect: func(_ context.Context, account string) (environmentReader, error) {
+			gotAccount = account
+			return fakeReader{gotRef: &gotRef, secret: "the key"}, nil
+		},
+	}
+	ref := "op://Private/GitHub/private key?ssh-format=openssh"
+	got, err := p.ResolveSecret(context.Background(), ref)
+	if err != nil || got != "the key" {
+		t.Fatalf("ResolveSecret = %q, %v", got, err)
+	}
+	if gotAccount != "work" || gotRef != ref {
+		t.Errorf("connected as %q for %q, want work for %q", gotAccount, gotRef, ref)
+	}
+}
+
+func TestOnePasswordResolveSecretRefusalsNeverConnect(t *testing.T) {
+	connect := func(context.Context, string) (environmentReader, error) {
+		t.Error("connect called")
+		return nil, errors.New("unreachable")
+	}
+	t.Run("not an op ref", func(t *testing.T) {
+		p := onePassword{getenv: envWith("work"), connect: connect}
+		if _, err := p.ResolveSecret(context.Background(), "abc123"); err == nil {
+			t.Error("expected an error")
+		}
+	})
+	t.Run("no account", func(t *testing.T) {
+		p := onePassword{getenv: envWith(""), connect: connect}
+		_, err := p.ResolveSecret(context.Background(), "op://v/i/f")
+		if err == nil || !strings.Contains(err.Error(), "OP_ACCOUNT") {
+			t.Errorf("error = %v, want one naming OP_ACCOUNT", err)
+		}
+	})
+}
+
+func TestOnePasswordResolveSecretErrors(t *testing.T) {
+	t.Run("connect failure is explained", func(t *testing.T) {
+		p := onePassword{getenv: envWith("work"), connect: func(context.Context, string) (environmentReader, error) {
+			return nil, errors.New("1Password desktop application not found")
+		}}
+		_, err := p.ResolveSecret(context.Background(), "op://v/i/f")
+		if err == nil || !strings.Contains(err.Error(), "the 1Password desktop app was not found") {
+			t.Errorf("error = %v, want the explained message", err)
+		}
+	})
+	t.Run("an item that is not there", func(t *testing.T) {
+		missing := errors.New("error resolving secret reference: item not found")
+		p := onePassword{getenv: envWith("work"), connect: func(context.Context, string) (environmentReader, error) {
+			return fakeReader{secretEr: missing}, nil
+		}}
+		_, err := p.ResolveSecret(context.Background(), "op://v/i/f")
+		if !errors.Is(err, missing) {
+			t.Errorf("error = %v, want the SDK's error", err)
+		}
+	})
+}
+
+// A timeout comes from Resolve's wait, as for Fetch.
+func TestOnePasswordResolveSecretTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	useProviders(t, nil, map[string]Provider{"1password": onePassword{
+		getenv: envWith("work"),
+		connect: func(context.Context, string) (environmentReader, error) {
+			<-release
+			return nil, errors.New("unreachable")
+		},
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := ResolveSecret(ctx, "1password", "op://v/i/f")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("error = %v, want a timeout", err)
 	}
 }

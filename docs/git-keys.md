@@ -99,6 +99,21 @@ ccodolo stops with a message that names the key and the fix when:
 
 A host key for an unknown forge is checked at launch, in a later release.
 
+## Key Forms
+
+`key` and `signing_key` take one of two forms.
+
+- **A file.** A path that is absolute or starts with `~/`. ccodolo reads it on the host. It refuses a directory, and a file over 1 MB.
+- **A 1Password reference.** `op://<vault>/<item>/private key`. It needs the `ccodolo-1password` build, and `OP_ACCOUNT` set to your account name. 1Password asks you to approve it at launch, as it does for [secrets](secrets.md). A default build stops with `install the ccodolo-1password build` before it builds an image.
+
+ccodolo reads OpenSSH, PKCS#1, SEC1 and PKCS#8 private keys, as Ed25519, ECDSA or RSA. 1Password gives a PKCS#8 key unless the reference ends in `?ssh-format=openssh`. Either works, so you do not need to add it.
+
+- **Name the private file.** A path that ends in `.pub` is refused, and so is a file that holds a public key. Drop the ending: `~/.ssh/id_ed25519`, not `~/.ssh/id_ed25519.pub`.
+- **A passphrase.** If the key has one, ccodolo asks for it on the terminal without showing it, three times at most. With no terminal, it stops. The passphrase is removed in memory. ccodolo does not write the key anywhere. A PKCS#8 key with a passphrase is refused: use an OpenSSH key, or run `ssh-keygen -p` to change it.
+- **Hardware keys.** A key that lives on a security key (a `sk-` key) or in the Secure Enclave cannot be exported, so ccodolo cannot use it. Make a software key for the agent. A separate key for the agent also limits what a leak costs.
+
+ccodolo's messages about a key name the path or the reference and say what to do. They never show the key or what a parser said about it.
+
 ## What the Agent Can Do With a Repository
 
 One rule decides, for SSH now and for HTTPS later:
@@ -169,5 +184,5 @@ list the same hosts once launching is built.
 
 ## Not in This Version
 
-Reading the key, starting the gateway, signing, and a setup screen are not
-built. A launch with `[git]` on stops until they are.
+Starting the gateway, sending it the key, signing, and a setup screen are not
+built. ccodolo can read a key, but nothing calls that code yet. A launch with `[git]` on stops until they are.

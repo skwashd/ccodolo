@@ -104,8 +104,15 @@ ccodolo/
 │   │   ├── setup.go                 # Agent-specific JSON config (copilot/kiro)
 │   │   └── setup_test.go
 │   ├── doccheck/                   # Tests only: config keys, toml blocks, links between pages, and the merge, agent support and account connector tables of the docs against the code
+│   ├── gitkey/
+│   │   ├── key.go                   # Key: a private key in memory that prints only its fingerprint
+│   │   ├── load.go                  # Load (file or op://, passphrase, one normalised format), CheckBuild
+│   │   ├── prompt.go                # TerminalPrompt: passphrase without echo, stops when there is no terminal
+│   │   └── *_test.go                # Test keys are made in the tests; nothing is kept in testdata
 │   ├── secrets/
 │   │   ├── secrets.go               # Provider interface, registry, known providers, spec parsing
+│   │   ├── secret.go                # SecretResolver (optional) and ResolveSecret: read one op:// secret, with the same timeout and Ctrl+C wait
+│   │   ├── secret_test.go
 │   │   ├── secrets_test.go
 │   │   ├── inject.go                # Resolve (fetch with timeout/cancel), name and conflict checks
 │   │   ├── inject_test.go

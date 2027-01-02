@@ -34,6 +34,22 @@ Do not add other entitlements (above all not `allow-dyld-environment-variables`)
 
 The SDK picks the library path itself (`find1PasswordLibPath`), so the candidate list mirrors it: recheck it when the SDK is upgraded.
 
+## Reading One Secret
+
+A provider can also read one secret by reference. `secrets.SecretResolver` is an optional interface beside `Provider`, with `ResolveSecret(ctx, ref) (string, error)`, and `secrets.ResolveSecret(ctx, provider, ref)` calls it with the same wait as `Resolve`: a timeout or Ctrl+C ends it even when the provider is stuck on an approval prompt. A build without the provider gives the `Lookup` error that names the build to install.
+
+The 1Password provider reads an `op://vault/item/field` reference through the same desktop app client as `Fetch`, so the macOS library check still runs before the client opens. The account is `OP_ACCOUNT`. The SDK returns a string, so the value cannot be cleared from memory. `internal/gitkey` uses this to read an SSH key for `[git]`.
+
+### Checking a Real SSH Key
+
+The tests use a fake client. Reading a key from a real 1Password account is not tested, and a person has to check it. You need the 1Password desktop app, signed in, with Settings, Developer, Integrate with 1Password SDKs turned on, and an SSH Key item.
+
+1. On Linux, run the test below as it is. On macOS, an unsigned test binary is refused by the library check, so check a signed `ccodolo-1password` release build once task 06 launches the gateway.
+2. Run `OP_ACCOUNT=<account name> go test -tags secrets_1password ./internal/gitkey -run TestLoadRealOnePassword -v` with `CCODOLO_TEST_OP_KEY="op://<vault>/<item>/private key"` set. The test is skipped without that variable.
+3. Expect 1Password to ask for approval, then the test to print the key type and the SHA256 fingerprint. Never the key. Compare the fingerprint with the one the item shows.
+4. Run it again with `?ssh-format=openssh` on the end of the reference. The fingerprint must be the same.
+5. Point it at a login item's password field. Expect "not a private key file" and no part of the value.
+
 ## How Secret Values Travel
 
 Secret values travel in one way only: `docker.Run` adds them to the environment handed to the runtime CLI (`execCLI`'s `extraEnv`, merged by `mergeEnv`) and `runArgs` emits a bare `-e NAME`. `runArgs` is given names, never values, so a value cannot reach argv.
