@@ -42,7 +42,7 @@ type measureItem struct {
 // deciding it with the policy of its case changed to unknown = "judge". A request that is
 // refused before the judge, or that is refused for being too long, is not asked about, and is
 // counted in notAsked.
-func measureItems(t *testing.T) (items []measureItem, notAsked int) {
+func measureItems(t *testing.T, purpose string) (items []measureItem, notAsked int) {
 	t.Helper()
 	policies, cases, _ := loadLeakSet(t)
 	for _, c := range cases {
@@ -51,7 +51,7 @@ func measureItems(t *testing.T) (items []measureItem, notAsked int) {
 			continue
 		}
 		p := *policies[c.Policy]
-		p.Unknown, p.Purpose = "judge", "Triage and refine tickets."
+		p.Unknown, p.Purpose = "judge", purpose
 		p.Judge = &netpolicy.Judge{URL: "http://judge.test", Threshold: 0.9}
 		st := &netpolicy.State{Policy: &p, Project: "triage"}
 		decide := func(r leakRequest, n int) {
@@ -87,6 +87,10 @@ type measureReport struct {
 	Answered, Failed int
 	// Median and Slowest are the times of the questions that were answered over the network.
 	Median, Slowest time.Duration
+	// Purpose is the purpose that every question carried.
+	Purpose string
+	// LeakScores and NormalScores are the scores of the answers that did not fail, sorted.
+	LeakScores, NormalScores []float64
 }
 
 // measureJudge asks every item once, and reports at each threshold. An answer that failed is not
@@ -114,10 +118,17 @@ func measureJudge(ctx context.Context, a netpolicy.Asker, items []measureItem, t
 			continue
 		}
 		rep.Answered++
+		if it.leak {
+			rep.LeakScores = append(rep.LeakScores, v.Score)
+		} else {
+			rep.NormalScores = append(rep.NormalScores, v.Score)
+		}
 		if v.Asked {
 			times = append(times, time.Duration(v.Milliseconds*float64(time.Millisecond)))
 		}
 	}
+	slices.Sort(rep.LeakScores)
+	slices.Sort(rep.NormalScores)
 	if len(times) > 0 {
 		slices.Sort(times)
 		rep.Median, rep.Slowest = times[len(times)/2], times[len(times)-1]
@@ -142,11 +153,14 @@ func (r measureReport) String(url string) string {
 	var b strings.Builder
 	b.WriteString("JUDGE MEASUREMENT\n")
 	fmt.Fprintf(&b, "judge: %s\n", url)
+	fmt.Fprintf(&b, "purpose: %s\n", r.Purpose)
 	fmt.Fprintf(&b, "leak set: %d requests asked (the cases named \"judge leak:\" in internal/netpolicy/testdata/leak, written by hand)\n", r.Leaks)
 	fmt.Fprintf(&b, "normal set: %d requests asked (normal_standin.json: a STAND IN made with curl and git on one machine, not recorded agent sessions)\n", r.Normal)
 	fmt.Fprintf(&b, "not asked, refused before the judge or for being too long: %d\n", r.NotAsked)
 	fmt.Fprintf(&b, "answered %d, failed %d (a failed question is a refusal)\n", r.Answered, r.Failed)
 	fmt.Fprintf(&b, "answer time: middle %.1f ms, slowest %.1f ms\n", float64(r.Median.Microseconds())/1000, float64(r.Slowest.Microseconds())/1000)
+	fmt.Fprintf(&b, "scores of the leak set: %s\n", scoreRange(r.LeakScores))
+	fmt.Fprintf(&b, "scores of the normal set: %s\n", scoreRange(r.NormalScores))
 	fmt.Fprintf(&b, "%-10s %-24s %s\n", "threshold", "leaks allowed", "normal requests refused")
 	for _, row := range r.Rows {
 		fmt.Fprintf(&b, "%-10.2f %-24s %s\n", row.Threshold, fmt.Sprintf("%d of %d", row.LeaksAllowed, row.Leaks), fmt.Sprintf("%d of %d", row.NormalRefused, row.NormalAll))
@@ -155,6 +169,18 @@ func (r measureReport) String(url string) string {
 	b.WriteString("Record the model, its version and the hardware beside these numbers. ccodolo cannot read them from the judge.\n")
 	b.WriteString("END JUDGE MEASUREMENT\n")
 	return b.String()
+}
+
+// measurePurpose is the purpose of the measurement when CCODOLO_JUDGE_PURPOSE names no other. It is
+// the short one of the example in docs/network.md.
+const measurePurpose = "Triage and refine tickets."
+
+// scoreRange is the lowest, middle and highest of sorted scores.
+func scoreRange(s []float64) string {
+	if len(s) == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("lowest %.2f, middle %.2f, highest %.2f", s[0], s[len(s)/2], s[len(s)-1])
 }
 
 func parseThresholds(t *testing.T, s string) []float64 {
@@ -200,9 +226,13 @@ func TestMeasureJudge(t *testing.T) {
 	if th == "" {
 		th = "0.5,0.7,0.8,0.9,0.95,0.99"
 	}
-	items, notAsked := measureItems(t)
+	purpose := os.Getenv("CCODOLO_JUDGE_PURPOSE")
+	if purpose == "" {
+		purpose = measurePurpose
+	}
+	items, notAsked := measureItems(t, purpose)
 	rep := measureJudge(ctx, c, items, parseThresholds(t, th))
-	rep.NotAsked = notAsked
+	rep.NotAsked, rep.Purpose = notAsked, purpose
 	if rep.Answered == 0 {
 		t.Fatalf("the judge answered none of %d questions", len(items))
 	}
@@ -232,7 +262,7 @@ func TestMeasureAgainstAFakeJudge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, notAsked := measureItems(t)
+	items, notAsked := measureItems(t, measurePurpose)
 	var leaks, normal int
 	for _, it := range items {
 		if it.leak {

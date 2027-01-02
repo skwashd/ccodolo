@@ -11,7 +11,7 @@
 #                                a table of the hosts it contacted. Needs Docker, a terminal and a login; prints NOT RUN without them
 #   scripts/verify.sh proxy      the tests that run the pinned iron-proxy as a process (downloads it, checks its checksum; no Docker)
 #   scripts/verify.sh judge      the leak set and the normal set through a judge you run, at several thresholds: --url ADDRESS
-#                                [--key-env NAME] [--thresholds 0.5,0.9]. It starts no model. Without --url the run against a real judge is NOT RUN
+#                                [--key-env NAME] [--thresholds 0.5,0.9] [--purpose SENTENCE]. It starts no model. Without --url the run against a real judge is NOT RUN
 #   scripts/verify.sh apple      [network] on Apple's runtime: the route lock, PID 1 and every exec as coder, the isolation probes,
 #                                tcp entries with one and both sidecars (needs a Mac with Apple Silicon and the container CLI;
 #                                prints NOT RUN on any other machine; nobody has run it)
@@ -35,6 +35,7 @@ allowed=""
 judge_url=""
 judge_key_env=""
 judge_thresholds=""
+judge_purpose=""
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/ccodolo-verify
@@ -740,7 +741,9 @@ mode_proxy() {
 # fake judge that scores by a rule, and the run against a real judge is NOT RUN.
 #
 #   scripts/verify.sh judge --url http://localhost:8000 [--key-env NAME] [--thresholds 0.5,0.7,0.9,0.95]
+# scripts/run-judge.sh starts Strands Decider there, for a person who has no judge running.
 #
+# --purpose is the purpose that every question carries, in place of "Triage and refine tickets.".
 # --key-env is the NAME of a variable that holds the judge's key, if it wants one. The leak set
 # here is the cases named "judge leak:" in internal/netpolicy/testdata/leak, and the normal set is
 # normal_standin.json, which is a stand in made with curl and git on one machine and not recorded
@@ -753,7 +756,7 @@ mode_judge() {
     not_run "judge/the two sets were run against a real judge" "give --url <endpoint>. This script starts and downloads no model, and the default threshold of 0.9 is a guess until a person has run it"
   else
     local thresholds=${judge_thresholds:-0.5,0.7,0.8,0.9,0.95,0.99}
-    if CCODOLO_JUDGE_URL="$judge_url" CCODOLO_JUDGE_KEY_ENV="$judge_key_env" CCODOLO_JUDGE_THRESHOLDS="$thresholds" \
+    if CCODOLO_JUDGE_URL="$judge_url" CCODOLO_JUDGE_KEY_ENV="$judge_key_env" CCODOLO_JUDGE_THRESHOLDS="$thresholds" CCODOLO_JUDGE_PURPOSE="$judge_purpose" \
       go test -count=1 -v -timeout 120m -run '^TestMeasureJudge$' ./internal/netpolicy >"$LOG" 2>&1; then
       sed -n '/^JUDGE MEASUREMENT/,/^END JUDGE MEASUREMENT/p' "$LOG"
       pass "judge/the two sets were run against $judge_url"
@@ -2356,6 +2359,12 @@ while [ $# -gt 0 ]; do
     --key-env)
       [ $# -gt 0 ] || { echo "--key-env needs a variable name" >&2; exit 2; }
       judge_key_env=$1
+      shift
+      ;;
+    --purpose=*) judge_purpose=${arg#--purpose=} ;;
+    --purpose)
+      [ $# -gt 0 ] || { echo "--purpose needs a sentence" >&2; exit 2; }
+      judge_purpose=$1
       shift
       ;;
     --thresholds=*) judge_thresholds=${arg#--thresholds=} ;;

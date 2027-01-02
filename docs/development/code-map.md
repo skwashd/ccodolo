@@ -229,6 +229,7 @@ ccodolo/
 ├── scripts/
 │   ├── verify.sh                    # Self-verification: quick, agents, container, proxy and apple modes (see Go Code Validation). apple is for a Mac and prints NOT RUN elsewhere
 │   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev, ccodolo-proxy:dev), or stages the build contexts of both architectures for the release (`stage`)
+│   ├── run-judge.sh                 # Starts Strands Decider on this machine, as a judge for a person's run of `scripts/verify.sh judge`
 │   ├── sidecar-release.sh           # The registry side of a release: lookup of a version tag (index digest), and the check of a released binary against the registry
 │   ├── budgetreport/                # Go program: reads the log of a session and prints what the budget counted for each domain and the spread across sessions, to set the two limits from real use
 │   ├── recordnormal/                # Go program: makes testdata/leak/normal_standin.json with curl and git against public pages. A stand in, not a recording of an agent

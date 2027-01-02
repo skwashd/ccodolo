@@ -83,7 +83,7 @@ What it does not protect:
   refuses one that it knows, unless `allow_runtime_socket = true`, and a socket under a name it does not know is not found.
 - **A `tcp` entry is not inspected.** Only the listed host and port can be reached, and nothing sent there is read.
 - **A wrong judge will allow some leaks.** With `unknown = "judge"`, a model that you run decides whether each request to an unknown host fits the purpose. It guesses, the agent writes the
-  request and can write text meant to persuade it, and no judge has been measured yet. ccodolo builds the question so that the agent's text cannot start a line of its own, caps every part, and refuses
+  request and can write text meant to persuade it, and one small model has been measured once, on two small sets. ccodolo builds the question so that the agent's text cannot start a line of its own, caps every part, and refuses
   without asking what is longer than the judge is shown, and the judge can only allow what every earlier check passed. It cannot undo a refusal. A remote judge sees the URLs and bodies that it is
   asked about. The judge's own key goes to the proxy sidecar only, never to the agent. See [The Judge](network.md#the-judge).
 - **A host in `allow` can receive anything.** The limit is where, not what. A host that no rule names, with `unknown = "judge"` or `"allow"`,
