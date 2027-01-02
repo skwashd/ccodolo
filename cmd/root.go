@@ -556,7 +556,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	runArgs := append(slices.Clone(ext.Args), args...)
 
 	reportUnusedBlocklists(cfg)
-	// With [network] on (Docker only: checkNetworkReady stopped the rest), the
+	// With [network] on (checkNetworkReady stopped what is not ready), the
 	// proxy comes up first, and with [git] the gateway beside it.
 	if cfg.NetworkEnabled() {
 		return launchWithNetwork(rt, cfg, ext, flagProject, projectPath, workdir, imageTag, imageCA, runArgs, secretVars)

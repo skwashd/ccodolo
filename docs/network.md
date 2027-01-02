@@ -1,14 +1,13 @@
 # Network Controls
 
-> **Experimental, on Docker only, and no one has run a launch yet.** With `[network]` on
-> and `unknown = "deny"` or `"allow"`, a launch on Docker starts a proxy sidecar and puts the agent on a network
-> that has no other way out. Nobody has run that launch against a real Docker server. The code is
-> tested with a fake runtime that behaves as Docker's documentation says, and the proof that the
-> container makes on start is tested on loopback. [What Was Tested](#what-was-tested) lists what that
-> covers and what it does not. `scripts/verify.sh container` holds the checks that need Docker, and
-> prints NOT RUN without it. Until a person has run them, treat the limit as unproven.
+> **Experimental.** With `[network]` on and `unknown = "deny"` or `"allow"`, a launch starts a proxy sidecar and
+> puts the agent on a network that has no other way out. It works on Docker and on Apple's runtime. The code is
+> tested with a fake runtime, and the checks that need a real one, `scripts/verify.sh container` and
+> `scripts/verify.sh apple`, have each passed in a person's run. Some of their checks did not run there. A person
+> has also worked with a real agent on both, in a few sessions. [What Was Tested](#what-was-tested) lists what that
+> covers and what it does not.
 >
-> One setting still stops the launch with a message: Apple's runtime, with or without `unknown = "judge"`.
+> One setting still stops the launch with a message: `unknown = "judge"` on Apple's runtime.
 > `--build-only`, `--exec` and `ccodolo dump` still work.
 >
 > **`unknown = "judge"` is built, and has been measured once.** One small model has run against two small
@@ -22,15 +21,10 @@ is the agent's only way out, and it passes only the hosts that you list. The des
 
 | Runtime | Status |
 |---------|--------|
-| Docker Engine on Linux | Not tested. |
-| OrbStack | Not tested. The design came from a spike on it. |
-| Docker Desktop | Not tested. |
-| Colima | Not tested. |
-| Rancher Desktop | Not tested. |
-| Docker Desktop on Windows | Not tested. |
-| Apple's runtime | Not ready. The code is built and tested against a stand in, and has not run on a Mac. A launch stops, and says so. See [Apple's Runtime](#apples-runtime). |
+| Docker | The checks of `scripts/verify.sh container` passed in a person's run, on a Mac. Not run on Linux or on Windows. |
+| Apple's runtime | The checks of `scripts/verify.sh apple` passed in a person's run. Its limit is weaker than Docker's. See [Apple's Runtime](#apples-runtime). |
 
-Every Docker row is a server of Docker 28.0 or later. The agent's network needs
+Docker is a server of Docker 28.0 or later, whichever product runs it. The agent's network needs
 `gateway_mode_ipv4=isolated`, which came in with 28.0, so an older server stops the launch with both
 versions named. ccodolo reads the server's version, not the client's.
 
@@ -90,7 +84,7 @@ agent's container does. If the holder stops first, the agent has no network.
   bodies it is asked about. [The Judge](#the-judge) has the limits and what is not measured.
 - **A `tcp` connection is not inspected.** Only the entries that you list can be reached, and what goes over them is
   not read.
-- **Apple's runtime is not ready, and its limit is weaker.** A launch there stops. See [Apple's Runtime](#apples-runtime).
+- **On Apple's runtime the limit is weaker.** See [Apple's Runtime](#apples-runtime).
 - **A secret from `[secrets]` is a replacement token in the container.** The proxy holds the real value and swaps it in a
   header, over HTTPS, at the hosts that you listed in `allow` and at the agent's own hosts (for an agent that has a list of them), or at the hosts of its own if you name it in `[network.credentials]`.
   A value in `passthrough_vars` is the real one, and the proxy does not look for it. Do not log in inside the container: a login stores a real token that the proxy
@@ -103,15 +97,15 @@ agent's container does. If the holder stops first, the agent has no network.
 
 Apple's runtime cannot keep the Mac off a network, so the agent's container limits itself. It starts as
 root in its own VM, removes every route except one for each sidecar, turns IPv6 off, and then becomes the
-user `coder` with no capabilities. A launch with `[network]` on that runtime stops today, with the "not ready" message,
-because none of this has run on a Mac.
+user `coder` with no capabilities. A launch says that the limit is weaker than Docker's.
 
 This is weaker than Docker's limit. The rule is inside the agent's own VM, so an agent that became root there with
 the right to change routes could undo it. [Security](SECURITY.md#apples-runtime-and-network) says what that means.
 
-A person with a Mac that has Apple Silicon can finish this. Run `scripts/verify.sh apple` and read every
-line. [Testing](development/testing.md#the-apple-runtime-checklist) has the list, what must pass, and the one change that
-removes the stop.
+A person with a Mac that has Apple Silicon can check this. Run `scripts/verify.sh apple` and read every
+line. [Testing](development/testing.md#the-apple-runtime-checklist) has the list, the run that passed, and what did
+not run in it. A Mac whose firewall blocks incoming connections cannot be reached by a `tcp` entry for a service on
+that Mac, whatever the runtime.
 
 ## The Runtime's Socket
 
@@ -144,6 +138,9 @@ would refuse when it starts (a port in `allow` that it uses, a name in both `all
 before the build.
 
 ## What You See at Launch
+
+Each line says one thing that is in effect for this launch, and names the page that explains it. What holds for
+every launch, such as an image build that uses the open network, is on this page and is not printed.
 
 One line says that `[network]` is experimental. Then one says how unknown hosts are handled and how many host rules are
 allowed, with each `tcp` entry named and marked as not inspected. With `unknown = "allow"` it says plainly that nearly
@@ -954,7 +951,7 @@ It is only read when `unknown = "judge"`.
 The proxy calls the judge itself, from the sidecar, and does not go through its own inspection. On Docker for Linux, `host.docker.internal` means nothing until the proxy
 is started with `--add-host host.docker.internal=host-gateway`, so ccodolo adds it **to the proxy only**, and only when the judge's `url` has that name. The agent is on an isolated
 network that has no route to the host, and does not get the name. Run the judge on every address of the host (not only `127.0.0.1`), because the proxy comes from the bridge.
-`scripts/verify.sh container` has a check that the agent cannot connect to a judge on the host, and it has not run.
+`scripts/verify.sh container` checks that the agent cannot connect to a judge on the host, and it passed in a person's run by the name `host.docker.internal` and on the agent's own loopback address. By the host's address on the proxy's network it did not run on a Mac.
 
 On Apple's runtime a launch with `unknown = "judge"` stays stopped: how a sidecar in a VM reaches a judge on the Mac is not settled, and the judge is untested there.
 
@@ -1279,7 +1276,7 @@ agents have not been watched, so ccodolo allows nothing for them. Put their prov
 
 ### Agents Under the Proxy
 
-Every agent is untested under `[network]`. A launch says so in one warning that names the agent and the steps that were not run: a login as a new user, one question that reads and edits a file, a web search, and a session left open past the life of the token. For the five agents with no list, the same warning says that no host is allowed. The record, the support table and what each cell means are in [Agent Support](agent-support.md#under-network). A step that failed stops the launch and says which one.
+No agent has passed every step under `[network]` with every way of signing in: a login as a new user, one question that reads and edits a file, a web search, and a session left open past the life of the token. A launch does not say so. For the four agents with no list, a launch warns that no host is allowed. The record, the support table and what each cell means are in [Agent Support](agent-support.md#under-network). A step that failed stops the launch and says which one.
 
 The Claude Code list comes from one session in the spike. It is not a pass of those steps. To record an agent, run `scripts/verify.sh network-agents AGENT` and follow [Recording an Agent](development/testing.md#recording-an-agent).
 
@@ -1468,17 +1465,25 @@ lets the request through to the server, and taking it out again starts it fresh.
 requests that `curl` and `git` made to public documentation pages and a public repository on the machine that wrote the tests, with only the method, path,
 query, header names, a few harmless header values and sizes kept (`scripts/recordnormal`), and every request in it must pass. It shows that ordinary
 reading is nowhere near the size of the budget. It does not show what an agent session sends, so the 8 KB and the 64 KB are still provisional. The race detector was not run, because
-it needs a C compiler that the machine did not have. The budget has not run in a container.
+it needs a C compiler that the machine did not have. The budget's checks passed in a container, in a person's run of `scripts/verify.sh container`.
 
 The bad site and repository lists were tested without a container, and not against any real list server. Each of the three formats, a broken list, one with one bad line, a page of HTML, a list over the limit (read from a server that never ends, and stopped at the limit while it was read), a failed first fetch with no copy and a failed refresh with one, a redirect to plain HTTP, and a server that sees no credential were tested with a Go TLS server. The host and URL matching, the near misses, the repository rules for each known forge, and the leak set (a listed URL at a host in `allow`, a listed repository with `public = true`, in `fetch` and in `push`, the agent's own host, and one bad file that does not block its repository) were tested through `netpolicy.Decide`. The proxy was run against the real iron-proxy (`scripts/verify.sh proxy`): a listed URL refused at a host in `allow`, a reload that keeps the lists, a refresh that takes effect and one that fails and keeps them, and a list that names its own server. The gateway was run with real git against a test forge: a listed repository in `push`, in `fetch` and by `public` is refused over SSH, and another is fetched. Real lists were read once, by hand, and are not part of the tests. With 500,000 hosts and 100,000 URLs, one machine (Linux, arm64) held the set in about 30 MiB of heap beside the parsed lists, read the copy from disk in about 110 ms, and answered a host in about 20 ns and a URL in about 30 to 50 ns, and a request to a forge with listed repositories in under 300 ns. Not tested: the cache mount in a real container, the refresh inside the proxy container, and a fetch from a real list server.
 
-Not tested, because it needs Docker, a Mac or a person: **every real container, a real GitHub token and `gh`.** That is the isolated network on any of
-the runtimes above, the sysctl that lets the proxy and the holder open ports below 1024 as a user that is not root,
-the proof inside a container, a `tcp` entry by name and by IP address, two on one port, an address that is not listed
-getting nothing, the published ports, the dashboard and `--exec` with a holder, `curl`, git over HTTPS, `npm`, `pip` and
-`go` with their presets, a proxy set in the Docker client's own config, IPv6, and two sessions of one project at once, and a refused host that works after `net allow` in a running session with no restart.
-`scripts/verify.sh container` has each of these as a check and prints NOT RUN without Docker. The steps for a person on
-OrbStack, Docker Desktop, Colima and Windows are in [Testing](development/testing.md#network-launch-checks-for-a-person).
+Run in real containers by a person, with `scripts/verify.sh container` on Docker on a Mac and `scripts/verify.sh apple`
+on Apple's runtime: the isolated network, the proxy's ports below 1024 as a user that is not root, the proof inside a
+container, `curl`, git over HTTPS and `npm` with their presets, a placeholder swapped at its host and refused
+elsewhere, the budget, the judge with a test judge, and on Docker two sessions of one project at once and a refused
+host that works after `net allow` in a running session with no restart. On Apple's runtime a `tcp` entry by name
+reached a real host. No check failed in either run.
+
+A person has launched with a real agent at work and `unknown = "deny"`: Claude Code and Codex on Docker, and Claude
+Code on Apple's runtime. [Agent Support](agent-support.md#under-network) says which steps each one did.
+
+Not tested, because it needs Linux, another machine or a person: **a real GitHub token and `gh`.** Also the `tcp` entries, the published ports and the holder on Docker, which the checks run on Linux
+only; a `tcp` entry by IP address on Apple's runtime; `pip` and `go` with their presets; a proxy set in the Docker
+client's own config; and IPv6 to a public address. `scripts/verify.sh` prints NOT RUN for each check that it could not
+run, with the reason. The steps for a person on another machine are in
+[Testing](development/testing.md#network-launch-checks-for-a-person).
 The OrbStack path of the runtime socket is the one the documentation does not state: it is in the list from the name that
 OrbStack's own context uses.
 
@@ -1491,8 +1496,7 @@ can pass, and it passes with `judge_allowed`; `FuzzDecide` has the same judge. T
 asked about once, allowed at the threshold, refused under it with the text above, answered from memory the second time, and asked again after a reload; the judge's key goes to the judge and is in
 no question or log line; a judge that is down is refused and then not asked; a launch with a judge that gives no answer stops with its address; and a reload cannot change the judge. The launch was
 tested with the fake Docker server: `--add-host` is on the proxy's argv and no other, the key is in the load document only, and with `unknown = "deny"` nothing about the judge is loaded or printed.
-**Not tested:** any real model; Strands Decider itself (the fields were read from its files, and not run against it); a judge on a real Docker host, and that the agent cannot connect to it (`scripts/verify.sh container`
-has the checks and prints NOT RUN without Docker); the number of leaks a real judge lets through and how many normal requests it refuses; Apple's runtime.
+**Not tested:** any real model in a launch; Strands Decider itself in a container (the fields were read from its files); the number of leaks a real judge lets through in a session and how many normal requests it refuses; Apple's runtime. `scripts/verify.sh container` ran the judge's checks with a test judge on a real Docker host, and they passed.
 
 ## The Log
 
@@ -1609,5 +1613,5 @@ a log is full.
 
 ## Not in This Version
 
-A launch on Apple's runtime stops until the checks above have run, and a launch there with `unknown = "judge"` stops until how a sidecar reaches a judge on the Mac is settled.
+A launch on Apple's runtime with `unknown = "judge"` stops until how a sidecar reaches a judge on the Mac is settled.
 One judge has been measured, once: [Measuring It](#measuring-it).

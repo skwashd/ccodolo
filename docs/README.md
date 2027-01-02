@@ -17,7 +17,7 @@ Each page covers one topic and stands on its own. Start with the
 - [Authentication](authentication.md): logging each agent in, and the tokens to use instead of a browser
 - [Secrets](secrets.md): fetching variables from 1Password at launch
 - [Git Keys](git-keys.md): `[git]`, pushing and signing with your SSH key without holding it. New, and not yet run on a real forge.
-- [Network Controls](network.md): `[network]`, limiting where the agent can connect. Experimental, Docker only, and not yet run in a real container.
+- [Network Controls](network.md): `[network]`, limiting where the agent can connect. Experimental. It works on Docker and on Apple's runtime.
 - [Dev Tools](dev-tools.md): the tool catalog, tool dependencies, startup hooks
 - [Custom Tools](custom-tools.md): adding, replacing and removing tools with `custom-tools.json`
 - [Image Builds](image-builds.md): how an image is put together, custom build steps, shells

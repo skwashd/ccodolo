@@ -7,7 +7,6 @@ import (
 
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/judge"
-	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
@@ -90,18 +89,18 @@ func takeJudgeKey(cfg *config.Config, vars []secrets.Var, getenv func(string) st
 // judgeLaunchLines say what unknown = "judge" does, and what it does not. The judge is a
 // guess that an endpoint makes, and the lines say so.
 func judgeLaunchLines(j judgeLaunchInfo, budget string) []string {
-	lines := []string{fmt.Sprintf(`unknown = "judge": a host that nothing names is asked about at %s, and allowed when its score is %.2f or more. The judge sees the focus, the method, the URL, the headers that are not standard and the first %d KB of the body of each request it is asked about. A wrong judge will let some leaks through, and the judge is no replacement for the host list: docs/network.md says what was measured, and the threshold is a guess until it has been. A request the judge refuses has still counted against the budget (%s).`,
-		j.URL, j.Threshold, netpolicy.JudgeBodyShown>>10, budget)}
+	lines := []string{fmt.Sprintf(`unknown = "judge": a host that no rule names is asked about at %s, and allowed at a score of %.2f or more, within a budget (%s). A wrong judge will let some leaks through. docs/network.md, The Judge, says what it sees and what was measured.`,
+		j.URL, j.Threshold, budget)}
 	if j.Remote {
-		lines = append(lines, "The judge is not on this machine or a private network, so whoever runs it sees these URLs and bodies. The URLs are written by the agent and can hold what it read.")
+		lines = append(lines, "The judge is not on this machine or a private network, so whoever runs it sees the URLs and bodies that it is asked about.")
 	}
 	switch j.Source {
 	case config.FocusFlag:
-		lines = append(lines, "The focus that the judge is given is the --focus of this run: "+j.Focus)
+		lines = append(lines, "The focus, from --focus: "+j.Focus)
 	case config.FocusGeneric:
-		lines = append(lines, "No focus is set, so the judge is given a generic one: "+j.Focus+" A focus that says what this session reads makes the judge refuse less: start with --focus \"...\", or set focus in [network].")
+		lines = append(lines, "No focus is set, so the judge has a generic one and will refuse more: "+j.Focus+" Set one with --focus, or focus in [network].")
 	default:
-		lines = append(lines, "The focus that the judge is given is focus in [network]: "+j.Focus+" --focus \"...\" gives one session another.")
+		lines = append(lines, "The focus, from focus in [network]: "+j.Focus)
 	}
 	return lines
 }

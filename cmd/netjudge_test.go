@@ -79,7 +79,7 @@ func TestJudgeOnTheHostLaunch(t *testing.T) {
 	if strings.Contains(stderr, judgeKeyValueForTest) {
 		t.Error("the key is in what the launch prints")
 	}
-	for _, want := range []string{`unknown = "judge"`, "http://host.docker.internal:8000", "0.90", "A wrong judge will let some leaks through", "first 4 KB of the body", "a guess until it has been"} {
+	for _, want := range []string{`unknown = "judge"`, "http://host.docker.internal:8000", "0.90", "A wrong judge will let some leaks through", "docs/network.md, The Judge"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr)
 		}
@@ -224,7 +224,7 @@ func TestJudgeAddressRule(t *testing.T) {
 
 func TestRemoteJudgeIsSaidAtLaunch(t *testing.T) {
 	lines := strings.Join(networkLaunchLines(networkLaunchInfo{Unknown: "judge", Allowed: 3, Judge: &judgeLaunchInfo{URL: "https://judge.example.com", Threshold: 0.8, Remote: true}}), "\n")
-	for _, want := range []string{"https://judge.example.com", "0.80", "whoever runs it sees these URLs and bodies", "has still counted against the budget"} {
+	for _, want := range []string{"https://judge.example.com", "0.80", "whoever runs it sees the URLs and bodies that it is asked about", "within a budget ("} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("lines lack %q:\n%s", want, lines)
 		}

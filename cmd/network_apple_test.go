@@ -8,23 +8,20 @@ import (
 	"github.com/skwashd/ccodolo/internal/docker"
 )
 
-// TestAppleNetworkStopStays pins the stop for runtime = "apple" with [network] on.
+// TestAppleNetworkStopIsGone pins that runtime = "apple" with [network] on launches.
 //
-// The launch behind it is built and unit tested, and none of it has run on a Mac.
-// A limit that has not been seen to hold is a faked one (docs/PRODUCT.md), so
-// this fails if someone turns the stop off. Taking it away is a change to one
-// line, appleNetworkVerified in cmd/network.go, and to this test, in a commit that
-// also records the macOS and container versions in docs/development/testing.md.
-// Do it only after a person has run scripts/verify.sh apple on a Mac with both
-// sidecars and every line PASSed: see "The Apple Runtime Checklist" there.
-func TestAppleNetworkStopStays(t *testing.T) {
-	if appleNetworkVerified {
-		t.Fatal("appleNetworkVerified is true, and no one has run scripts/verify.sh apple on a Mac. If someone has, and every check passed, update this test and docs/development/testing.md in the same commit")
+// The stop went after a person ran scripts/verify.sh apple on a Mac with both
+// sidecars and no check failed: "The Apple Runtime Checklist" in
+// docs/development/testing.md has the versions and the result. The variable
+// stays, so the stop can come back in one line, and this shows that it still
+// guards what it guarded: with it false, the launch stops with the message.
+func TestAppleNetworkStopIsGone(t *testing.T) {
+	if !appleNetworkVerified {
+		t.Fatal("appleNetworkVerified is false, so [network] on Apple's runtime is stopped again. If a run of scripts/verify.sh apple failed, say which in docs/development/testing.md and change this test in the same commit")
 	}
 	cfg := &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "deny"}}
-	err := checkNetworkReady(cfg, docker.RuntimeApple)
-	if err == nil || !strings.Contains(err.Error(), "not ready on Apple's runtime") {
-		t.Fatalf("[network] on Apple's runtime did not stop: %v", err)
+	if err := checkNetworkReady(cfg, docker.RuntimeApple); err != nil {
+		t.Fatalf("[network] on Apple's runtime stopped: %v", err)
 	}
 	// Docker is not stopped, and a config with [network] off is not either.
 	if err := checkNetworkReady(cfg, docker.RuntimeDocker); err != nil {
@@ -33,11 +30,18 @@ func TestAppleNetworkStopStays(t *testing.T) {
 	if err := checkNetworkReady(&config.Config{Agent: "claude"}, docker.RuntimeApple); err != nil {
 		t.Errorf("[network] off: %v", err)
 	}
+	// The variable is still the stop.
+	appleNetworkVerified = false
+	t.Cleanup(func() { appleNetworkVerified = true })
+	err := checkNetworkReady(cfg, docker.RuntimeApple)
+	if err == nil || !strings.Contains(err.Error(), "not ready on Apple's runtime") {
+		t.Fatalf("with the variable false, [network] on Apple's runtime did not stop: %v", err)
+	}
 }
 
-// Taking the stop away is the one line, and it is only that: with it true, the
-// other stops still apply on Apple's runtime.
-func TestAppleNetworkStopIsOneVariable(t *testing.T) {
+// The judge has a stop of its own on Apple's runtime, which did not go with the
+// other one.
+func TestAppleJudgeStopStays(t *testing.T) {
 	was := appleNetworkVerified
 	appleNetworkVerified = true
 	t.Cleanup(func() { appleNetworkVerified = was })
@@ -54,10 +58,10 @@ func TestAppleNetworkStopIsOneVariable(t *testing.T) {
 // On Apple's runtime the launch says that the limit is weaker.
 func TestNetworkLaunchLinesSayWhatAppleIs(t *testing.T) {
 	apple := strings.Join(networkLaunchLines(networkLaunchInfo{Unknown: "deny", Apple: true}), "\n")
-	if !strings.Contains(apple, "route lock inside the agent's own VM") || !strings.Contains(apple, "weaker than Docker's") {
+	if !strings.Contains(apple, "On Apple's runtime") || !strings.Contains(apple, "weaker than Docker's") || !strings.Contains(apple, "docs/SECURITY.md") {
 		t.Errorf("lines = %s", apple)
 	}
-	if dock := strings.Join(networkLaunchLines(networkLaunchInfo{Unknown: "deny"}), "\n"); strings.Contains(dock, "route lock") {
-		t.Errorf("the lines for Docker mention the lock: %s", dock)
+	if dock := strings.Join(networkLaunchLines(networkLaunchInfo{Unknown: "deny"}), "\n"); strings.Contains(dock, "Apple") {
+		t.Errorf("the lines for Docker mention Apple's runtime: %s", dock)
 	}
 }

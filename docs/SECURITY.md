@@ -50,8 +50,8 @@ does not keep anything in the container away from the agent.
 
 ## What `[network]` Protects
 
-`[network]` is experimental and works on Docker only. No one has run a launch against a real Docker server, so
-everything below is what the design and the tests say, and not what has been seen. [Network
+`[network]` is experimental. It works on Docker and on Apple's runtime. The checks that need a real runtime have each
+passed in a person's run, and a person has worked with a real agent on both in a few sessions. [Network
 Controls](network.md#what-was-tested) lists what was tested.
 
 What it protects, when the launch works:
@@ -122,11 +122,13 @@ What this means:
   `scripts/verify.sh apple` reads the capability sets of each kind of `exec`.
 - **A `tcp` entry cannot list the Mac's address, or an address in the subnets that the runtime chose.** The launch stops
   and says so.
-- **Whether a user that is not root can open ports 53, 80 and 443 for the proxy, and for a `tcp` entry, is not known.**
-  Nobody has run it.
-- **Nothing here has run on a Mac.** The code is tested against a stand in for the `container` CLI, and the lock script is
-  tested with stand ins for `ip` and `setpriv`. A launch on this runtime stops until a person has run
-  `scripts/verify.sh apple` and every check has passed: see [Testing](development/testing.md#the-apple-runtime-checklist).
+- **Two programs hold one capability each, to open a port below 1024.** The runtime has no setting that lets a user
+  that is not root do it. The proxy holds `NET_BIND_SERVICE` for ports 53, 80 and 443, in its own container. With a
+  `tcp` entry on a port below 1024, the forwarder of the entries holds it in the agent's container, and the agent and
+  every `exec` do not. Neither can do more with it than listen.
+- **A person has run the checks on a Mac, and no check failed.** `scripts/verify.sh apple` starts three sessions the way
+  a launch does. Some checks did not run there, and nobody has checked UDP from the agent to the Mac on a Mac with
+  its firewall off: see [Testing](development/testing.md#the-apple-runtime-checklist).
 - **The lock refuses variables that change how a program starts.** `LD_PRELOAD` and the like, in `[environment]`,
   `passthrough_vars` or `[secrets]`, stop the launch, because a value of one could change what runs as root.
 

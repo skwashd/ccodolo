@@ -243,7 +243,7 @@ func TestNetworkLaunchOrderAndExtras(t *testing.T) {
 		t.Error("nothing stops the session when the CLI ends (Windows)")
 	}
 	// The files were applied and the lines printed.
-	for _, w := range []string{"[network] is experimental", "Unknown hosts are refused", "Git over SSH has nowhere to go", "Warning: a host is private"} {
+	for _, w := range []string{"[network] is experimental", "Unknown hosts are refused", "Git over SSH needs a [git] section", "Warning: a host is private"} {
 		if !strings.Contains(stderr, w) {
 			t.Errorf("stderr lacks %q:\n%s", w, stderr)
 		}
@@ -348,7 +348,7 @@ func TestNetworkWithGitStartsBothAndLoadsTheKeyOnce(t *testing.T) {
 	if f.runCfg.Environment["GIT_CONFIG_COUNT"] == "" {
 		t.Error("no git settings in the agent's config")
 	}
-	if !strings.Contains(out, "Git over SSH goes through a gateway") || strings.Contains(out, "can still reach the network by other routes") || strings.Contains(out, "Git over SSH has nowhere to go") {
+	if !strings.Contains(out, "Git over SSH goes through a gateway") || strings.Contains(out, "can still reach the network by other routes") || strings.Contains(out, "Git over SSH needs a [git] section") {
 		t.Errorf("stderr:\n%s", out)
 	}
 	// The git key is in the standard input of the gateway's load and not in the proxy's.
@@ -626,7 +626,7 @@ func TestNetworkOffLaunchesAsBefore(t *testing.T) {
 // --- the stops that remain ---
 //
 // unknown = "judge" is ready on Docker (task 18). Its tests are in netjudge_test.go. On Apple's
-// runtime it stays stopped: see TestAppleNetworkStopIsOneVariable.
+// runtime it stays stopped: see TestAppleJudgeStopStays.
 
 func TestNetworkNotReadyFor(t *testing.T) {
 	mk := func(network string) *config.Config {
@@ -639,8 +639,9 @@ func TestNetworkNotReadyFor(t *testing.T) {
 	}{
 		"docker, deny":       {mk("deny"), docker.RuntimeDocker, ""},
 		"docker, allow":      {mk("allow"), docker.RuntimeDocker, ""},
-		"apple, deny":        {mk("deny"), docker.RuntimeApple, `Apple's runtime (runtime = "apple")`},
-		"apple, allow":       {mk("allow"), docker.RuntimeApple, "works on Docker only"},
+		"apple, deny":        {mk("deny"), docker.RuntimeApple, ""},
+		"apple, allow":       {mk("allow"), docker.RuntimeApple, ""},
+		"apple, judge":       {mk("judge"), docker.RuntimeApple, `unknown = "judge" is not ready on Apple's runtime`},
 		"docker, judge":      {mk("judge"), docker.RuntimeDocker, ""},
 		"off":                {&config.Config{Agent: "claude"}, docker.RuntimeApple, ""},
 		"only a proxy_image": {&config.Config{Agent: "claude", Network: &config.NetworkConfig{ProxyImage: "x"}}, docker.RuntimeApple, ""},
@@ -694,13 +695,18 @@ func TestNetworkLaunchLines(t *testing.T) {
 	join := func(l []string) string { return strings.Join(l, "\n") }
 
 	deny := join(networkLaunchLines(networkLaunchInfo{Unknown: "deny", Allowed: 14}))
-	for _, w := range []string{"experimental", "Docker only", "Unknown hosts are refused. 14 host rules are allowed.", "Git over SSH has nowhere to go with [network] alone: add a [git] section", "open network"} {
+	for _, w := range []string{"experimental", "docs/network.md says what was tested", "Unknown hosts are refused. 14 host rules are allowed.", "Git over SSH needs a [git] section."} {
 		if !strings.Contains(deny, w) {
 			t.Errorf("deny lines lack %q:\n%s", w, deny)
 		}
 	}
 	if strings.Contains(deny, "Raw connections") {
 		t.Errorf("deny lines mention raw connections with none:\n%s", deny)
+	}
+	// A line is one sentence and the name of a page. What holds for every launch
+	// is in the docs, and is not said again at each one.
+	if strings.Contains(deny, "open network") || len(networkLaunchLines(networkLaunchInfo{Unknown: "deny", Allowed: 14})) != 3 {
+		t.Errorf("deny lines say more than the launch needs:\n%s", deny)
 	}
 	if one := join(networkLaunchLines(networkLaunchInfo{Unknown: "deny", Allowed: 1})); !strings.Contains(one, "1 host rule is allowed") {
 		t.Errorf("one rule: %s", one)
@@ -710,7 +716,7 @@ func TestNetworkLaunchLines(t *testing.T) {
 	if !strings.Contains(allow, `unknown = "allow"`) || !strings.Contains(allow, "nearly everything") || strings.Contains(allow, "Unknown hosts are refused") {
 		t.Errorf("allow lines:\n%s", allow)
 	}
-	for _, want := range []string{"only limit on how much text", "8 KB for each domain and 64 KB", "provisional", "A host in allow has no budget", "refused outright"} {
+	for _, want := range []string{"A budget limits the text sent to any other host", "8 KB for each domain and 64 KB", "provisional", "docs/network.md, Budgets for Unknown Hosts"} {
 		if !strings.Contains(allow, want) {
 			t.Errorf("the lines for unknown allow do not say %q:\n%s", want, allow)
 		}
@@ -723,8 +729,8 @@ func TestNetworkLaunchLines(t *testing.T) {
 	if !strings.Contains(tcp, "Raw connections, which are not inspected: db.example.com:5432, 10.20.0.15:5432.") {
 		t.Errorf("tcp lines:\n%s", tcp)
 	}
-	if strings.Contains(tcp, "Git over SSH has nowhere to go") {
-		t.Errorf("a launch with [git] says git has nowhere to go:\n%s", tcp)
+	if strings.Contains(tcp, "Git over SSH needs a [git] section") {
+		t.Errorf("a launch with [git] says that git needs the section:\n%s", tcp)
 	}
 }
 
@@ -840,7 +846,7 @@ func TestProxyMemoryLine(t *testing.T) {
 		t.Errorf("at the default: %q", got)
 	}
 	got := proxyMemoryLine("1g", 0)
-	for _, want := range []string{"1024 MiB", "4341 MiB", "room for 4 uploads of 16 MiB at once", "no web access"} {
+	for _, want := range []string{"1024 MiB", "4341 MiB", "room for 4 uploads of 16 MiB at once", "runs out of memory stops"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("1g: %q lacks %q", got, want)
 		}
@@ -868,13 +874,13 @@ func TestMaxConnectionsLine(t *testing.T) {
 		t.Errorf("not set: %q", got)
 	}
 	got := maxConnectionsLine(16, "")
-	for _, want := range []string{"at most 16 connections at once (max_connections)", "1461 MiB", "worked out from that"} {
+	for _, want := range []string{"at most 16 connections at once (max_connections)", "has 1461 MiB for them"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("16: %q lacks %q", got, want)
 		}
 	}
 	both := maxConnectionsLine(16, "3g")
-	if !strings.Contains(both, "1461 MiB") || !strings.Contains(both, "proxy_memory sets 3072 MiB instead") {
+	if !strings.Contains(both, "1461 MiB") || !strings.Contains(both, "proxy_memory gives it 3072 MiB") {
 		t.Errorf("both: %q", both)
 	}
 	if lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny", MaxConnections: 32}); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "2421 MiB") }) {
@@ -906,8 +912,8 @@ func TestMaxConnectionsReachesTheProxyAndItsMemory(t *testing.T) {
 		line   string
 	}{
 		{"neither", "", 0, "4341m", ""},
-		{"16", "max_connections = 16\n", 16, "1461m", "at most 16 connections at once (max_connections), and its memory is 1461 MiB"},
-		{"32 with proxy_memory", "max_connections = 32\nproxy_memory = \"3g\"\n", 32, "3g", "proxy_memory sets 3072 MiB instead"},
+		{"16", "max_connections = 16\n", 16, "1461m", "at most 16 connections at once (max_connections), and has 1461 MiB for them"},
+		{"32 with proxy_memory", "max_connections = 32\nproxy_memory = \"3g\"\n", 32, "3g", "proxy_memory gives it 3072 MiB"},
 		{"the default written out", "max_connections = 64\n", 64, "4341m", "at most 64 connections at once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

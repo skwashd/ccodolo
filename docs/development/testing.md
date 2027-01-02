@@ -58,7 +58,7 @@ It installs with `npm install --global=false --location=project --prefix <dir>`,
 
 ### `container`
 
-Builds an image and runs basic checks inside it. It builds a second image with `[git]` on, from the sidecar images of `scripts/build-sidecars.sh`, and checks that it holds `ccodolo-agent`, that the lifeline holds a connection, that `session.sh` is still PID 1 and that `docker stop` is still fast. It also runs a git session against an sshd container that stands in for the forge: `scripts/verify/gitsession` starts the network and the gateway with the same code a launch uses (the real argv and the real load), and the agent is the project image running `sleep`. It checks that the SSH config is in the image and that `/etc/ssh/ssh_config.d/*.conf` is read (`ssh -G`), a clone, a signed commit and a signed tag that the forge holds, a push to a repository that is only in `fetch` that is refused, a repository that is not listed that is refused, that `docker inspect` of the gateway holds no token or key, that the sidecar is not in the session listing, and that `docker kill` of the agent stops the gateway. `CCODOLO_VERIFY_SLOW=1` adds a pause of 100 seconds, which is longer than the keepalive. It prints NOT RUN when Docker is missing, and **nobody has run it yet**: the checks were written on a machine with no Docker.
+Builds an image and runs basic checks inside it. It builds a second image with `[git]` on, from the sidecar images of `scripts/build-sidecars.sh`, and checks that it holds `ccodolo-agent`, that the lifeline holds a connection, that `session.sh` is still PID 1 and that `docker stop` is still fast. It also runs a git session against an sshd container that stands in for the forge: `scripts/verify/gitsession` starts the network and the gateway with the same code a launch uses (the real argv and the real load), and the agent is the project image running `sleep`. It checks that the SSH config is in the image and that `/etc/ssh/ssh_config.d/*.conf` is read (`ssh -G`), a clone, a signed commit and a signed tag that the forge holds, a push to a repository that is only in `fetch` that is refused, a repository that is not listed that is refused, that `docker inspect` of the gateway holds no token or key, that the sidecar is not in the session listing, and that `docker kill` of the agent stops the gateway. `CCODOLO_VERIFY_SLOW=1` adds a pause of 100 seconds, which is longer than the keepalive. It prints NOT RUN when Docker is missing. **A person has run it, and no check failed**: some checks do not run on a Mac, and each says why.
 
 `net_credential_checks` starts a session with a made up credential for `httpbin.org` and a made up secret that is not a credential (`-secret HELD_TOKEN`, a secret that `[secrets]` fetched), and checks that the agent holds a placeholder for each, that the real values are in no `inspect` output, log or environment, that the proxy swaps the credential at its host and the other secret at an allowed host (the echo shows the real value), and each refusal, among them the token at a host that is not in `allow` and in a query. It needs the open internet and Docker, and is NOT RUN without them. A real GitHub token, `git` and `gh` are for a person, below.
 
@@ -86,11 +86,11 @@ The container checks for the judge are `net_judge_checks` in `scripts/verify.sh 
 
 ### `apple`
 
-`scripts/verify.sh apple` is for a person with a Mac that has Apple Silicon. It prints NOT RUN on any other machine. **A person has run it, and it fails at the first session**: the proxy cannot open port 53 ([The Apple Runtime Checklist](#the-apple-runtime-checklist)). It needs macOS 26 or later, the `container` CLI at the oldest release that ccodolo accepts or later, `container system start`, Go, `ssh-keygen` and `perl`.
+`scripts/verify.sh apple` is for a person with a Mac that has Apple Silicon. It prints NOT RUN on any other machine. **A person has run it, and no check failed** ([The Apple Runtime Checklist](#the-apple-runtime-checklist) has the run and what did not run in it). It needs macOS 26 or later, the `container` CLI at the oldest release that ccodolo accepts or later, `container system start`, Go, `ssh-keygen` and `perl`.
 
 It builds the sidecar images with `scripts/build-sidecars.sh container`, builds a project image for `runtime = "apple"` with `[network]` on, and starts three sessions with `scripts/verify/netsession -runtime apple`, which calls the real `StartNetwork`. The agent of each is started through the route lock the way a launch would start it, with `sleep` as the agent. It checks the lock, PID 1 and every kind of `exec`, what `coder` cannot do, the probes of the Docker checks, `tcp` entries with one sidecar and with both, and that stopping the agent stops the sidecars. Its first line writes down the versions of `container` and macOS.
 
-The launch itself is still stopped. [The Apple Runtime Checklist](#the-apple-runtime-checklist) says what must pass before the stop is removed.
+The launch itself was stopped until this passed. [The Apple Runtime Checklist](#the-apple-runtime-checklist) has the run that took the stop away.
 
 A check that something cannot be reached means nothing if the target was never there. `net_must_fail` needs a proof, run on the machine itself first (the same target, reached from outside the agent, and for a listener `scripts/verify/echoserver`, which answers over TCP and UDP on every address), or a pattern that a refusal must match, and prints NOT RUN when the proof does not succeed. So a check that prints NOT RUN here, such as cloud metadata on a laptop, is a target that does not answer from the machine itself. The echo server runs until the last session ends.
 
@@ -185,7 +185,7 @@ These need Docker servers that this was never run on, and have not been run by a
 
 ### Recording an Agent
 
-Claude Code and Codex have recorded steps (login, task and search, with one way of signing in each, on Docker), and no agent has all four for every way of signing in, so every agent is still untested under `[network]`. A person with Docker, a terminal and a login does this once for each agent, each runtime and each way of signing in that [Authentication](../authentication.md#agent-logins) lists. It cannot be done in CI, because a login is needed. Do not use or create a token for a test: log in as the user the agent is for.
+Claude Code and Codex have recorded steps (login, task and search, with one way of signing in each, on Docker, and for Claude Code the task and the search on Apple's runtime), and no agent has all four for every way of signing in. A person with Docker, a terminal and a login does this once for each agent, each runtime and each way of signing in that [Authentication](../authentication.md#agent-logins) lists. It cannot be done in CI, because a login is needed. Do not use or create a token for a test: log in as the user the agent is for.
 
 **First pass: record, in rounds.** Replace `AGENT` with `antigravity`, `claude`, `codex`, `copilot`, `kiro` or `opencode`.
 
@@ -230,9 +230,10 @@ It shows that the agent starts, trusts the proxy's certificate, completes a requ
 
 ### The Apple Runtime Checklist
 
-A launch with [network] on runtime = "apple" stops with a "not ready" message. The code behind it is built, and tested
-against a stand in for the container CLI. No part of it has run on a Mac. This is what a person with a Mac does in one
-session, and what has to be true before the stop is removed.
+A launch with [network] on runtime = "apple" was stopped with a "not ready" message until a person had run this on a
+Mac and no check failed. [The Run That Took the Stop Away](#the-run-that-took-the-stop-away) has that run. This is what a
+person with a Mac does in one session, after a change to the lock, the sidecars or the runtime's release, and what
+has to be true for the stop to stay away.
 
 **Run.** On a Mac with Apple Silicon, macOS 26 or later and the container CLI running, run:
 
@@ -333,8 +334,8 @@ lines say the versions of container and macOS: copy them into the table at the e
   person's run.
 - *Whether root in an exec has the capabilities that `setpriv` needs.* Apple's runtime gives a process from `exec` the capability
   sets of the container's configuration (RuntimeService, in the source of the container project), which for root are the four
-  of the lock. `lock.sh --as-coder` needs SETUID, SETGID and SETPCAP to drop. If the exec fails, read its message, and **do not
-  remove the stop**. Every `exec` of the agent's container goes through it, so a failure shows at once as a shell that does not
+  of the lock. `lock.sh --as-coder` needs SETUID, SETGID and SETPCAP to drop. If the exec fails, read its message, and **put the
+  stop back**. Every `exec` of the agent's container goes through it, so a failure shows at once as a shell that does not
   start. The checks in group 3 read the result.
 - *Whether the forwarder of the tcp entries is listening before the agent starts.* The forwarder holds the lifeline on
   127.0.0.1:7000, and the agent's `hold` waits for it. The tcp checks run as soon as the agent is up: if the entry by name
@@ -377,17 +378,30 @@ lines say the versions of container and macOS: copy them into the table at the e
   named differently, the launch stops with a message that says what it read.
 - *Whether `-p 127.0.0.1:3000:3000` on a container that is also on an internal network publishes the port.*
 
-**To remove the stop.** In one commit:
-
-1. Set `appleNetworkVerified` to true in `cmd/network.go`.
-2. Change `TestAppleNetworkStopStays` in `cmd/network_apple_test.go` to say that the stop is gone.
-3. Put the versions in the table below, and change the "not ready" wording of [Network Controls](../network.md) and the first
-   sentence of [Security](../SECURITY.md#apples-runtime-and-network).
-4. Say in the commit message which checks were run, on which Mac, and what was written down by hand.
+#### The Run That Took the Stop Away
 
 | Date | macOS | container | Checks | Result |
 |------|-------|-----------|--------|--------|
-| Not run | | | | |
+| 2026-12-30 | 27.3 | 1.8.0 | `scripts/verify.sh apple`: three sessions, with one sidecar and with both | 142 passed, 0 failed, 21 not run |
+
+The Mac has Apple Silicon, and its firewall blocks all incoming connections. What did not run, in each session that has
+the check:
+
+- Cloud metadata and a public IPv6 address: neither answers from that Mac, so a refusal in the agent would show nothing.
+- UDP 443 and ICMP: no public host answers the first, and the image has no `ping`.
+- A TCP and a UDP listener on the Mac: the proof asked the listener at the Mac's address and read its answer, which
+  the firewall prevents. The TCP check passed in the runs before, with the proof at the loopback address, and its proof
+  has changed since. The UDP check cannot run with that firewall on.
+- A `tcp` entry by IP address at the Mac's address: the firewall again. An entry by name reached a real host.
+- A judge on the Mac, which has a stop of its own.
+
+One launch with a real agent at work has run on this runtime: Claude Code, with `unknown = "deny"`, did a code review
+that edited a file, and a web search. From the output a person read the routes after the
+lock: one for each sidecar and no other, with IPv6 refused by the lock's rule and not by the sysctl. Nobody read
+`container logs` or `container inspect` by hand.
+
+**To put the stop back**, after a run that fails: set `appleNetworkVerified` to false in `cmd/network.go`, change
+`TestAppleNetworkStopIsGone` in `cmd/network_apple_test.go`, and say here which check failed, in one commit.
 
 ### Bad Site and Repository List Checks for a Person
 

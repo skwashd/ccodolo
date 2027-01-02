@@ -3,7 +3,6 @@ package agent
 import (
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // The record of what was run with [network] on, for each agent. A person fills it in by editing the one table named
@@ -104,6 +103,12 @@ var recorded = []Result{
 	{Agent: Claude, Runtime: RuntimeDocker, SignIn: SignInBrowser, Step: StepLogin, Status: Passed, Version: "2.1.358", Date: "2026-12-30"},
 	{Agent: Claude, Runtime: RuntimeDocker, SignIn: SignInBrowser, Step: StepTask, Status: Passed, Version: "2.1.358", Date: "2026-12-30"},
 	{Agent: Claude, Runtime: RuntimeDocker, SignIn: SignInBrowser, Step: StepSearch, Status: Passed, Version: "2.1.358", Date: "2026-12-30", Where: "provider"},
+	// The maintainer ran these on Apple's runtime, in a real session on this project with unknown = "deny"
+	// and a browser login that the project already held, so the login step has no row. The task was a code
+	// review that edited a file. Where the search ran was not noted: with unknown = "deny" and no search
+	// host in allow, the container could not have reached one, so it is recorded as the provider's.
+	{Agent: Claude, Runtime: RuntimeApple, SignIn: SignInBrowser, Step: StepTask, Status: Passed, Version: "2.1.358", Date: "2027-01-01"},
+	{Agent: Claude, Runtime: RuntimeApple, SignIn: SignInBrowser, Step: StepSearch, Status: Passed, Version: "2.1.358", Date: "2027-01-01", Where: "provider"},
 	// The same two passes for Codex, signed in with a device code. The refresh step was not waited for.
 	{Agent: Codex, Runtime: RuntimeDocker, SignIn: SignInDevice, Step: StepLogin, Status: Passed, Version: "0.180.0", Date: "2026-12-30"},
 	{Agent: Codex, Runtime: RuntimeDocker, SignIn: SignInDevice, Step: StepTask, Status: Passed, Version: "0.180.0", Date: "2026-12-30"},
@@ -187,19 +192,4 @@ func (r Result) Describe() string {
 		s += ": " + r.Note
 	}
 	return s
-}
-
-// StepNames joins steps for a message: "login, task and refresh".
-func StepNames(steps []Step) string {
-	names := make([]string, len(steps))
-	for i, s := range steps {
-		names[i] = string(s)
-	}
-	switch len(names) {
-	case 0:
-		return ""
-	case 1:
-		return names[0]
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }

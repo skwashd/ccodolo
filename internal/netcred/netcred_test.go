@@ -399,7 +399,7 @@ func TestCollectStopsForAnAWSSessionToken(t *testing.T) {
 
 func TestLaunchLinesNameTheSigningPair(t *testing.T) {
 	lines := strings.Join(LaunchLines(LaunchInfo{Signing: []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, SigningHosts: []string{"sts.amazonaws.com:443", "s3.us-east-1.amazonaws.com:443"}}), "\n")
-	for _, want := range []string{"AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY", "s3.us-east-1.amazonaws.com:443, sts.amazonaws.com:443, which you named in allow, are signed by the proxy", "reaches whoever runs those hosts", "no presigned URLs"} {
+	for _, want := range []string{"AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY", "signs requests over HTTPS to s3.us-east-1.amazonaws.com:443, sts.amazonaws.com:443", "docs/network.md, AWS Keys"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("missing %q in %q", want, lines)
 		}
@@ -409,7 +409,7 @@ func TestLaunchLinesNameTheSigningPair(t *testing.T) {
 	}
 	// With no host to sign for, the launch warns by name that nothing will be signed.
 	lines = strings.Join(LaunchLines(LaunchInfo{Signing: []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}}), "\n")
-	for _, want := range []string{"Warning: the proxy holds the real value of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY", "nothing will be signed"} {
+	for _, want := range []string{"Warning: the proxy holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY", "nothing is signed"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("missing %q in %q", want, lines)
 		}
@@ -451,13 +451,13 @@ func TestLaunchLines(t *testing.T) {
 	})
 	all := strings.Join(lines, "\n")
 	for _, want := range []string{
-		"GH_TOKEN is a placeholder in the container", "api.github.com, github.com", "take no other key",
-		"DB_KEY, NPM_TOKEN from [secrets] are held by the proxy", "replacement token for each", "*.example.com:443, registry.npmjs.org:443", "not pinned",
-		"and at the agent's own hosts (api.anthropic.com:443, statsig.anthropic.com:443)", "The hosts of mcp servers are not among them",
+		"GH_TOKEN is a placeholder in the container", "api.github.com, github.com", "take no other credential",
+		"DB_KEY, NPM_TOKEN from [secrets] are held by the proxy", "a replacement token", "*.example.com:443, registry.npmjs.org:443", "not pinned",
+		"and at the agent's own hosts (api.anthropic.com:443, statsig.anthropic.com:443)", "docs/network.md, Credentials",
 		"Warning: the allow entry plain.test:80 is plain HTTP",
-		"AWS_REGION from passthrough_vars is in the container as the real value, and the proxy does not look for it",
+		"AWS_REGION from passthrough_vars is the real value in the container, and the proxy does not look for it.",
 		"The agent's own provider (api.anthropic.com, statsig.anthropic.com) is not pinned",
-		"Warning: GH_TOKEN starts with ghp_", "fine grained",
+		"Warning: GH_TOKEN is a classic GitHub token (ghp_)", "fine grained",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in\n%s", want, all)
@@ -469,12 +469,12 @@ func TestLaunchLines(t *testing.T) {
 	}
 	// Held secrets and nowhere to swap them is a warning.
 	nowhere := LaunchLines(LaunchInfo{Held: []string{"NPM_TOKEN"}})
-	if len(nowhere) != 2 || !strings.HasPrefix(nowhere[1], "Warning: NPM_TOKEN from [secrets] is held") || !strings.Contains(nowhere[1], "no host where a token can be swapped") {
+	if len(nowhere) != 1 || !strings.HasPrefix(nowhere[0], "Warning: NPM_TOKEN from [secrets] is held") || !strings.Contains(nowhere[0], "no host takes it") {
 		t.Errorf("lines = %v", nowhere)
 	}
 	// The agent's hosts alone are enough to swap at, and are named alone.
 	agentOnly := LaunchLines(LaunchInfo{Held: []string{"A"}, AgentSwapHosts: []string{"api.anthropic.com:443"}})
-	if len(agentOnly) != 2 || strings.Contains(agentOnly[1], "Warning") || !strings.Contains(agentOnly[1], "over HTTPS, at the agent's own hosts (api.anthropic.com:443).") || strings.Contains(agentOnly[1], "that you listed in allow") {
+	if len(agentOnly) != 1 || strings.Contains(agentOnly[0], "Warning") || !strings.Contains(agentOnly[0], "over HTTPS, at the agent's own hosts (api.anthropic.com:443),") || strings.Contains(agentOnly[0], "that you listed in allow") {
 		t.Errorf("lines = %v", agentOnly)
 	}
 	// A long list of the agent's hosts is cut too, and does not hide the user's.
@@ -482,7 +482,7 @@ func TestLaunchLines(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		longAgent = append(longAgent, fmt.Sprintf("a%02d.test:443", i))
 	}
-	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: []string{"mine.test:443"}, AgentSwapHosts: longAgent}); !strings.Contains(l[1], "(mine.test:443)") || !strings.Contains(l[1], "and 4 more") || strings.Contains(l[1], "a11.test") {
+	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: []string{"mine.test:443"}, AgentSwapHosts: longAgent}); !strings.Contains(l[0], "(mine.test:443)") || !strings.Contains(l[0], "and 4 more") || strings.Contains(l[0], "a11.test") {
 		t.Errorf("lines = %v", l)
 	}
 	// A long list of hosts is cut, and says how many are left.
@@ -490,7 +490,7 @@ func TestLaunchLines(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		many = append(many, fmt.Sprintf("h%02d.test:443", i))
 	}
-	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: many}); !strings.Contains(l[1], "and 4 more") || strings.Contains(l[1], "h11.test") {
+	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: many}); !strings.Contains(l[0], "and 4 more") || strings.Contains(l[0], "h11.test") {
 		t.Errorf("lines = %v", l)
 	}
 	// With nothing to say about credentials, only the way out.
@@ -555,19 +555,19 @@ func TestCollectAllowsTwoHeldSecretsThatAreTheSame(t *testing.T) {
 	}
 }
 
-// One line names every held variable, says that it is searched for and that the container has a
-// token, and where a setting belongs. Names only.
-func TestLaunchLineSaysWhatIsHeldAndWhereASettingBelongs(t *testing.T) {
+// One line names every held variable, says that the container has a token and where it is
+// swapped, and names the page that has the rest, such as where a setting belongs. Names only.
+func TestLaunchLineSaysWhatIsHeld(t *testing.T) {
 	l := LaunchLines(LaunchInfo{Held: []string{"NODE_ENV", "API_KEY"}, SwapHosts: []string{"api.example.com:443"}})
 	if len(l) == 0 {
 		t.Fatal("no lines")
 	}
-	for _, want := range []string{"API_KEY, NODE_ENV", "from [secrets]", "searches every request for it, at every host", "replacement token for each", "NODE_ENV=production belongs in [environment]", "secret_leak"} {
+	for _, want := range []string{"API_KEY, NODE_ENV", "from [secrets]", "a replacement token", "api.example.com:443", "refuses the token and the value anywhere else", "docs/network.md, Credentials"} {
 		if !strings.Contains(l[0], want) {
 			t.Errorf("the line lacks %q: %s", want, l[0])
 		}
 	}
-	if got := LaunchLines(LaunchInfo{Passthrough: []string{"X"}}); len(got) != 1 || strings.Contains(got[0], "searches every request") {
+	if got := LaunchLines(LaunchInfo{Passthrough: []string{"X"}}); len(got) != 1 || strings.Contains(got[0], "held by the proxy") {
 		t.Errorf("a launch with no held secret says it: %v", got)
 	}
 }

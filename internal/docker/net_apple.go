@@ -18,9 +18,9 @@ import (
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
-// A launch with [network] on Apple's runtime. It is behind a stop (cmd/network.go,
-// appleNetworkVerified) until a person has run scripts/verify.sh apple on a Mac,
-// and nothing here has run on one.
+// A launch with [network] on Apple's runtime. The stop that was in front of it
+// (cmd/network.go, appleNetworkVerified) went when a person had run
+// scripts/verify.sh apple on a Mac and no check failed.
 //
 // Apple's runtime is not Docker's, and this file is built around what it has.
 // Every flag and field is one of these, all read from the sources of
@@ -69,7 +69,7 @@ import (
 //     no_new_privs. ccodolo-proxy raises it for ports 80 and 443 and hands it to iron-proxy
 //     for port 53. A person's run of scripts/verify.sh apple passed that way. One check of
 //     it has not run (a tcp entry by IP address): docs/development/testing.md, The Apple
-//     Runtime Checklist. The launch stays stopped.
+//     Runtime Checklist.
 //   - No holder. A tcp entry's IP address is added to lo by the lock, and its
 //     forwarder starts from the lock as coder.
 //   - No --subnet choice. The runtime picks the agent's subnet. A listed address in

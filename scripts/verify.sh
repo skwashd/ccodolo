@@ -14,7 +14,7 @@
 #                                [--key-env NAME] [--thresholds 0.5,0.9] [--focus SENTENCE]. It starts no model. Without --url the run against a real judge is NOT RUN
 #   scripts/verify.sh apple      [network] on Apple's runtime: the route lock, PID 1 and every exec as coder, the isolation probes,
 #                                tcp entries with one and both sidecars (needs a Mac with Apple Silicon and the container CLI;
-#                                prints NOT RUN on any other machine; nobody has run it)
+#                                prints NOT RUN on any other machine)
 #
 # Every check prints PASS, FAIL or NOT RUN with a reason. The exit status is
 # non-zero if any check FAILs. NOT RUN is never counted as a pass.
@@ -1748,12 +1748,12 @@ mode_container() {
 # --- Apple's runtime ---
 #
 # scripts/verify.sh apple is for a person with a Mac. It prints NOT RUN on any other
-# machine, and nobody has run it. It starts the sidecars of a session with [network] on
+# machine. It starts the sidecars of a session with [network] on
 # `container` with the same code a launch uses (scripts/verify/netsession -runtime apple),
 # starts the agent through the route lock the way a launch does, and checks what the
-# lock is for. A launch itself is still stopped (cmd/network.go, appleNetworkVerified):
-# this is what has to pass before that stop is removed. "The Apple Runtime Checklist" in
-# docs/development/testing.md is the list, and says what is left for a person to read.
+# lock is for. A launch is allowed because a run of this passed (cmd/network.go,
+# appleNetworkVerified): a run that fails is a reason to stop it again. "The Apple Runtime
+# Checklist" in docs/development/testing.md is the list, and says what is left for a person to read.
 
 # apple_host_ready: 0 when this machine can run the checks, else 1 with APPLE_WHY set. It
 # sets APPLE_VERSION and APPLE_MACOS, which the results are written down with.

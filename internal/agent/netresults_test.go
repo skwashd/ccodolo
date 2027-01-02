@@ -165,18 +165,3 @@ func TestVerdict(t *testing.T) {
 		}
 	})
 }
-
-func TestStepNames(t *testing.T) {
-	for _, tc := range []struct {
-		in   []Step
-		want string
-	}{
-		{nil, ""}, {[]Step{StepLogin}, "login"},
-		{[]Step{StepLogin, StepTask}, "login and task"},
-		{Steps(), "login, task, search and refresh"},
-	} {
-		if got := StepNames(tc.in); got != tc.want {
-			t.Errorf("%v: %q", tc.in, got)
-		}
-	}
-}

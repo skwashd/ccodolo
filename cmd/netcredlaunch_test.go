@@ -136,9 +136,9 @@ func TestCredentialFromSecretsIsAPlaceholderInTheAgentAndRealOnlyInTheLoad(t *te
 	// The lines: what is pinned, the way out, and the classic token.
 	for _, w := range []string{
 		"GH_TOKEN is a placeholder in the container", "api.github.com, github.com",
-		"Warning: GH_TOKEN starts with ghp_", "fine grained",
-		"OTHER_SECRET from [secrets] is held by the proxy, and the container has a replacement token for it",
-		"in a request header, over HTTPS, at the hosts that you listed in allow (api.github.com:443, github.com:443)",
+		"Warning: GH_TOKEN is a classic GitHub token (ghp_)", "fine grained",
+		"OTHER_SECRET from [secrets] is held by the proxy, and the container has a replacement token.",
+		"in a header, over HTTPS, at the hosts that you listed in allow (api.github.com:443, github.com:443)",
 		"and at the agent's own hosts (api.anthropic.com:443, platform.claude.com:443)",
 	} {
 		if !strings.Contains(stderr, w) {
@@ -262,7 +262,7 @@ func TestFetchedSecretsAreHeldAndPassthroughVarsAreAsTheyWere(t *testing.T) {
 	}
 	for _, w := range []string{
 		"API_KEY from [secrets] is held by the proxy", "The agent's own provider (",
-		"AWS_REGION, NPM_TOKEN, SHORT from passthrough_vars are in the container as the real values, and the proxy does not look for them",
+		"AWS_REGION, NPM_TOKEN, SHORT from passthrough_vars are the real values in the container, and the proxy does not look for them.",
 	} {
 		if !strings.Contains(stderr, w) {
 			t.Errorf("stderr lacks %q:\n%s", w, stderr)
@@ -383,8 +383,7 @@ func TestTheAWSKeyPairIsHeldAndTheProxySignsWithIt(t *testing.T) {
 		}
 	}
 	for _, w := range []string{
-		"The proxy holds the real value of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, from [secrets]",
-		"Requests over HTTPS to s3.us-east-1.amazonaws.com:443, sts.amazonaws.com:443, which you named in allow, are signed by the proxy",
+		"The proxy holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY and signs requests over HTTPS to s3.us-east-1.amazonaws.com:443, sts.amazonaws.com:443 with them.",
 		"AWS_REGION from [secrets] is held by the proxy",
 	} {
 		if !strings.Contains(stderr, w) {
@@ -408,7 +407,7 @@ func TestTheAWSKeyPairWithNoAWSHostInAllowWarnsThatNothingIsSigned(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stderr, "Warning: the proxy holds the real value of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") || !strings.Contains(stderr, "nothing will be signed") {
+	if !strings.Contains(stderr, "Warning: the proxy holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") || !strings.Contains(stderr, "nothing is signed") {
 		t.Errorf("no warning:\n%s", stderr)
 	}
 }
@@ -595,7 +594,7 @@ func TestLongValuesAreNamedAtLaunchAndPassthroughVarsAreNotCounted(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "GH_TOKEN is long, so the proxy looks for a window of 64 bytes") {
+	if !strings.Contains(out, "GH_TOKEN is long, so the proxy searches for 64 bytes from the middle of it.") {
 		t.Errorf("no line for the long value:\n%s", out)
 	}
 	if doc := f.proxyLoad(t); len(doc.Secrets) != 1 {

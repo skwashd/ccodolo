@@ -478,7 +478,7 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 	if nl.lists != nil && nl.lists.stale != "" {
 		fmt.Fprintln(os.Stderr, "Warning:", nl.lists.stale)
 	}
-	for _, w := range networkAgentWarnings(cfg, rt, nl.warnings) {
+	for _, w := range nl.warnings {
 		fmt.Fprintln(os.Stderr, "Warning:", w)
 	}
 	if nl.git != nil {
@@ -563,18 +563,21 @@ func plural(n int, one, many string) string {
 }
 
 // networkLaunchLines returns the lines to print for a launch with [network] on.
-// It is pure. The first line says that the section is experimental, and what
-// that means: no container launch has been run by anyone yet.
+// It is pure. The first line says that the section is experimental, and where
+// to read what was tested. A line states what is in effect for this launch and
+// names the page that explains it: the explanation is not repeated at every
+// launch. What holds for every launch, such as an image build that uses the
+// open network, is in docs/network.md and not here.
 func networkLaunchLines(info networkLaunchInfo) []string {
-	lines := []string{"[network] is experimental, and it works on Docker only. The proxy is the agent's only way out. Nobody has run it against a real Docker server yet: docs/network.md says what was tested."}
+	lines := []string{"[network] is experimental. docs/network.md says what was tested."}
 	if info.Apple {
-		lines = append(lines, "On Apple's runtime the limit is a route lock inside the agent's own VM. That is weaker than Docker's: root with NET_ADMIN in the VM could undo it. docs/SECURITY.md has the detail.")
+		lines = append(lines, "On Apple's runtime the limit is weaker than Docker's. docs/SECURITY.md says how.")
 	}
 	hosts := fmt.Sprintf("%d %s allowed", info.Allowed, plural(info.Allowed, "host rule is", "host rules are"))
 	budgetLine := fmt.Sprintf("%d KB for each domain and %d KB for all of them together, provisional", netpolicy.DomainBudget>>10, netpolicy.TotalBudget>>10)
 	switch info.Unknown {
 	case "allow":
-		lines = append(lines, `unknown = "allow": a host that nothing names is allowed. That is nearly everything on the web, so only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name. The only limit on how much text the agent can send to such a host is a budget: "+budgetLine+". It counts the path, query, body, headers that are not standard, and the host name. A WebSocket or other stream, a tunnel, and a flood of headers are refused outright, because they cannot be counted. A host in allow has no budget and may stream.")
+		lines = append(lines, `unknown = "allow": nearly everything on the web is allowed. Only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name. A budget limits the text sent to any other host: "+budgetLine+". docs/network.md, Budgets for Unknown Hosts, says what it counts.")
 	case "judge":
 		lines = append(lines, hosts+".")
 		if info.Judge != nil {
@@ -593,9 +596,8 @@ func networkLaunchLines(info networkLaunchInfo) []string {
 		lines = append(lines, line)
 	}
 	if !info.GitOn {
-		lines = append(lines, "Git over SSH has nowhere to go with [network] alone: add a [git] section for it. Git over HTTPS goes through the proxy.")
+		lines = append(lines, "Git over SSH needs a [git] section.")
 	}
-	lines = append(lines, "Image builds and the connector lookup still use the open network.")
 	return lines
 }
 
@@ -647,9 +649,9 @@ func maxConnectionsLine(conns int, proxyMemory string) string {
 	_, formula := docker.ProxyMemory("", conns)
 	if proxyMemory != "" {
 		_, set := docker.ProxyMemory(proxyMemory, conns)
-		return fmt.Sprintf("The proxy accepts at most %d connections at once (max_connections). The formula gives it %d MiB for that, and proxy_memory sets %d MiB instead.", conns, formula, set)
+		return fmt.Sprintf("The proxy accepts at most %d connections at once (max_connections). proxy_memory gives it %d MiB, and not the %d MiB that follows from that.", conns, set, formula)
 	}
-	return fmt.Sprintf("The proxy accepts at most %d connections at once (max_connections), and its memory is %d MiB, worked out from that. docs/network.md has the sum.", conns, formula)
+	return fmt.Sprintf("The proxy accepts at most %d connections at once (max_connections), and has %d MiB for them.", conns, formula)
 }
 
 // proxyMemoryLine is the line for a proxy_memory under what the formula gives for
@@ -666,6 +668,6 @@ func proxyMemoryLine(configured string, conns int) string {
 		return ""
 	}
 	room := proxymem.RoomForBodies(mib)
-	return fmt.Sprintf("The proxy has %d MiB (proxy_memory), under the %d MiB that its limits call for. That leaves room for %d %s of %d MiB at once, and a proxy that runs out of memory stops: the session then has no web access. docs/network.md has the sum.",
+	return fmt.Sprintf("The proxy has %d MiB (proxy_memory), under the %d MiB that its limits call for: room for %d %s of %d MiB at once. A proxy that runs out of memory stops. docs/network.md, The Proxy's Memory.",
 		mib, def, room, plural(int(room), "upload", "uploads"), netpolicy.DefaultBodyLimit>>20)
 }

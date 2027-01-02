@@ -436,9 +436,9 @@ did not see that, on a Mac with forwarding on.
 
 So ccodolo closes it from inside. Each container has its own VM and its own routes.
 
-**Status.** Task 12 built all of this, and none of it has run on a Mac. The launch still stops
-(`appleNetworkVerified` in `cmd/network.go`, pinned by `TestAppleNetworkStopStays`) until a person has run
-`scripts/verify.sh apple` and every line passed: see
+**Status.** Task 12 built all of this. A person has run `scripts/verify.sh apple` on a Mac and no check failed, so the
+stop that was in front of the launch is gone (`appleNetworkVerified` in `cmd/network.go` is true, pinned by
+`TestAppleNetworkStopIsGone`). What ran, and what did not, is in
 [The Apple Runtime Checklist](testing.md#the-apple-runtime-checklist).
 
 **The lock.** `embedded/scripts/lock.sh` is in the image only for Apple's runtime with `[network]` on
@@ -989,7 +989,7 @@ every address cannot share a `tcp` port. The log has the host, port, bytes each 
 Tested with real sockets on loopback (Linux binds `127.0.1.1` and `127.0.1.2` with no right): two entries on
 one port reach two different receivers, through the real forwarder and the real proxy, by name and by IP address.
 Not tested, because they need a container: adding a listed IP address to the loopback interface (`NET_ADMIN`), the
-holder container, and no route to an unlisted address. Task 11 built them, and they are checked by `scripts/verify.sh container`, which no one has run.
+holder container, and no route to an unlisted address. Task 11 built them, and they are checked by `scripts/verify.sh container`, which passed in a person's run.
 Task 12 does the same for Apple's runtime, without a holder: the lock adds the addresses and starts the forwarder. The spike's Python forwarder had
 worked on Docker 29.10 for Linux and not on Apple's runtime.
 
@@ -1698,8 +1698,7 @@ memory.
   capability is not in the bounding set, and `no-new-privileges` does not change that: an earlier form of the image
   had the flag on both programs, and a person's run of `scripts/verify.sh container` stopped with
   `exec: "/usr/local/bin/ccodolo-proxy": operation not permitted`. The present form passed a person's runs on both
-  runtimes. The launch on Apple's runtime is still stopped, because one check there has not run: a `tcp` entry by IP
-  address.
+  runtimes.
 - The proxy's log goes to its standard output, or to `proxy.log` in the directory given with `-log-dir`. Each
   line is JSON with a `kind`: `decision` (host, port, method, code, rule, time in milliseconds, and
   `not_fully_checked`), `tcp` (entry, host, port, result, bytes each way, time), `upstream_error` (host, status and the

@@ -65,9 +65,9 @@ func TestJudgeLaunchLinesNameTheFocus(t *testing.T) {
 		source config.FocusSource
 		want   string
 	}{
-		"focus":   {config.FocusFlag, "the --focus of this run: Research."},
-		"config":  {config.FocusConfig, "focus in [network]: Research."},
-		"generic": {config.FocusGeneric, "a generic one: Research."},
+		"focus":   {config.FocusFlag, "The focus, from --focus: Research."},
+		"config":  {config.FocusConfig, "The focus, from focus in [network]: Research."},
+		"generic": {config.FocusGeneric, "a generic one and will refuse more: Research. Set one with --focus, or focus in [network]."},
 	} {
 		lines := strings.Join(judgeLaunchLines(judgeLaunchInfo{URL: "http://j.test", Threshold: 0.9, Focus: "Research.", Source: tc.source}, ""), "\n")
 		if !strings.Contains(lines, tc.want) {
@@ -97,7 +97,7 @@ func TestFocusFlagOnALaunch(t *testing.T) {
 	if !strings.Contains(load, `"focus":"Research a new feature."`) || !strings.Contains(load, `"focus_flag":true`) || strings.Contains(load, "Triage and refine") {
 		t.Errorf("the policy in the load document: %s", load)
 	}
-	if !strings.Contains(stderr, "the --focus of this run: Research a new feature.") {
+	if !strings.Contains(stderr, "The focus, from --focus: Research a new feature.") {
 		t.Errorf("the launch does not name the focus:\n%s", stderr)
 	}
 

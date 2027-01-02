@@ -570,8 +570,6 @@ func (p Policy) Digest() string {
 }
 
 // UnobservedWarning is the warning of an agent whose hosts nobody has watched.
-// The launch replaces it with one message that also says which steps were not
-// run, so it needs the text to find it.
 func UnobservedWarning(agent string) string {
 	return fmt.Sprintf("the hosts that %s contacts have not been observed, so none is allowed for it. It probably cannot reach its model provider: add the hosts to allow", agent)
 }
