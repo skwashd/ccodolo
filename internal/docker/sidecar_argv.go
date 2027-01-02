@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"fmt"
 	"strconv"
 )
 
@@ -38,6 +39,9 @@ type SidecarTmpfs struct {
 	// as "0700".
 	UID, GID int
 	Mode     string
+	// NoSize leaves the size at the runtime's default (half the memory), as
+	// the proxy's notes say. Otherwise it is 1 MiB.
+	NoSize bool
 }
 
 // SidecarSpec describes one sidecar container. The same struct starts the
@@ -51,6 +55,26 @@ type SidecarSpec struct {
 	Args   []string
 	Mounts []SidecarMount
 	Tmpfs  []SidecarTmpfs
+
+	// The fields below are for the proxy and the holder, and are Docker only: a
+	// spec that sets one for Apple's runtime is refused, because a flag that
+	// cannot be given there would be a faked limit. Each is empty for the git
+	// gateway, whose argv does not change.
+
+	// IP is the address on Network. Empty means the runtime picks one.
+	IP string
+	// User is "uid:gid". Empty leaves it to the image.
+	User string
+	// Memory overrides the default memory limit.
+	Memory string
+	// Sysctls are "name=value" for --sysctl.
+	Sysctls []string
+	// DNS is the one DNS server of the container.
+	DNS string
+	// Publish are the values of --publish.
+	Publish []string
+	// Entrypoint replaces the image's entrypoint.
+	Entrypoint string
 }
 
 // Name is the container's name.
@@ -89,13 +113,44 @@ func networkRemoveArgs(rt Runtime, name string) []string {
 // hardeningArgs leaves out the process limit as well. This is to be checked on
 // a Mac: see docs/development/testing.md.
 func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
+	if rt != RuntimeDocker {
+		if spec.IP != "" || spec.User != "" || spec.Memory != "" || len(spec.Sysctls) > 0 || spec.DNS != "" || len(spec.Publish) > 0 || spec.Entrypoint != "" {
+			return nil, fmt.Errorf("a %s sidecar with a user, memory limit, sysctl, DNS server, published port, entrypoint or address is not supported on this runtime", spec.Role)
+		}
+	}
 	args := []string{"run", "-d", "--rm", "--name", spec.Name(), "--network", spec.Network}
+	if spec.IP != "" {
+		args = append(args, "--ip", spec.IP)
+	}
 	args = append(args, sidecarLabels(spec.Role, spec.ID)...)
 	args = append(args, hardeningArgs(rt)...)
 	if rt == RuntimeDocker {
-		args = append(args, "--memory", sidecarMemory, "--read-only")
+		memory := sidecarMemory
+		if spec.Memory != "" {
+			memory = spec.Memory
+		}
+		args = append(args, "--memory", memory, "--read-only")
+		if spec.User != "" {
+			args = append(args, "--user", spec.User)
+		}
+		for _, s := range spec.Sysctls {
+			args = append(args, "--sysctl", s)
+		}
+		if spec.DNS != "" {
+			args = append(args, "--dns", spec.DNS)
+		}
+		for _, p := range spec.Publish {
+			args = append(args, "--publish", p)
+		}
+		if spec.Entrypoint != "" {
+			args = append(args, "--entrypoint", spec.Entrypoint)
+		}
 		for _, t := range spec.Tmpfs {
-			opts := "rw,noexec,nosuid,size=1m,uid=" + strconv.Itoa(t.UID) + ",gid=" + strconv.Itoa(t.GID) + ",mode=" + t.Mode
+			opts := "rw,noexec,nosuid,"
+			if !t.NoSize {
+				opts += "size=1m,"
+			}
+			opts += "uid=" + strconv.Itoa(t.UID) + ",gid=" + strconv.Itoa(t.GID) + ",mode=" + t.Mode
 			args = append(args, "--tmpfs", t.Path+":"+opts)
 		}
 	}

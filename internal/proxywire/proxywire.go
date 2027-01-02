@@ -140,3 +140,52 @@ func ExtraHTTPSPorts(p *netpolicy.Policy) []int {
 	}
 	return out
 }
+
+// EncodeLoad makes the document for "load" from req and the CA's private key.
+// req.CAKey is ignored: the key is given as bytes, so the host can clear them
+// (netca.CA.Wipe) and the document after the send, and never has the key as a
+// string, which cannot be cleared. Kind and Version are set. The result holds
+// the key, so it goes to the standard input of "load" and nowhere else: never a
+// file, argv or the environment. The caller clears it after use.
+func EncodeLoad(req LoadRequest, caKey []byte) ([]byte, error) {
+	wire := struct {
+		Kind      string          `json:"kind"`
+		Version   int             `json:"version"`
+		Project   string          `json:"project"`
+		Policy    json.RawMessage `json:"policy"`
+		InsideIP  string          `json:"inside_ip"`
+		OutsideIP string          `json:"outside_ip,omitempty"`
+		Ports     []int           `json:"ports,omitempty"`
+		CACert    string          `json:"ca_cert"`
+		CAKey     json.RawMessage `json:"ca_key"`
+	}{
+		Kind: KindLoad, Version: Version, Project: req.Project, Policy: req.Policy,
+		InsideIP: req.InsideIP, OutsideIP: req.OutsideIP, Ports: req.Ports,
+		CACert: req.CACert, CAKey: quoteBytes(caKey),
+	}
+	out, err := json.Marshal(wire)
+	clear(wire.CAKey)
+	return out, err
+}
+
+// quoteBytes is b as a JSON string. A key in PEM form is base64, dashes, spaces
+// and line feeds, and the line feeds are the only bytes to escape. Any other
+// byte that JSON needs escaped makes the document wrong, which the proxy then
+// refuses, so it is not allowed through.
+func quoteBytes(b []byte) json.RawMessage {
+	out := make([]byte, 0, len(b)+len(b)/32+2)
+	out = append(out, '"')
+	for _, c := range b {
+		switch {
+		case c == '\n':
+			out = append(out, '\\', 'n')
+		case c == '\r':
+			out = append(out, '\\', 'r')
+		case c < 0x20 || c == '"' || c == '\\' || c >= 0x7f:
+			out = append(out, '?')
+		default:
+			out = append(out, c)
+		}
+	}
+	return append(out, '"')
+}

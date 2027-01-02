@@ -31,6 +31,9 @@ const (
 	RoleProxy      = "proxy"
 	RoleHolder     = "holder"
 	RoleNetwork    = "network"
+	// RoleAddr is the one shot container that adds the listed IP addresses to
+	// the holder's loopback interface.
+	RoleAddr = "addr"
 )
 
 // rolePart is the middle of a name: ccodolosc-<part>-<id>.
@@ -39,6 +42,7 @@ var rolePart = map[string]string{
 	RoleProxy:      "proxy",
 	RoleHolder:     "hold",
 	RoleNetwork:    "net",
+	RoleAddr:       "addr",
 }
 
 // SidecarName returns the name of the container or network with the given role

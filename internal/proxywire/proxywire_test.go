@@ -88,3 +88,25 @@ func TestHostSidePackagesDoNotLinkGRPC(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeLoadRoundTripsAndKeepsTheKeyOutOfTheStruct(t *testing.T) {
+	key := []byte("-----BEGIN PRIVATE KEY-----\nAAAA\nBBBB\n-----END PRIVATE KEY-----\n")
+	req := LoadRequest{
+		Project: "demo", Policy: json.RawMessage(`{"version":1}`), InsideIP: "172.30.5.2", OutsideIP: "172.18.0.2",
+		Ports: []int{3000}, CACert: "CERT", CAKey: "ignored",
+	}
+	doc, err := EncodeLoad(req, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got LoadRequest
+	if err := json.Unmarshal(doc, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != KindLoad || got.Version != Version || got.CAKey != string(key) || got.InsideIP != "172.30.5.2" || got.OutsideIP != "172.18.0.2" || got.CACert != "CERT" || len(got.Ports) != 1 {
+		t.Errorf("round trip = %+v", got)
+	}
+	if strings.Contains(string(doc), "ignored") {
+		t.Error("the CAKey field of the request was sent")
+	}
+}

@@ -86,15 +86,7 @@ func (b Backend) StartGit(ctx context.Context, spec GitSessionSpec) (*GitSession
 		return nil, err
 	}
 
-	if err := b.StartSidecar(ctx, SidecarSpec{
-		Role:    RoleGitGateway,
-		ID:      spec.ID,
-		Image:   spec.Image,
-		Network: s.Network,
-		Args:    []string{"-log-dir", gatewayLogDir},
-		Mounts:  []SidecarMount{{Host: spec.LogDir, Container: gatewayLogDir}},
-		Tmpfs:   []SidecarTmpfs{{Path: gitwire.RunDir, UID: sidecarUID, GID: sidecarUID, Mode: "0700"}},
-	}); err != nil {
+	if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Image, s.Network, spec.LogDir)); err != nil {
 		return fail(fmt.Errorf("starting the git gateway: %w", err))
 	}
 	addr, err := b.SidecarAddress(ctx, s.Gateway, s.Network)
@@ -103,19 +95,11 @@ func (b Backend) StartGit(ctx context.Context, spec GitSessionSpec) (*GitSession
 	}
 	s.Address = addr
 
-	out, err := b.Load(ctx, s.Gateway, gitwire.BinaryPath, spec.Doc)
+	reply, err := b.loadGateway(ctx, s.Gateway, spec.Doc)
 	if err != nil {
-		return fail(fmt.Errorf("sending the git gateway its settings: %w", err))
+		return fail(err)
 	}
-	if err := json.Unmarshal(out, &s.Reply); err != nil {
-		return fail(errors.New("the git gateway's answer could not be read"))
-	}
-	if s.Reply.Version != gitwire.Version {
-		return fail(fmt.Errorf("the git gateway speaks interface version %d and this ccodolo speaks %d. Use a gateway image from the same release", s.Reply.Version, gitwire.Version))
-	}
-	if s.Reply.HostKey == "" {
-		return fail(errors.New("the git gateway gave no host key"))
-	}
+	s.Reply = reply
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
@@ -150,4 +134,39 @@ func (s *GitSession) RunExtras(token string) *RunExtras {
 		},
 		Secrets: []secrets.Var{{Name: GitSessionVar, Value: token}},
 	}
+}
+
+// gatewayStartSpec is the gateway's container on network. It is the same with
+// [network] on and off: only the network differs.
+func gatewayStartSpec(id, image, network, logDir string) SidecarSpec {
+	return SidecarSpec{
+		Role:    RoleGitGateway,
+		ID:      id,
+		Image:   image,
+		Network: network,
+		Args:    []string{"-log-dir", gatewayLogDir},
+		Mounts:  []SidecarMount{{Host: logDir, Container: gatewayLogDir}},
+		Tmpfs:   []SidecarTmpfs{{Path: gitwire.RunDir, UID: sidecarUID, GID: sidecarUID, Mode: "0700"}},
+	}
+}
+
+// loadGateway sends the gateway its settings and reads its answer. The answer
+// has to be of this ccodolo's interface version and has to give a host key. The
+// error says nothing about the document.
+func (b Backend) loadGateway(ctx context.Context, name string, doc []byte) (gitwire.LoadReply, error) {
+	var reply gitwire.LoadReply
+	out, err := b.Load(ctx, name, gitwire.BinaryPath, doc)
+	if err != nil {
+		return reply, fmt.Errorf("sending the git gateway its settings: %w", err)
+	}
+	if err := json.Unmarshal(out, &reply); err != nil {
+		return reply, errors.New("the git gateway's answer could not be read")
+	}
+	if reply.Version != gitwire.Version {
+		return reply, fmt.Errorf("the git gateway speaks interface version %d and this ccodolo speaks %d. Use a gateway image from the same release", reply.Version, gitwire.Version)
+	}
+	if reply.HostKey == "" {
+		return reply, errors.New("the git gateway gave no host key")
+	}
+	return reply, nil
 }

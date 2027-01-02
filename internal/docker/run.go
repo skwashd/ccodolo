@@ -33,6 +33,17 @@ type RunExtras struct {
 	// Secrets reach the container as a bare -e NAME each, with the value in
 	// the environment of the CLI, exactly as the user's [secrets] do.
 	Secrets []secrets.Var
+	// DNS is the DNS server of the agent. Docker takes it with Network and not
+	// with JoinContainer.
+	DNS string
+	// JoinContainer, when it is not empty, puts the agent in that container's
+	// network (--network container:NAME). Network and DNS are then not used,
+	// because Docker refuses --dns, --publish and a network of its own in that
+	// mode.
+	JoinContainer string
+	// NoPublish leaves out the --publish flags of ports: a sidecar publishes
+	// them, because a container on an internal network cannot.
+	NoPublish bool
 	// After is called when the CLI has ended, on a platform where ccodolo
 	// stays alive to wait for it (Windows). On Unix the CLI replaces ccodolo,
 	// so it never runs, and the sidecars stop through their lifeline instead.
@@ -418,7 +429,9 @@ func runArgs(
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, ports...)
+	if extras == nil || !extras.NoPublish {
+		args = append(args, ports...)
+	}
 
 	// Container name.
 	args = append(args, "--name", containerName)
@@ -426,9 +439,15 @@ func runArgs(
 	// Labels identify the session to the dashboard (see sessions.go).
 	args = append(args, sessionLabelArgs(project, workdir, cfg.Agent, cfg.TmuxEnabled())...)
 
-	// A session with sidecars joins their network.
-	if extras != nil && extras.Network != "" {
+	// A session with sidecars joins their network, or the holder's.
+	switch {
+	case extras != nil && extras.JoinContainer != "":
+		args = append(args, "--network", "container:"+extras.JoinContainer)
+	case extras != nil && extras.Network != "":
 		args = append(args, "--network", extras.Network)
+		if extras.DNS != "" {
+			args = append(args, "--dns", extras.DNS)
+		}
 	}
 
 	// Working directory.
