@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+
+	"github.com/skwashd/ccodolo/internal/gitrules"
 )
 
 // WireVersion is the version of the JSON that Policy marshals to. The proxy
@@ -47,6 +49,12 @@ type Policy struct {
 	// at. They hold names and hosts only.
 	Credentials []Credential `json:"credentials,omitempty"`
 	Judge       *Judge       `json:"judge,omitempty"`
+	// Git is the repository rules of [git], for Git over HTTPS. It is absent
+	// when [git] is off. The decision service applies it before Allow, with
+	// gitrules, so a preset such as @github does not go round it. It was added
+	// to version 1 as an optional field: a policy without it still parses, and
+	// an older reader refuses one that has it, which fails closed.
+	Git []GitHost `json:"git,omitempty"`
 	// AllowRuntimeSocket is true when the user allowed a container runtime
 	// socket in the agent container.
 	AllowRuntimeSocket bool `json:"allow_runtime_socket,omitempty"`
@@ -78,6 +86,16 @@ type TCPRule struct {
 type Credential struct {
 	Name  string   `json:"name"`
 	Hosts []string `json:"hosts"`
+}
+
+// GitHost is one [[git.hosts]] entry in the policy. Its fields are those of
+// gitrules.Host.
+type GitHost struct {
+	Host   string   `json:"host"`
+	Port   int      `json:"port,omitempty"`
+	Push   []string `json:"push,omitempty"`
+	Fetch  []string `json:"fetch,omitempty"`
+	Public bool     `json:"public,omitempty"`
 }
 
 // Judge is the endpoint that decides unknown hosts.
@@ -125,6 +143,8 @@ type Input struct {
 	// Credentials maps a variable name to its hosts.
 	Credentials map[string][]string
 	JudgeURL    string
+	// Git is the repository rules of [git], empty when [git] is off.
+	Git gitrules.Rules
 	// JudgeThreshold is 0 when unset, which means the default, 0.9.
 	JudgeThreshold float64
 }
@@ -333,6 +353,10 @@ func Build(in Input) (Policy, error) {
 		p.Credentials = append(p.Credentials, c)
 	}
 
+	for _, h := range in.Git {
+		p.Git = append(p.Git, GitHost{Host: h.Name, Port: h.Port, Push: slices.Clone(h.Push), Fetch: slices.Clone(h.Fetch), Public: h.Public})
+	}
+
 	if in.JudgeURL != "" || in.Unknown == "judge" {
 		t := in.JudgeThreshold
 		if t == 0 {
@@ -503,4 +527,17 @@ func ParsePolicy(data []byte) (Policy, error) {
 		return Policy{}, fmt.Errorf("the network policy is version %d, and this program reads version %d", p.Version, WireVersion)
 	}
 	return p, nil
+}
+
+// GitRules returns the repository rules of the policy in the form the git
+// gateway uses, so the HTTPS check and the SSH check run the same code.
+func (p *Policy) GitRules() gitrules.Rules {
+	if len(p.Git) == 0 {
+		return nil
+	}
+	rules := make(gitrules.Rules, 0, len(p.Git))
+	for _, h := range p.Git {
+		rules = append(rules, gitrules.Host{Name: h.Host, Port: h.Port, Push: h.Push, Fetch: h.Fetch, Public: h.Public})
+	}
+	return rules
 }

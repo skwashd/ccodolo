@@ -1,0 +1,105 @@
+package netpolicy
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// DeniedHeader is the header of a refusal that carries its Code.
+const DeniedHeader = "X-Ccodolo-Denied"
+
+// RefusalStatus is the HTTP status of a refusal.
+const RefusalStatus = 403
+
+// hintTarget is what to give `ccodolo net allow` for the host and port of a
+// decision: the host for the web ports, and "host:port" for another.
+func (d Decision) hintTarget() string {
+	if d.Port == 0 || d.Port == 443 || d.Port == 80 {
+		return d.Host
+	}
+	return d.Host + ":" + strconv.Itoa(d.Port)
+}
+
+// Message is the text of a refusal, for the agent to read. It repeats no text
+// of the request except the host that was checked, which is in the form
+// NormalizeHost returns. It names `ccodolo net allow` only when that command
+// would let the request pass. project is the name of the project, from the
+// settings of the proxy and never from a request.
+//
+// It returns "" for a decision that allows.
+func (d Decision) Message(project string) string {
+	if d.Allow {
+		return ""
+	}
+	name := d.Host
+	if name == "" {
+		name = "this host"
+	}
+	const noRoute = " Do not try another route."
+	var sb strings.Builder
+	sb.WriteString("ccodolo: ")
+	switch d.Code {
+	case CodeNotAllowed:
+		fmt.Fprintf(&sb, "%s is not allowed for this project.%s", name, noRoute)
+	case CodeJudgeUnavailable:
+		fmt.Fprintf(&sb, "%s is not allowed for this project, and there is no judge to ask yet.%s", name, noRoute)
+	case CodeDenied:
+		fmt.Fprintf(&sb, "%s is denied for this project.%s", name, noRoute)
+	case CodeIPAddress:
+		fmt.Fprintf(&sb, "%s is an IP address. Only names can be inspected.%s", name, noRoute)
+	case CodeDNSOverHTTPS:
+		fmt.Fprintf(&sb, "DNS over HTTPS is not allowed.%s", noRoute)
+	case CodePort:
+		if d.Port != 0 {
+			fmt.Fprintf(&sb, "port %d on %s is not allowed for this project.%s", d.Port, name, noRoute)
+		} else {
+			fmt.Fprintf(&sb, "that port is not allowed.%s", noRoute)
+		}
+	case CodePlainHTTP:
+		fmt.Fprintf(&sb, "plain HTTP to %s is limited to GET and HEAD with no credential, cookie or body. Use https.%s", name, noRoute)
+	case CodeGitRepository:
+		verb := "fetch"
+		if d.Push {
+			verb = "push to"
+		}
+		fmt.Fprintf(&sb, "this project may not %s that repository on %s. Its [git] settings list the repositories it may use.%s", verb, name, noRoute)
+	case CodeGitRequest:
+		fmt.Fprintf(&sb, "that Git request on %s could not be checked against the repositories this project may use.%s", name, noRoute)
+	case CodeBodyCut:
+		fmt.Fprintf(&sb, "that request to %s is too large to check, and %s is not in allow.%s", name, name, noRoute)
+	case CodeHostMismatch:
+		fmt.Fprintf(&sb, "that request names more than one host, so it was refused.%s", noRoute)
+	case CodeBadRequest:
+		fmt.Fprintf(&sb, "that request could not be read, so it was refused.%s", noRoute)
+	case CodeTimeout:
+		fmt.Fprintf(&sb, "the check took too long, so the request was refused.%s", noRoute)
+	default:
+		fmt.Fprintf(&sb, "the request was refused.%s", noRoute)
+	}
+	if d.Hint && d.Host != "" {
+		sb.WriteString("\nAsk the user to run: ccodolo net allow")
+		if project != "" && safeProject(project) {
+			sb.WriteString(" --project " + project)
+		}
+		sb.WriteString(" " + d.hintTarget())
+	}
+	sb.WriteString("\n")
+	return sb.String()
+}
+
+// safeProject reports whether a project name can go in the command line of the
+// refusal as it is. Anything else is left out, so that the line is always one
+// that a person can run.
+func safeProject(s string) bool {
+	if s == "" || len(s) > 100 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}

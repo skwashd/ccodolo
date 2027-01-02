@@ -117,7 +117,7 @@ ccodolo's messages about a key name the path or the reference and say what to do
 
 ## What the Agent Can Do With a Repository
 
-One rule decides, for SSH now and for HTTPS later:
+One rule decides, for SSH and for HTTPS:
 
 | Repository | Fetch | Push |
 |------------|-------|------|
@@ -137,6 +137,14 @@ On `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` on port 22, a 
 
 Private submodules and private dependencies that git fetches count as
 repositories too. List each one in `fetch`, or the agent cannot fetch it.
+
+## Git over HTTPS
+
+With `[network]` on, the proxy applies the same rules to Git over HTTPS. The same code decides, so the table above holds, and so does the way that names are compared. The check runs before `allow`, so a preset such as `@github` does not go round it. It never allows a host: a listed repository still has to be on a host that `allow` or `unknown` lets through. The rules are in [Network Controls](network.md#git-over-https).
+
+An HTTPS request finds its entry by the host name alone, whatever SSH port the entry has. A request for `github.com` uses the `github.com` entry, and a request for `git.example.com` uses the entry with `port = 2222`. If two entries have the same name and different ports, a request must pass both, which is the stricter choice. The comparison of repository names follows the entry's SSH address: case is ignored on the four known forges at port 22 and matters everywhere else.
+
+This covers Git over HTTPS only. The website and the API of the forge are not covered, because one token can read and change a repository there with no Git request at all. The limits of the token apply to them. `public = true` allows an unlisted repository to be fetched only when the request has no credential, and the forge refuses a private one itself.
 
 ## Push and Fetch in Both Files
 

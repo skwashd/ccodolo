@@ -1,0 +1,31 @@
+{
+  "policies": {
+    "empty": { "unknown": "deny" },
+    "web": {
+      "unknown": "deny",
+      "allow": ["example.com", "*.cdn.example.org", "api.example.com:8443", "docs.example.com", "bücher.example"]
+    },
+    "open": { "unknown": "allow", "allow": ["example.com"], "deny": ["blocked.example.com"] },
+    "judge": { "unknown": "judge", "allow": ["example.com"], "deny": ["blocked.example.com"] },
+    "deny": {
+      "unknown": "deny",
+      "allow": ["*.example.com", "@github", "example.net", "dns.google", "api.example.com:8443"],
+      "deny": ["blocked.example.com", "example.net:8080", "gist.github.com"]
+    },
+    "git": {
+      "unknown": "deny",
+      "allow": ["@github", "git.example.com"],
+      "git": [
+        { "host": "github.com", "push": ["owner/pushrepo"], "fetch": ["owner/fetchrepo"] },
+        { "host": "git.example.com", "port": 2222, "push": ["Team/App"], "public": true },
+        { "host": "git.internal.test", "push": ["team/tool"] }
+      ]
+    },
+    "gitpublic": {
+      "unknown": "deny",
+      "allow": ["@github"],
+      "git": [ { "host": "github.com", "fetch": ["owner/fetchrepo"], "public": true } ]
+    }
+  },
+  "cases": []
+}

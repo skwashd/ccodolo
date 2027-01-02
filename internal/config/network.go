@@ -525,6 +525,9 @@ func (cfg *Config) NetworkInput() (netpolicy.Input, error) {
 	for name, hosts := range n.Credentials {
 		in.Credentials[name] = slices.Clone(hosts)
 	}
+	if cfg.GitEnabled() {
+		in.Git = cfg.Git.Rules()
+	}
 	if n.Judge != nil {
 		in.JudgeURL = n.Judge.URL
 		if n.Judge.Threshold != nil {

@@ -1,0 +1,11 @@
+{
+  "policies": {
+    "plain": { "unknown": "deny", "allow": ["api.example.com:8080", "example.com"] },
+    "gitlab": {
+      "unknown": "deny",
+      "allow": ["@gitlab"],
+      "git": [ { "host": "gitlab.com", "push": ["team/app", "group/sub/repo"], "fetch": ["team/lib"] } ]
+    }
+  },
+  "cases": []
+}

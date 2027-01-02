@@ -374,30 +374,123 @@ sandbox.
 
 ## How a Request Is Decided
 
-In this order. The first rule that decides ends it.
+In this order. The first rule that decides ends it. `netpolicy.Decide` does this as an
+ordered list of named checks, and a request that no check decides is refused.
 
+0. **The request must be readable.** The URL, the `Host` header, the TLS server name and the
+   tunnel target are four places for one fact, and the request is refused unless they agree.
+   iron-proxy does some of this itself, but the service does not rely on it. A user part, a
+   percent escape, a character that is not ASCII, a port that is not 1 to 65535, and a host
+   that does not normalise are refused.
 1. **Port and protocol.** Anything not allowed below is refused.
-2. **Private addresses.** Your LAN, loopback and cloud metadata are refused
-   unless listed as `host:port`. This is checked on the resolved address.
-3. **Known secrets.** A request that carries a secret ccodolo passed in is
-   refused, unless it is going to that secret's own host. The check covers the
-   host name, path, query, headers and body, and the base64, hex and URL encoded
-   forms.
-4. **`deny`, then the bad site lists.**
-5. **`allow`.** The request passes.
-6. **`unknown`.** `deny` and `allow` end here. `judge` goes on.
-7. **Is the agent sending anything?** A plain request for a link that appeared in
-   an earlier response passes. The host still counts against its budget.
-8. **Budget.** Each unknown host can receive only so much text written by the
-   agent in a session.
-9. **The judge.**
+2. **An address instead of a name.** Refused, in every form that a resolver reads as an
+   address, including `[::1]` and `[::ffff:127.0.0.1]`. This is checked on the request. The design
+   also refuses private addresses (your LAN, loopback and cloud metadata) on the resolved address,
+   unless they are listed as `host:port`. This service sees a name and does not resolve it, so that
+   check belongs to the proxy, and is not built.
+3. **DNS over HTTPS.** It comes before `allow`, so listing a server does not help.
+4. **Known secrets** (task 13, not built). A request that carries a secret ccodolo passed
+   in is refused, unless it is going to that secret's own host. The check covers the host
+   name, path, query, headers and body, and the base64, hex and URL encoded forms.
+5. **`deny`**, then the **bad site lists** (task 16, not built).
+6. **Git over HTTPS.** The repository rules of `[git]`, for a host that `[git]` lists. It runs
+   before `allow`, so a preset does not go round it. It only refuses: a request that passes
+   goes on to `allow` and `unknown`. See [Git over HTTPS](#git-over-https).
+7. **The body limit.** A body that may have been cut is refused for a host that is not in
+   `allow`.
+8. **`allow`.** The request passes.
+9. **`unknown`.** `deny` and `allow` end here. `allow` is for the web ports only. `judge`
+   goes on.
+10. **Is the agent sending anything?** A plain request for a link that appeared in
+    an earlier response passes. The host still counts against its budget. (Task 17, not built.)
+11. **Budget.** Each unknown host can receive only so much text written by the
+    agent in a session. (Task 17, not built.)
+12. **The judge** (task 18, not built). Until it is, `judge` refuses an unknown host with
+    the code `judge_unavailable` and never allows it.
 
-iron-proxy gives the decision service only the first part of a large body, and still
-sends the rest. So a body that reaches the limit is refused for a host that is not in
-`allow`, and logged as not fully checked for one that is.
+The names of the checks, in order, are `request`, `port`, `ip_address`, `dns_over_https`,
+`secrets`, `deny`, `lists`, `git`, `body_limit`, `allow`, `unknown`, `budget` and `judge`. A test
+pins them. A later task puts its check in the place above by name and changes that test.
+`secrets`, `lists` and `budget` do nothing yet, and `judge` is the refusal.
+
+**Port and protocol, in detail.** 443 passes. 80 passes for `GET` and `HEAD` with no body and
+no credential: a header whose name has `auth`, `token`, `key`, `secret`, `cookie`, `session` or
+the like. 22 is refused. Another port is for an `allow` entry that names it, and not for
+`unknown = "allow"`, which is for 443 and 80 only. The CONNECT that opens a tunnel is not held to
+the port 80 rule, because the request inside it is.
+
+**The body limit.** iron-proxy gives the decision service only the first part of a large body,
+and still sends the rest. It does not say so. The limit is 8 MiB, set in iron-proxy's
+`max_request_body_bytes`, and a body of that length or longer was probably cut. So it is refused
+for a host that is not in `allow`, and allowed and marked not fully checked for one that is.
 
 The method does not decide it. `GET https://example.com/?token=<TOKEN>` leaks as
 well as a POST does.
+
+### What iron-proxy Does With the Service
+
+Read from its source at commit `d115109`.
+
+- The `grpc` transform sends the method, the URL as Go prints it, the `Host` header, every
+  header and, with `send_request_body`, the body. The context has the TLS server name and,
+  inside a tunnel, the CONNECT target. All three of URL, `Host` and server name are there.
+  For a request inside a tunnel the URL is usually only a path.
+- iron-proxy itself already refuses a missing `Host`, an invalid port, a name that is not ASCII,
+  dot segments in the path, a server name that differs from `Host`, and a `Host` that differs
+  from the CONNECT target. The service checks the same, because it must not rely on that.
+- It also calls the service for the CONNECT that opens a tunnel, with a made up request: method
+  `CONNECT`, `Host` and URL set to `host:port`, and the server name set to the host. A refusal
+  there is a 403 that many clients do not show. `State.DeferConnect` lets the service answer
+  "continue" for a refused CONNECT, so that the refusal comes on the request inside, where the
+  agent can read it. It must only be set when the proxy decodes what is inside every tunnel. With
+  the SNI only passthrough mode, the CONNECT is the only request there is.
+- The transform also calls `TransformResponse` for every response, with the request and its
+  body again. The service answers "continue" and does nothing else. The `rules` of the
+  transform can only list hosts to match, so the extra call cannot be turned off for a host.
+- An error from the service, or no answer, is a 502 for a request and a 503 for a CONNECT. It
+  sets no timeout of its own: it uses the context of the request. So the service answers
+  within 20 seconds on its own, and turns an error, a panic and a late answer into a refusal.
+- A body that reaches the limit is cut without a word. The part that is read is exactly the
+  limit long, and the rest is still sent. A body that is shorter was read whole.
+- The refusal is the `response` of a `REJECT` answer: a status (0 becomes 403), headers and a
+  body. The service sets 403, `Content-Type: text/plain`, `X-Ccodolo-Denied` and the text.
+
+Task 10 writes `decisiond.MaxRequestBodyBytes` into iron-proxy's config, and gRPC's receive
+limit is `decisiond.MaxReceiveMessageBytes`, which is above it because gRPC's default of 4 MiB is
+below it.
+
+### Git over HTTPS
+
+When `[git]` lists a host, its rules apply to HTTPS as well, with `gitrules.Rules.Access`: the
+same code and the same comparison of names as the SSH gateway. They travel in the policy as the
+optional `git` list. It was added to wire version 1 without a bump: a policy without it parses as
+it always did, and an older reader refuses one with it, which fails closed.
+
+A request finds its entry by the host name alone. `gitrules` names an entry by its SSH address,
+which is the bare name for port 22 and `host:port` for another port, and an HTTPS request has no
+SSH port. So the check looks for every entry with that name, uses each entry's own address for
+`Access`, and requires the request to pass all of them. One entry is the usual case.
+
+A path is Git's when it ends in one of Git's paths: `info/refs`, `git-upload-pack`,
+`git-receive-pack`, `info/lfs/...`, `info/packs`, a bare `HEAD`, or `objects/` followed by
+`info`, `pack` or a two digit directory. The repository is the path before it, so more levels
+work for GitLab groups. The tail must be exact, so `info/refs/x` is refused and not read as
+another path. A dot segment, an empty segment, a percent escape and a backslash are refused on a
+listed host, because a forge may resolve them into a path that the search did not see.
+
+| Request | Needs |
+|---------|-------|
+| `info/refs?service=git-upload-pack`, `POST .../git-upload-pack` | Fetch |
+| `info/refs?service=git-receive-pack`, `POST .../git-receive-pack` | Push |
+| `.../info/lfs/...` | Fetch. A push for an `upload`, for a method other than `GET` and `HEAD` that is not the batch call, or when the body cannot be read or was cut. |
+| `info/refs` with no service, `HEAD`, `objects/...`, `info/packs` | Fetch of a listed repository, by dumb HTTP |
+
+With `public = true`, an unlisted repository can be fetched when the request carries no
+credential. The forge then refuses a private one itself, so no check is needed. A dumb HTTP
+fetch of an unlisted repository is refused.
+
+This covers Git only. The forge's website and API can also read and change a repository. The
+token's own limits apply there: see task 13. The user docs say so.
 
 ### Denials
 
@@ -408,20 +501,32 @@ ccodolo: example.com is not allowed for this project. Do not try another route.
 Ask the user to run: ccodolo net allow --project triage example.com
 ```
 
+The refusal is a 403 with `Content-Type: text/plain`, the header `X-Ccodolo-Denied` set to a
+reason code, and that text as the body. `ccodolo net allow` is named only when adding the host to
+`allow` would let the request pass, so not for a `deny` rule, an IP address, DNS over HTTPS, a
+port, a Git repository or a body that was cut. The text never repeats the request, except the host
+name that was checked. The project name comes from the proxy's settings.
+
+The codes are `not_allowed`, `judge_unavailable`, `denied`, `bad_request`, `host_mismatch`,
+`port`, `plain_http`, `ip_address`, `dns_over_https`, `git_repository`, `git_request`, `body_cut`,
+`internal_error`, `timeout` and `no_decision`. An allowed request has `allowed`, `unknown_allowed`
+or `connect_deferred`. `netpolicy.Codes` lists them.
+
 The dashboard shows the same denial. A request is never held open for a person
 to answer, because clients time out. The proxy lets the `CONNECT` through and
 refuses the request inside it, because many clients hide the body of a refused
-`CONNECT`.
+`CONNECT`. That is `State.DeferConnect`, and it is off until task 10 knows that every tunnel
+is decoded.
 
 ### Ports and Protocols
 
 | | |
 |---|---|
 | TCP 443 | Allowed, inspected |
-| TCP 80 | `GET` and `HEAD` only, and never with a credential |
+| TCP 80 | `GET` and `HEAD` only, and never with a credential, a cookie or a body |
 | TCP 22 | Only through the [git gateway](#git-over-ssh) |
 | UDP 443 (QUIC) | Refused. iron-proxy cannot inspect it. Clients fall back to TCP. |
-| Another TCP port | Inspected HTTPS for a `host:port` in `allow`. Raw for one in `tcp`. |
+| Another TCP port | Inspected HTTPS for a `host:port` in `allow`, and never for `unknown`. Raw for one in `tcp`. |
 | Anything else | Refused |
 
 ### DNS

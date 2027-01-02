@@ -12,8 +12,10 @@ proxy would pass only the hosts that you list. The design is in
 
 What works today is the config. ccodolo reads `[network]`, merges the global and
 project files, checks it, saves it and prints it with `ccodolo dump`. It can also work
-out the full list of rules for a launch. The tests cover that. They do not cover a
-launch, a proxy, a certificate or a connection.
+out the full list of rules for a launch. It also has the decision service: the code that says
+allow or refuse for each request, under [How a Request Is Decided](#how-a-request-is-decided). Its tests cover requests,
+the refusals and a gRPC call over a socket. They do not cover a launch, a proxy, a certificate or a
+connection, so nothing runs it yet.
 
 ## Turning It On
 
@@ -228,6 +230,100 @@ any of them. A key for the judge will come from `[secrets]`, by name, in a later
 error never shows the URL, and `ccodolo dump` prints a marker in its place when it has one of
 those parts. The judge is not built.
 
+## How a Request Is Decided
+
+The decision service checks each request in this order. The first check that decides ends
+it. A request that no check names is refused.
+
+1. **The request must be readable.** The URL, the `Host` header, the TLS server name and the
+   tunnel target must all name the same host and port. If they differ, the request is refused.
+   Otherwise an agent could name an allowed host and reach another one on the same CDN. A host
+   with a user part, a space, a percent escape or a character that is not ASCII is refused. So is
+   a port of 0, over 65535 or with a sign. Write an international name in its ASCII form, such
+   as `xn--bcher-kva.example`. Case and one trailing dot do not matter.
+2. **Port and protocol.** Port 443 is allowed. Port 80 is allowed for `GET` and `HEAD` only,
+   with no credential header (`Authorization`, `Cookie`, or any header whose name has `auth`,
+   `token`, `key`, `secret` or the like) and no body. Port 22 is refused. Another port passes
+   only when an `allow` entry names it, such as `api.example.com:8443`. `unknown = "allow"` never
+   lets another port through.
+3. **An IP address instead of a name.** Refused, in every form that a resolver reads as an
+   address: `127.1`, `2130706433`, `[::1]`, `[::ffff:127.0.0.1]`. Use `tcp` for those.
+4. **DNS over HTTPS.** Refused by content type, by a `/dns-query` path and by a list of well
+   known servers. This comes before `allow`, so listing one does not help.
+5. **`deny`.**
+6. **Git over HTTPS.** See below.
+7. **A large body.** See below.
+8. **`allow`**, the hosts of the agent and the hosts of `mcp` servers.
+9. **`unknown`.** `deny` refuses. `allow` lets the request through on ports 443 and 80.
+   `judge` goes on to the judge, which is not built, so for now it refuses with the code
+   `judge_unavailable` and never allows.
+
+The secret checks, the bad site lists, the budgets and the judge are not built, and nothing swaps
+a credential yet. The method does not decide anything: a `GET` with a token in its URL leaks as
+well as a `POST`. A redirect is a new request to a new host, and is decided again.
+
+### Large Bodies
+
+The proxy shows the decision service only the first 8 MiB of a request body, and sends the rest
+on without saying so. A body of exactly 8 MiB was probably cut. To a host in `allow` it passes,
+and the log says it was not fully checked, because a Git push or an upload needs that. To any
+other host it is refused, even with `unknown = "allow"`.
+
+### Git over HTTPS
+
+When `[git]` lists a host, its repository rules apply to Git over HTTPS as well as to SSH.
+They apply before `allow`, so a preset such as `@github` does not go round them. A listed
+repository passes this check, and the request then goes on to `allow` and `unknown` like any
+other. These rules do not allow a host.
+
+| Request | Needs |
+|---------|-------|
+| `info/refs?service=git-upload-pack`, `POST .../git-upload-pack` | Fetch |
+| `info/refs?service=git-receive-pack`, `POST .../git-receive-pack` | Push |
+| `.../info/lfs/...` | Fetch. Push for an upload, for any other method than `GET` and `HEAD`, and when the body cannot be read. |
+| `info/refs` with no service, `HEAD`, `objects/...` | Fetch over plain HTTP, for a listed repository only |
+
+With `public = true`, an unlisted repository can be fetched when the request carries no credential.
+The forge then refuses a private one itself. A fetch of an unlisted repository over plain HTTP is
+refused, public or not.
+
+A path that looks like Git but cannot be read exactly is refused: extra parts after `info/refs`,
+a dot segment, an empty segment, a percent escape or a backslash. On a listed host this applies to
+every path, so a few website paths that look like Git are refused too.
+
+**This covers Git only.** The website and the API of the forge can also read and change a
+repository, and the proxy does not look at them. The limits of the token apply there. How a host
+in `[[git.hosts]]` is found for HTTPS is in [Git Keys](git-keys.md#git-over-https).
+
+### What a Refusal Looks Like
+
+The agent gets a 403 with `Content-Type: text/plain` and the header `X-Ccodolo-Denied` set to a
+code. The text says why, and what to do next when that would help:
+
+```text
+ccodolo: example.com is not allowed for this project. Do not try another route.
+Ask the user to run: ccodolo net allow --project triage example.com
+```
+
+The second line is there only when adding the host to `allow` would let the request pass. It is
+not there for a `deny` rule, an IP address, DNS over HTTPS, a port that is never allowed, a Git
+repository or a body that was cut. The text never repeats anything from the request except the
+host name that was checked.
+
+| Code | Why |
+|------|-----|
+| `not_allowed` | No rule names the host, and `unknown` is `deny` |
+| `judge_unavailable` | No rule names the host, and `unknown` is `judge`, which is not built |
+| `denied` | An entry of `deny` names it |
+| `bad_request`, `host_mismatch` | The request could not be read, or names more than one host |
+| `port`, `plain_http` | A port that is never allowed, or port 80 with more than a bare `GET` or `HEAD` |
+| `ip_address`, `dns_over_https` | An address, or DNS over HTTPS |
+| `git_repository`, `git_request` | A repository that `[git]` does not list, or a Git request that cannot be read |
+| `body_cut` | A body that may have been cut, to a host not in `allow` |
+| `internal_error`, `timeout`, `no_decision` | The service failed, took more than 20 seconds, or no check decided. These are refusals. |
+
+The decision service tags an allowed request with `allowed` or `unknown_allowed`, and a refusal with its code.
+
 ## The Hosts of the Agent
 
 Always allowed, because you already named them: the hosts that the agent needs for its
@@ -271,5 +367,5 @@ value that a project replaced. An entry that both files list shows as `global`.
 
 ## Not in This Version
 
-The proxy, the decision service, the certificate, the ports, the credential swap and the
-judge are not built. A launch with `[network]` on stops until they are.
+The proxy, the certificate, the ports, the credential swap, the bad site lists, the budgets and the
+judge are not built. The decision service is built and tested, and nothing starts it. A launch with `[network]` on stops until they are.
