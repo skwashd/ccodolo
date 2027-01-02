@@ -314,6 +314,7 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 
 	for _, line := range networkLaunchLines(networkLaunchInfo{
 		Unknown: nl.policy.Unknown, Allowed: len(nl.policy.Allow), TCP: tcpEntryStrings(&nl.policy), GitOn: nl.git != nil,
+		Apple: rt == docker.RuntimeApple,
 	}) {
 		fmt.Fprintln(os.Stderr, line)
 	}
@@ -375,6 +376,9 @@ type networkLaunchInfo struct {
 	TCP []string
 	// GitOn is true when [git] is on, which is what carries git over SSH.
 	GitOn bool
+	// Apple is true on Apple's runtime, where a route lock inside the agent's own
+	// VM does what Docker's isolated network does.
+	Apple bool
 }
 
 func tcpEntryStrings(p *netpolicy.Policy) []string {
@@ -397,6 +401,9 @@ func plural(n int, one, many string) string {
 // that means: no container launch has been run by anyone yet.
 func networkLaunchLines(info networkLaunchInfo) []string {
 	lines := []string{"[network] is experimental, and it works on Docker only. The proxy is the agent's only way out. Nobody has run it against a real Docker server yet: docs/network.md says what was tested."}
+	if info.Apple {
+		lines = append(lines, "On Apple's runtime the limit is a route lock inside the agent's own VM. That is weaker than Docker's: root with NET_ADMIN in the VM could undo it. docs/SECURITY.md has the detail.")
+	}
 	hosts := fmt.Sprintf("%d %s allowed", info.Allowed, plural(info.Allowed, "host rule is", "host rules are"))
 	switch info.Unknown {
 	case "allow":

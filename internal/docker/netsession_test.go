@@ -201,16 +201,6 @@ func TestVersionCheckWhenTheServerCannotBeReached(t *testing.T) {
 	}
 }
 
-func TestStartNetworkIsDockerOnly(t *testing.T) {
-	b := Backend{Runtime: RuntimeApple, Run: func(context.Context, Invocation) ([]byte, error) {
-		t.Error("a call was made for Apple's runtime")
-		return nil, nil
-	}}
-	if _, err := b.StartNetwork(context.Background(), netSpec(t, nil)); err == nil || !strings.Contains(err.Error(), "apple") {
-		t.Errorf("err = %v", err)
-	}
-}
-
 // The network is read back, and a launch stops when it is not what was asked
 // for, with everything removed. A plain internal network is never accepted.
 func TestTheNetworkIsReadBack(t *testing.T) {

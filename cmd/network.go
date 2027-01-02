@@ -28,6 +28,19 @@ var (
 		`Use unknown = "deny" or "allow", or set enabled = false in [network]. --build-only, --exec and ` + "`ccodolo dump` still work")
 )
 
+// appleNetworkVerified is the stop for runtime = "apple" with [network] on. The
+// code behind it is built and unit tested: the route lock, the sidecars on two
+// networks, the exec of every command as coder. None of it has run on a Mac, and
+// a limit that has not been seen to hold is a faked one.
+//
+// To take the stop away, change this to true, and the test that pins it
+// (TestAppleNetworkStopStays), in one commit that also puts the macOS and
+// container versions in docs/development/testing.md. Do it only after a person
+// has run scripts/verify.sh apple on a Mac with both sidecars, and every line
+// PASSed. The list is "The Apple Runtime Checklist" in that page. A NOT RUN, or a
+// check that was skipped because it failed, is not a pass.
+var appleNetworkVerified = false
+
 // runtimeLabel names a runtime the way a person says it.
 func runtimeLabel(rt docker.Runtime) string {
 	if rt == docker.RuntimeApple {
@@ -43,7 +56,8 @@ func checkNetworkReady(cfg *config.Config, rt docker.Runtime) error {
 	if !cfg.NetworkEnabled() {
 		return nil
 	}
-	if rt != docker.RuntimeDocker {
+	appleReady := rt == docker.RuntimeApple && appleNetworkVerified
+	if rt != docker.RuntimeDocker && !appleReady {
 		return fmt.Errorf("[network] is not ready on %s in this version of ccodolo: it works on Docker only, so the agent would not be limited. "+
 			`Use runtime = "docker", or set enabled = false in [network]. --build-only, --exec and `+"`ccodolo dump` still work", runtimeLabel(rt))
 	}

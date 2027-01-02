@@ -83,6 +83,9 @@ type NetSession struct {
 	// Published says whether the proxy publishes the agent's ports, which
 	// the agent's own argv must then leave out.
 	Published bool
+	// Lock is the route lock of the agent's container, on Apple's runtime. Nil on
+	// Docker, which has the host off the agent's network instead.
+	Lock *LockSpec
 
 	once sync.Once
 	err  error
@@ -106,10 +109,14 @@ type NetSession struct {
 //  6. Read the inside network back again, and stop if anything holds its first
 //     address.
 //
-// Docker only: the route lock of Apple's runtime is another task.
+// Apple's runtime has its own, startNetworkApple, which makes no fixed addresses and
+// has no holder: see net_apple.go.
 func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSession, error) {
+	if b.Runtime == RuntimeApple {
+		return b.startNetworkApple(ctx, spec)
+	}
 	if b.Runtime != RuntimeDocker {
-		return nil, fmt.Errorf("[network] is not ready on the %s runtime: only Docker can start it in this version of ccodolo", b.Runtime)
+		return nil, fmt.Errorf("[network] is not ready on the %s runtime", b.Runtime)
 	}
 	if spec.LoadProxy == nil {
 		return nil, errors.New("no settings for the proxy")
@@ -214,20 +221,8 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 	if s.ProxyInside != addrs.Proxy.String() {
 		return fail(fmt.Errorf("the proxy has %s on the agent's network, and ccodolo asked for %s", s.ProxyInside, addrs.Proxy))
 	}
-	doc, err := spec.LoadProxy(s.ProxyInside, s.ProxyOutside)
-	if err != nil {
-		return fail(fmt.Errorf("making the proxy's settings: %w", err))
-	}
-	reply, err := b.Load(ctx, s.Proxy, proxywire.BinaryPath, doc)
-	clear(doc)
-	if err != nil {
-		return fail(fmt.Errorf("sending the proxy its settings: %w", err))
-	}
-	if err := json.Unmarshal(reply, &s.ProxyReply); err != nil {
-		return fail(errors.New("the proxy's answer could not be read"))
-	}
-	if s.ProxyReply.Version != proxywire.Version {
-		return fail(fmt.Errorf("the proxy speaks interface version %d and this ccodolo speaks %d. Use a proxy image from the same release", s.ProxyReply.Version, proxywire.Version))
+	if err := s.loadProxy(ctx, spec); err != nil {
+		return fail(err)
 	}
 
 	// 4. The gateway: on the outside network, to reach the forge, and on the
@@ -285,6 +280,27 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		return fail(err)
 	}
 	return s, nil
+}
+
+// loadProxy sends the proxy its settings, which hold the CA's key, and reads its
+// reply. The document is cleared as soon as it has been sent.
+func (s *NetSession) loadProxy(ctx context.Context, spec NetSessionSpec) error {
+	doc, err := spec.LoadProxy(s.ProxyInside, s.ProxyOutside)
+	if err != nil {
+		return fmt.Errorf("making the proxy's settings: %w", err)
+	}
+	reply, err := s.b.Load(ctx, s.Proxy, proxywire.BinaryPath, doc)
+	clear(doc)
+	if err != nil {
+		return fmt.Errorf("sending the proxy its settings: %w", err)
+	}
+	if err := json.Unmarshal(reply, &s.ProxyReply); err != nil {
+		return errors.New("the proxy's answer could not be read")
+	}
+	if s.ProxyReply.Version != proxywire.Version {
+		return fmt.Errorf("the proxy speaks interface version %d and this ccodolo speaks %d. Use a proxy image from the same release", s.ProxyReply.Version, proxywire.Version)
+	}
+	return nil
 }
 
 // readBackInside reads the agent's network from the server and checks it. With
@@ -402,6 +418,9 @@ func (s *NetSession) Stop() error {
 // The lifeline lists every sidecar, and the proof's variable is the network's
 // first address. The certificate variables are the launch's to add.
 func (s *NetSession) RunExtras(token string) *RunExtras {
+	if s.Lock != nil {
+		return s.appleRunExtras(token)
+	}
 	life := []string{net.JoinHostPort(s.ProxyInside, strconv.Itoa(proxywire.LifelinePort))}
 	if s.Gateway != "" {
 		life = append(life, net.JoinHostPort(s.GatewayInside, strconv.Itoa(gitwire.LifelinePort)))

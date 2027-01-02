@@ -75,6 +75,14 @@ type SidecarSpec struct {
 	Publish []string
 	// Entrypoint replaces the image's entrypoint.
 	Entrypoint string
+
+	// Networks and CapAdd are for Apple's runtime, where a container cannot join
+	// a network after it starts and so is started on every network it needs,
+	// the first of them first: that one gets the default route and the published
+	// ports. Docker refuses Networks, which it does with `network connect`.
+	// CapAdd is for either runtime.
+	Networks []string
+	CapAdd   []string
 }
 
 // Name is the container's name.
@@ -114,16 +122,35 @@ func networkRemoveArgs(rt Runtime, name string) []string {
 // a Mac: see docs/development/testing.md.
 func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
 	if rt != RuntimeDocker {
-		if spec.IP != "" || spec.User != "" || spec.Memory != "" || len(spec.Sysctls) > 0 || spec.DNS != "" || len(spec.Publish) > 0 || spec.Entrypoint != "" {
-			return nil, fmt.Errorf("a %s sidecar with a user, memory limit, sysctl, DNS server, published port, entrypoint or address is not supported on this runtime", spec.Role)
+		if spec.IP != "" || spec.User != "" || spec.Memory != "" || len(spec.Sysctls) > 0 || spec.DNS != "" || spec.Entrypoint != "" {
+			return nil, fmt.Errorf("a %s sidecar with a user, memory limit, sysctl, DNS server, entrypoint or address is not supported on this runtime", spec.Role)
 		}
+	} else if len(spec.Networks) > 0 {
+		return nil, fmt.Errorf("a %s sidecar on several networks at start is for Apple's runtime: Docker connects it afterwards", spec.Role)
 	}
-	args := []string{"run", "-d", "--rm", "--name", spec.Name(), "--network", spec.Network}
+	args := []string{"run", "-d", "--rm", "--name", spec.Name()}
+	networks := spec.Networks
+	if len(networks) == 0 {
+		networks = []string{spec.Network}
+	}
+	for _, n := range networks {
+		args = append(args, "--network", n)
+	}
 	if spec.IP != "" {
 		args = append(args, "--ip", spec.IP)
 	}
 	args = append(args, sidecarLabels(spec.Role, spec.ID)...)
 	args = append(args, hardeningArgs(rt)...)
+	for _, c := range spec.CapAdd {
+		args = append(args, "--cap-add", c)
+	}
+	if rt == RuntimeApple {
+		// https://github.com/apple/container/blob/1.2.0/docs/command-reference.md#container-run
+		// has -p, --publish with the format [host-ip:]host-port:container-port.
+		for _, p := range spec.Publish {
+			args = append(args, "--publish", p)
+		}
+	}
 	if rt == RuntimeDocker {
 		memory := sidecarMemory
 		if spec.Memory != "" {
@@ -178,7 +205,7 @@ func containerInspectArgs(rt Runtime, name string) []string {
 func loadExecArgs(_ Runtime, name, binary string) []string {
 	// A sidecar is not the agent's container. It runs as its image's own user,
 	// which has no user called coder, so no user is named.
-	return execArgs("", []string{"-i"}, name, binary, "load")
+	return execArgs(ExecTarget{}, []string{"-i"}, name, binary, "load")
 }
 
 // removeSidecarArgs returns the calls that stop a sidecar and remove it, in

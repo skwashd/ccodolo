@@ -2,6 +2,7 @@ package docker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -46,6 +47,9 @@ type RunExtras struct {
 	// NoPublish leaves out the --publish flags of ports: a sidecar publishes
 	// them, because a container on an internal network cannot.
 	NoPublish bool
+	// Lock is set on Apple's runtime with [network] on: the container then starts
+	// as root with the route lock as its entrypoint (net_apple.go). Nil on Docker.
+	Lock *LockSpec
 	// After is called when the CLI has ended, on a platform where ccodolo
 	// stays alive to wait for it (Windows). On Unix the CLI replaces ccodolo,
 	// so it never runs, and the sidecars stop through their lifeline instead.
@@ -426,6 +430,22 @@ func runArgs(
 	args = append(args, memoryArgs(rt, cfg)...)
 	args = append(args, cpuArgs(cpus)...)
 	args = append(args, hardeningArgs(rt)...)
+	lock := extras != nil && extras.Lock != nil
+	if lock {
+		// With [network] on Apple's runtime the container starts as root, with
+		// four capabilities and the route lock as its entrypoint, and the lock
+		// makes it coder. Nothing that could change what runs as root gets in.
+		if rt != RuntimeApple {
+			return nil, errors.New("the route lock is for Apple's runtime")
+		}
+		if extras.IP != "" || extras.JoinContainer != "" {
+			return nil, errors.New("there is no fixed address and no shared network on Apple's runtime: --ip and --network container: do not exist there")
+		}
+		if err := checkLockEnvironment(lockEnvironmentNames(cfg, secretNames, extras)); err != nil {
+			return nil, err
+		}
+		args = append(args, lockContainerArgs(extras.Lock.lowPorts())...)
+	}
 
 	ports, err := portArgs(cfg)
 	if err != nil {
@@ -455,8 +475,14 @@ func runArgs(
 		}
 	}
 
-	// Working directory.
-	args = append(args, "-w", containerWorkspace)
+	// Working directory. The lock starts in /, because root without its other
+	// capabilities cannot open the project or the home directory, and it changes to
+	// the project as coder.
+	if lock {
+		args = append(args, "-w", "/")
+	} else {
+		args = append(args, "-w", containerWorkspace)
+	}
 
 	// Host paths go through filepath.Join so they are native on every
 	// platform; container paths are always Linux paths.
@@ -535,6 +561,14 @@ func runArgs(
 
 	// Image tag.
 	args = append(args, imageTag)
+
+	if lock {
+		// What the image's ENTRYPOINT would have run, which --entrypoint replaced:
+		// the startup runner, the agent and the user's own arguments.
+		command := append([]string{startupRunnerPath}, meta.Entrypoint...)
+		command = append(command, extraArgs...)
+		return append(args, extras.Lock.args(containerWorkspace, command)...), nil
+	}
 
 	// Extra args (passed after --).
 	args = append(args, extraArgs...)
@@ -669,7 +703,14 @@ func Exec(rt Runtime, project, workdir string) error {
 
 	fmt.Fprintf(os.Stderr, "Attaching to container: %s\n", match.ID)
 	setTerminalTitle(project)
-	return execCLI(rt, execArgs(agentExecUser(rt), []string{"-it"}, match.ID, "/bin/zsh"), nil)
+	target := ExecTarget{Runtime: rt}
+	if rt == RuntimeApple {
+		var err error
+		if target, err = appleExecTarget(match.ID); err != nil {
+			return err
+		}
+	}
+	return execCLI(rt, execArgs(target, []string{"-it"}, match.ID, "/bin/zsh"), nil)
 }
 
 // WorkspacePath is where Run mounts the working directory in the container.

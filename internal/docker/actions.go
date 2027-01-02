@@ -57,20 +57,20 @@ func hostTermVar(name string) string {
 
 // interactiveExecArgs starts `exec -it` with the host's terminal type, so a
 // tmux client inside the container knows what the outer terminal can do.
-func interactiveExecArgs(rt Runtime, id string, command ...string) []string {
+func interactiveExecArgs(t ExecTarget, id string, command ...string) []string {
 	flags := []string{"-it"}
 	for _, name := range []string{"TERM", "COLORTERM"} {
 		if v := hostTermVar(name); v != "" {
 			flags = append(flags, "-e", name+"="+v)
 		}
 	}
-	return execArgs(agentExecUser(rt), flags, id, command...)
+	return execArgs(t, flags, id, command...)
 }
 
 // AttachArgs attaches to a tmux session (the agent's or a shell's).
 // Ctrl+] detaches and leaves it running.
-func AttachArgs(rt Runtime, id, session string) []string {
-	return interactiveExecArgs(rt, id, "tmux", "-f", tmuxConf, "attach-session", "-t", session)
+func AttachArgs(t ExecTarget, id, session string) []string {
+	return interactiveExecArgs(t, id, "tmux", "-f", tmuxConf, "attach-session", "-t", session)
 }
 
 // ShellSessionPrefix names the tmux sessions NewShellArgs creates.
@@ -86,14 +86,14 @@ while tmux has-session -t "=` + ShellSessionPrefix + `$n" 2>/dev/null; do n=$((n
 exec tmux -f "$1" new-session -s "` + ShellSessionPrefix + `$n" zsh`
 
 // NewShellArgs starts a zsh in a new tmux session, attached.
-func NewShellArgs(rt Runtime, id string) []string {
-	return interactiveExecArgs(rt, id, "sh", "-c", newShellScript, "sh", tmuxConf)
+func NewShellArgs(t ExecTarget, id string) []string {
+	return interactiveExecArgs(t, id, "sh", "-c", newShellScript, "sh", tmuxConf)
 }
 
 // PlainShellArgs opens zsh directly, for containers without tmux. Exiting
 // the shell returns.
-func PlainShellArgs(rt Runtime, id string) []string {
-	return interactiveExecArgs(rt, id, "/bin/zsh")
+func PlainShellArgs(t ExecTarget, id string) []string {
+	return interactiveExecArgs(t, id, "/bin/zsh")
 }
 
 // taskCommandOption is the tmux window option TaskArgs stores the command
@@ -105,8 +105,8 @@ const taskCommandOption = "@ccodolo_command"
 const tmuxWindowFormat = "#{session_name}\t#{window_name}\t#{pane_dead}\t#{pane_dead_status}\t#{" + taskCommandOption + "}"
 
 // ListWindowsArgs lists every tmux window in the container.
-func ListWindowsArgs(rt Runtime, id string) []string {
-	return execArgs(agentExecUser(rt), nil, id, "tmux", "list-windows", "-a", "-F", tmuxWindowFormat)
+func ListWindowsArgs(t ExecTarget, id string) []string {
+	return execArgs(t, nil, id, "tmux", "list-windows", "-a", "-F", tmuxWindowFormat)
 }
 
 // TmuxWindow is one line of ListWindowsArgs output.
@@ -139,7 +139,7 @@ func ParseWindows(out []byte) []TmuxWindow {
 // exit status) and the log pipe are in place before the command can
 // finish or print. The command is also stored as a window option for
 // the task list.
-func TaskArgs(rt Runtime, id, task, command string, sessionExists bool) []string {
+func TaskArgs(t ExecTarget, id, task, command string, sessionExists bool) []string {
 	target := TasksSession + ":" + task
 	args := []string{"tmux", "-f", tmuxConf}
 	if sessionExists {
@@ -153,17 +153,17 @@ func TaskArgs(rt Runtime, id, task, command string, sessionExists bool) []string
 		";", "set-option", "-w", "-t", target, taskCommandOption, command,
 		";", "pipe-pane", "-t", target, fmt.Sprintf("mkdir -p %s && exec cat >> %s", taskLogDir, logFile),
 	)
-	return execArgs(agentExecUser(rt), nil, id, args...)
+	return execArgs(t, nil, id, args...)
 }
 
 // KillWindowArgs dismisses a finished background command.
-func KillWindowArgs(rt Runtime, id, session, window string) []string {
-	return execArgs(agentExecUser(rt), nil, id, "tmux", "kill-window", "-t", session+":"+window)
+func KillWindowArgs(t ExecTarget, id, session, window string) []string {
+	return execArgs(t, nil, id, "tmux", "kill-window", "-t", session+":"+window)
 }
 
 // CaptureArgs prints a tmux pane's full history, with colours.
-func CaptureArgs(rt Runtime, id, target string) []string {
-	return execArgs(agentExecUser(rt), nil, id, "tmux", "capture-pane", "-p", "-e", "-J", "-S", "-", "-E", "-", "-t", target)
+func CaptureArgs(t ExecTarget, id, target string) []string {
+	return execArgs(t, nil, id, "tmux", "capture-pane", "-p", "-e", "-J", "-S", "-", "-E", "-", "-t", target)
 }
 
 // StopArgs stops containers. session.sh traps SIGTERM, so this is prompt.

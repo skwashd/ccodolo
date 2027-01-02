@@ -131,7 +131,8 @@ func TestInsideAddresses(t *testing.T) {
 func TestSidecarSpecFieldsAreRefusedOnApple(t *testing.T) {
 	for _, spec := range []SidecarSpec{
 		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", Sysctls: []string{"x=1"}},
-		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", Publish: []string{"127.0.0.1:1:1"}},
+		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", User: "65532:65532"},
+		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", Memory: "1g"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", DNS: "1.2.3.4"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", IP: "1.2.3.4"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", Entrypoint: "/x"},

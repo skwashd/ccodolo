@@ -20,6 +20,10 @@ const (
 	LabelWorkdir = "ccodolo.workdir"
 	LabelAgent   = "ccodolo.agent"
 	LabelTmux    = "ccodolo.tmux"
+	// LabelLock holds the container's workspace path on Apple's runtime with [network] on,
+	// where every exec goes through the route lock's as-coder entry point. Without the label,
+	// an exec is as it always was.
+	LabelLock = "ccodolo.lock"
 )
 
 // containerNamePrefix starts every ccodolo container name (see Run).
@@ -52,6 +56,14 @@ type Session struct {
 	// Tmux is true when the agent runs in the "agent" tmux session, so
 	// attach, shells, tasks, and review are available.
 	Tmux bool
+	// LockDir is the container's workspace when every exec must go through the lock's
+	// as-coder entry point, and empty otherwise.
+	LockDir string
+}
+
+// ExecTarget is how a command is started in this session's container.
+func (s Session) ExecTarget() ExecTarget {
+	return ExecTarget{Runtime: s.Runtime, LockDir: s.LockDir}
 }
 
 // Lister discovers sessions for one backend. It caches what a container's
@@ -149,7 +161,7 @@ func (l *Lister) listApple(ctx context.Context) ([]Session, error) {
 		} else if s.Running && s.Started.IsZero() {
 			// CLI versions whose listing has no startedDate: PID 1's
 			// elapsed time is the uptime. Asked once per container.
-			s.Started = appleStarted(ctx, s.ID)
+			s.Started = appleStarted(ctx, s.ExecTarget(), s.ID)
 		}
 		l.cache[s.ID] = s
 		sessions = append(sessions, s)
@@ -157,8 +169,8 @@ func (l *Lister) listApple(ctx context.Context) ([]Session, error) {
 	return sessions, nil
 }
 
-func appleStarted(ctx context.Context, id string) time.Time {
-	out, err := exec.CommandContext(ctx, "container", execArgs(agentExecUser(RuntimeApple), nil, id, "ps", "-o", "etimes=", "-p", "1")...).Output()
+func appleStarted(ctx context.Context, t ExecTarget, id string) time.Time {
+	out, err := exec.CommandContext(ctx, "container", execArgs(t, nil, id, "ps", "-o", "etimes=", "-p", "1")...).Output()
 	if err != nil {
 		return time.Time{}
 	}
@@ -296,6 +308,7 @@ func applySessionMetadata(s *Session, labels map[string]string, mounts []mount, 
 		s.Workdir = labels[LabelWorkdir]
 		s.Agent = labels[LabelAgent]
 		s.Tmux = labels[LabelTmux] == "1"
+		s.LockDir = lockDirOf(labels[LabelLock])
 		return
 	}
 	for _, m := range mounts {

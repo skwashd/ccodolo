@@ -439,15 +439,15 @@ func (m model) handleTableKey(key string) (tea.Model, tea.Cmd) {
 			m.setStatus("This session has no tmux (opted out or an older image): press s for a shell")
 			return m, nil
 		}
-		return m, m.interactive(r, docker.AttachArgs(r.Runtime, r.ID, docker.AgentSession))
+		return m, m.interactive(r, docker.AttachArgs(r.ExecTarget(), r.ID, docker.AgentSession))
 	case "s":
 		if r == nil || !r.Running {
 			return m, nil
 		}
 		if !r.Tmux {
-			return m, m.interactive(r, docker.PlainShellArgs(r.Runtime, r.ID))
+			return m, m.interactive(r, docker.PlainShellArgs(r.ExecTarget(), r.ID))
 		}
-		return m, m.interactive(r, docker.NewShellArgs(r.Runtime, r.ID))
+		return m, m.interactive(r, docker.NewShellArgs(r.ExecTarget(), r.ID))
 	case "S", "t":
 		if r == nil || !r.Running || !r.Tmux {
 			return m, nil
@@ -582,7 +582,7 @@ func (m model) handlePickerKey(key string) (tea.Model, tea.Cmd) {
 		}
 		if m.pickKind == pickShells {
 			m.mode = modeTable
-			return m, m.interactive(r, docker.AttachArgs(r.Runtime, r.ID, item.Session))
+			return m, m.interactive(r, docker.AttachArgs(r.ExecTarget(), r.ID, item.Session))
 		}
 		return m, m.capture(r, docker.TasksSession+":"+item.Window, "Task: "+taskLabel(*item))
 	case "a":
@@ -590,12 +590,12 @@ func (m model) handlePickerKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.mode = modeTable
-		return m, m.interactive(r, docker.AttachArgs(r.Runtime, r.ID, item.Session+":"+item.Window))
+		return m, m.interactive(r, docker.AttachArgs(r.ExecTarget(), r.ID, item.Session+":"+item.Window))
 	case "d":
 		if item == nil || r == nil || m.pickKind != pickTasks || !item.Dead {
 			return m, nil
 		}
-		return m, m.action(r.Runtime, docker.KillWindowArgs(r.Runtime, r.ID, item.Session, item.Window), "Dismissed "+item.Window)
+		return m, m.action(r.Runtime, docker.KillWindowArgs(r.ExecTarget(), r.ID, item.Session, item.Window), "Dismissed "+item.Window)
 	}
 	return m, nil
 }
@@ -727,11 +727,11 @@ func (m model) loadWindows() tea.Cmd {
 	if r == nil || !r.Running || !r.Tmux {
 		return nil
 	}
-	key, rt, id, run := rowKey(r.Runtime, r.ID), r.Runtime, r.ID, m.run
+	key, rt, id, run, target := rowKey(r.Runtime, r.ID), r.Runtime, r.ID, m.run, r.ExecTarget()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
-		out, err := run(ctx, rt, docker.ListWindowsArgs(rt, id))
+		out, err := run(ctx, rt, docker.ListWindowsArgs(target, id))
 		if err != nil {
 			// No tmux server yet is normal for an idle container.
 			return windowsMsg{key: key}
@@ -780,15 +780,15 @@ func (m model) startTask(r *row, command string) tea.Cmd {
 		}
 	}
 	status := fmt.Sprintf("Started %s; output in %s", name, taskLogHint(r.Project, name))
-	return m.action(r.Runtime, docker.TaskArgs(r.Runtime, r.ID, name, command, exists), status)
+	return m.action(r.Runtime, docker.TaskArgs(r.ExecTarget(), r.ID, name, command, exists), status)
 }
 
 func (m model) capture(r *row, target, title string) tea.Cmd {
-	rt, id, run := r.Runtime, r.ID, m.run
+	rt, id, run, et := r.Runtime, r.ID, m.run, r.ExecTarget()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
-		out, err := run(ctx, rt, docker.CaptureArgs(rt, id, target))
+		out, err := run(ctx, rt, docker.CaptureArgs(et, id, target))
 		return viewerMsg{title: title, content: string(out), err: err}
 	}
 }
