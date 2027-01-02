@@ -290,6 +290,9 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 			}
 		}
 	}
+	if err := checkRuntimeSockets(rt, cfg, workdir); err != nil {
+		return err
+	}
 	for _, v := range cfg.Volumes {
 		hostPath, err := config.ExpandHome(v.Host)
 		if err != nil {

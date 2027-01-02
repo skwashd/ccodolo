@@ -466,6 +466,9 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		if n := docker.GitGuardNotice(cfg, workdir); n != "" {
 			fmt.Fprintln(os.Stderr, "Note:", n)
 		}
+		if w := docker.RuntimeSocketWarning(rt, cfg, workdir); w != "" {
+			fmt.Fprintln(os.Stderr, "Warning:", w)
+		}
 	}
 
 	// Build image.
