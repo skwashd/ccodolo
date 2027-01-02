@@ -73,7 +73,7 @@ jobs:
 
       - name: Publish ccodolo-git-gateway
         id: git-gateway
-        uses: ./.github/actions/publish-sidecar
+        uses: $/.github/actions/publish-sidecar
         with:
           repository: skwashd/ccodolo-git-gateway
           version: ${{ steps.version.outputs.version }}
@@ -82,7 +82,7 @@ jobs:
 
       - name: Publish ccodolo-proxy
         id: proxy
-        uses: ./.github/actions/publish-sidecar
+        uses: $/.github/actions/publish-sidecar
         with:
           repository: skwashd/ccodolo-proxy
           version: ${{ steps.version.outputs.version }}
@@ -170,7 +170,7 @@ jobs:
     needs: releaser
     permissions:
       contents: read
-    uses: ./.github/workflows/verify-macos-signing.yml
+    uses: $/.github/workflows/verify-macos-signing.yml
     with:
       tag: ${{ github.ref_name }}
 
