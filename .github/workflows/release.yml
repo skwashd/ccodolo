@@ -170,7 +170,7 @@ jobs:
     needs: releaser
     permissions:
       contents: read
-    uses: $/.github/workflows/verify-macos-signing.yml
+    uses: ./.github/workflows/verify-macos-signing.yml
     with:
       tag: ${{ github.ref_name }}
 
