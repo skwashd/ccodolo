@@ -76,13 +76,40 @@ What it does not protect:
   refuses one that it knows, unless `allow_runtime_socket = true`, and a socket under a name it does not know is not found.
 - **A `tcp` entry is not inspected.** Only the listed host and port can be reached, and nothing sent there is read.
 - **A host in `allow` can receive anything.** The limit is where, not what.
-- **Apple's runtime.** A launch there stops. There is no route lock yet.
+- **Apple's runtime is weaker.** A launch there stops until the checks have run on a Mac. When it works, the limit is
+  weaker than Docker's: see [Apple's Runtime and `[network]`](#apples-runtime-and-network).
 - **Credentials.** `[network.credentials]` stops the launch, so nothing swaps a placeholder for a real value. A token in
   `passthrough_vars` is the real one, and a session that signed in through a browser holds a token that the proxy cannot
   pin to a host.
 - **The proxy can stop.** The session then goes on with no web access. Nothing restarts it.
 - **Docker itself.** An older server, or one that does not make the network that it was asked for, is caught by the
   version check, the read back and the proof. A flaw in the isolation of a Docker server is not.
+
+## Apple's Runtime and [network]
+
+On Docker, the agent's network leaves the host off it. Apple's runtime has no way to do that: a network made with
+`--internal` still gives the Mac an address, and an agent could use any service that listens on it.
+
+So ccodolo closes it from inside the agent's own VM. The container starts as root, with only four capabilities, and a
+script removes every route except one for each sidecar and turns IPv6 off. Then it becomes `coder` with no
+capabilities and no new privileges, and starts the agent. If any step fails, the container stops.
+
+What this means:
+
+- **It is weaker than Docker's limit.** The rule lives in the agent's own VM. An agent that became root there with
+  the right to change routes could undo it. On Docker, the rule is in the host's network, which the agent cannot touch.
+- **Every command that ccodolo starts in the container runs as `coder`.** The runtime's `exec` is root unless told
+  otherwise. A test fails if an `exec` is built anywhere but the one function that names the user.
+- **A process from `exec` may keep a wider set of capabilities than PID 1.** The agent's own process tree has none, and
+  has no new privileges. A process that the runtime starts with `exec` is not in that tree. `scripts/verify.sh apple` reads its
+  capability sets. If they are not empty, a program with the setuid bit in the image could use them.
+- **Whether a user that is not root can open ports 53, 80 and 443 for the proxy, and for a `tcp` entry, is not known.**
+  Nobody has run it.
+- **Nothing here has run on a Mac.** The code is tested against a stand in for the `container` CLI, and the lock script is
+  tested with stand ins for `ip` and `setpriv`. A launch on this runtime stops until a person has run
+  `scripts/verify.sh apple` and every check has passed: see [Testing](development/testing.md#the-apple-runtime-checklist).
+- **The lock refuses variables that change how a program starts.** `LD_PRELOAD` and the like, in `[environment]`,
+  `passthrough_vars` or `[secrets]`, stop the launch, because a value of one could change what runs as root.
 
 ## Container Hardening
 

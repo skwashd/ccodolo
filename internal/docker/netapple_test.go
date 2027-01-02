@@ -156,7 +156,12 @@ func TestAppleTCPEntriesRideTheLock(t *testing.T) {
 	if got := strings.Join(lockContainerArgs(true), " "); got != base+" --cap-add NET_BIND_SERVICE --entrypoint /etc/ccodolo/lock.sh" {
 		t.Errorf("with a low port: %s", got)
 	}
-	_ = base
+	if got := strings.Join((&NetSession{Lock: &low}).LockContainerArgs(), " "); !strings.Contains(got, "--cap-add NET_BIND_SERVICE") {
+		t.Errorf("a session with a low port: %s", got)
+	}
+	if got := strings.Join((&NetSession{}).LockContainerArgs(), " "); strings.Contains(got, "NET_BIND_SERVICE") {
+		t.Errorf("a session with no lock: %s", got)
+	}
 }
 
 func TestLockSpecArgs(t *testing.T) {
@@ -226,14 +231,89 @@ func TestAppleRefusesAnAddressThatClashes(t *testing.T) {
 		t.Errorf("left behind: %v", left)
 	}
 
-	spec := withHolder(t, netSpec(t, nil))
-	spec.TCPIPs = append(spec.TCPIPs, mustAddr("192.168.66.2"))
-	f = newFakeApple()
-	if _, err := f.backend().StartNetwork(context.Background(), spec); err == nil || !strings.Contains(err.Error(), "tcp entry has the same address") {
+	// The lock refuses a sidecar at an address that a tcp entry lists, whatever else was checked.
+	s := &NetSession{First: mustAddr("192.168.66.1"), ProxyInside: "192.168.66.2"}
+	if _, err := s.lockSpecFrom(NetSessionSpec{TCPIPs: []netip.Addr{mustAddr("192.168.66.2")}}); err == nil || !strings.Contains(err.Error(), "A sidecar's address cannot be listed") {
 		t.Errorf("err = %v", err)
 	}
-	if left := f.left(); len(left) != 0 {
-		t.Errorf("left behind: %v", left)
+}
+
+// A tcp IP address that could not work on this runtime is refused before any sidecar starts:
+// the Mac's address on the agent's network, and any address inside the subnet of the
+// agent's network or of the outside network, which the runtime chooses. One elsewhere is not.
+func TestAppleRefusesATCPAddressThatWouldNotWork(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ip   string
+		want string // "" means accepted
+	}{
+		"the Mac's own address":            {"192.168.66.1", "is the Mac's address on the agent's network"},
+		"another address of the subnet":    {"192.168.66.77", "inside 192.168.66.0/24, the subnet that Apple's runtime chose for the agent's network"},
+		"a sidecar's address":              {"192.168.66.2", "inside 192.168.66.0/24"},
+		"the outside network's gateway":    {"192.168.65.1", "the proxy's outside network"},
+		"an address of the outside subnet": {"192.168.65.9", "inside 192.168.65.0/24, the subnet that Apple's runtime chose for the proxy's outside network"},
+		"an address elsewhere":             {"10.20.0.15", ""},
+		"a public address":                 {"203.0.113.7", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := withHolder(t, netSpec(t, nil))
+			spec.TCPIPs = []netip.Addr{mustAddr(tc.ip)}
+			spec.Layout.Addresses = []string{tc.ip}
+			f := newFakeApple()
+			_, err := f.backend().StartNetwork(context.Background(), spec)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("err = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if left := f.left(); len(left) != 0 {
+				t.Errorf("left behind: %v", left)
+			}
+			for _, a := range f.argvs() {
+				if strings.HasPrefix(a, "run ") {
+					t.Errorf("a sidecar was started for an address that was refused: %s", a)
+				}
+			}
+		})
+	}
+}
+
+// A tcp entry holds the lifeline of its forwarder, so the agent's hold waits for the forwarder
+// to listen before it starts the agent, and the forwarder ends with the container. Without a
+// tcp entry there is nothing to wait for.
+func TestAppleTheForwardersLifelineIsHeld(t *testing.T) {
+	_, s := startApple(t, withHolder(t, netSpec(t, nil)))
+	env := strings.Join(s.RunExtras(testToken).Env, "\n")
+	if !strings.Contains(env, "CCODOLO_LIFELINE="+s.ProxyInside+":7000 127.0.0.1:7000\n") {
+		t.Errorf("the lifeline list lacks the forwarder's: %s", env)
+	}
+	_, s = startApple(t, netSpec(t, nil))
+	if env := strings.Join(s.RunExtras(testToken).Env, "\n"); strings.Contains(env, "127.0.0.1:7000") {
+		t.Errorf("a lifeline for a forwarder that does not exist: %s", env)
+	}
+}
+
+// The container says that every exec goes through the lock, with the workspace it starts in.
+func TestAppleAgentIsLabelledForExec(t *testing.T) {
+	_, s := startApple(t, netSpec(t, nil))
+	got, err := appleAgentArgv(t, &config.Config{Agent: "claude"}, s.RunExtras(testToken), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, " --label ccodolo.lock=/workspace/p/wd ") {
+		t.Errorf("no lock label: %s", got)
+	}
+	// Without the lock there is no label, so exec is as it was.
+	f := newFakeCLI(RuntimeApple)
+	gs, err := f.backend().StartGit(context.Background(), gitSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := appleAgentArgv(t, &config.Config{Agent: "claude"}, gs.RunExtras(testToken), nil); strings.Contains(got, "ccodolo.lock") {
+		t.Errorf("a lock label without the lock: %s", got)
 	}
 }
 
@@ -342,7 +422,7 @@ func TestAppleRunExtras(t *testing.T) {
 	}
 	env := strings.Join(x.Env, "\n")
 	for _, want := range []string{
-		"CCODOLO_LIFELINE=" + s.ProxyInside + ":7000 " + s.GatewayInside + ":7000\n",
+		"CCODOLO_LIFELINE=" + s.ProxyInside + ":7000 " + s.GatewayInside + ":7000 127.0.0.1:7000\n",
 		"CCODOLO_NET_PROOF=" + s.First.String() + "\n",
 		"CCODOLO_GIT_GATEWAY=" + s.GatewayInside + ":2222\n",
 	} {
@@ -350,10 +430,7 @@ func TestAppleRunExtras(t *testing.T) {
 			t.Errorf("env lacks %q:\n%s", want, env)
 		}
 	}
-	// There is no holder, so no lifeline on the loopback.
-	if strings.Contains(env, "127.0.0.1:7000") {
-		t.Error("the lifeline list names a holder")
-	}
+	// There is no holder, but the forwarder of the tcp entries holds the lifeline on the loopback.
 	if len(x.Secrets) != 1 || x.Secrets[0].Name != GitSessionVar || strings.Contains(env, testToken) {
 		t.Errorf("secrets = %+v", x.Secrets)
 	}
@@ -393,10 +470,10 @@ func TestAppleAgentArgvGolden(t *testing.T) {
 	meta := claudeMeta(t)
 	want := "run --rm -it --memory 4g --cpus 2 --cap-drop ALL" +
 		" --user root --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --entrypoint /etc/ccodolo/lock.sh" +
-		" --name ccodolo-p-wd-202612271200 --label ccodolo.project=p --label ccodolo.workdir=$W --label ccodolo.agent=claude --label ccodolo.tmux=1" +
+		" --name ccodolo-p-wd-202612271200 --label ccodolo.project=p --label ccodolo.workdir=$W --label ccodolo.agent=claude --label ccodolo.tmux=1 --label ccodolo.lock=/workspace/p/wd" +
 		" --network " + appleIn + " --dns 192.168.66.2 -w /" +
 		" -v $W:/workspace/p/wd -v $P/commandhistory:/commandhistory -v $P/common:/home/coder/project -v $P/.claude:/home/coder/.claude" +
-		" -e CCODOLO_LIFELINE=192.168.66.2:7000 192.168.66.3:7000 -e CCODOLO_NET_PROOF=192.168.66.1" +
+		" -e CCODOLO_LIFELINE=192.168.66.2:7000 192.168.66.3:7000 127.0.0.1:7000 -e CCODOLO_NET_PROOF=192.168.66.1" +
 		" -e CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443 9.9.9.9:443" +
 		" -e CCODOLO_GIT_GATEWAY=192.168.66.3:2222 -e CCODOLO_GIT_HOST=ssh-ed25519 AAAAgatewayhostkey -e CCODOLO_GIT_SESSION -e TERM=xterm-256color" +
 		" img --sidecar 192.168.66.2 --sidecar 192.168.66.3 --tcp-ip 10.20.0.15" +

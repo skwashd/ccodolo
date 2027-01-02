@@ -307,6 +307,9 @@ func (b Backend) startNetworkApple(ctx context.Context, spec NetSessionSpec) (*N
 	if err := s.readBackApple(ctx); err != nil {
 		return fail(err)
 	}
+	if err := s.checkTCPAddresses(spec.TCPIPs); err != nil {
+		return fail(err)
+	}
 
 	// 2. The proxy. It is on the outside network first, which gets its default route
 	// and the published ports, and on the agent's network from the start.
@@ -388,6 +391,37 @@ func (s *NetSession) readBackApple(ctx context.Context) error {
 		}
 		if c.name == s.Inside {
 			s.Subnet, s.First = nets[0].Subnet, nets[0].Gateway
+		} else {
+			s.OutsideSubnet = nets[0].Subnet
+		}
+	}
+	return nil
+}
+
+// checkTCPAddresses refuses a tcp entry whose IP address could not work here, before any
+// sidecar is started. The lock puts each listed address on lo, so the agent's connection
+// reaches the forwarder, and the proxy connects to the real host from its own networks. That
+// only works if the address means the same on both sides:
+//
+//   - The first address of the agent's network is the Mac. The lock cuts it off, and the
+//     proof tries it and must fail. Listing it would put it on lo, so the proof would reach
+//     the forwarder, or never test the Mac at all.
+//   - Any other address inside the subnet of the agent's network or of the session network
+//     is on a network that the proxy is on. The proxy would look for the real host on that
+//     network, where it is not, and not where it really is. The runtime chooses these
+//     subnets and ccodolo cannot choose another, so the address cannot be used.
+//
+// An address elsewhere is the real host's, reached through the outside network's NAT. Whether
+// that works is on the Mac checklist.
+func (s *NetSession) checkTCPAddresses(ips []netip.Addr) error {
+	for _, ip := range ips {
+		switch {
+		case ip == s.First:
+			return fmt.Errorf("the tcp entry %s is the Mac's address on the agent's network (%s), and cannot be listed: the lock cuts that address off, and the proof checks that it is cut off", ip, s.Subnet)
+		case s.Subnet.Contains(ip):
+			return fmt.Errorf("the tcp entry %s is inside %s, the subnet that Apple's runtime chose for the agent's network. The proxy would look for the host on that network and not where it is. List a name, or an address outside it, and try again: the runtime picks another subnet for the next session", ip, s.Subnet)
+		case s.OutsideSubnet.Contains(ip):
+			return fmt.Errorf("the tcp entry %s is inside %s, the subnet that Apple's runtime chose for the proxy's outside network. The proxy would look for the host on that network and not where it is. List a name, or an address outside it, and try again: the runtime picks another subnet for the next session", ip, s.OutsideSubnet)
 		}
 	}
 	return nil
@@ -411,7 +445,7 @@ func (s *NetSession) lockSpecFrom(spec NetSessionSpec) (*LockSpec, error) {
 		}
 		for _, ip := range spec.TCPIPs {
 			if a == ip {
-				return nil, fmt.Errorf("a sidecar has %s on the agent's network, and a tcp entry has the same address, which the lock would put on the loopback interface", sc)
+				return nil, fmt.Errorf("a sidecar has %s on the agent's network, which a tcp entry lists, and the lock would put on the loopback interface. A sidecar's address cannot be listed", sc)
 			}
 		}
 	}
@@ -432,6 +466,12 @@ func (s *NetSession) appleRunExtras(token string) *RunExtras {
 	life := []string{net.JoinHostPort(s.ProxyInside, strconv.Itoa(proxywire.LifelinePort))}
 	if s.Gateway != "" {
 		life = append(life, net.JoinHostPort(s.GatewayInside, strconv.Itoa(gitwire.LifelinePort)))
+	}
+	if s.Lock != nil && len(s.Lock.Binds) > 0 {
+		// The forwarder of the tcp entries, which the lock starts, listens here once every
+		// bind is up. hold connects before the agent starts, so the agent never starts first,
+		// and the forwarder ends when the container does. It is the holder's mechanism.
+		life = append(life, net.JoinHostPort("127.0.0.1", strconv.Itoa(HolderLifelinePort)))
 	}
 	x := &RunExtras{
 		Env: []string{
@@ -470,4 +510,20 @@ func lockEnvironmentNames(cfg *config.Config, secretNames []string, extras *RunE
 		}
 	}
 	return names
+}
+
+// LockContainerArgs are the flags that the route lock needs on the agent's
+// container, for scripts/verify/netsession, which starts an agent the way a launch
+// would. runArgs adds the same ones.
+func (s *NetSession) LockContainerArgs() []string {
+	return lockContainerArgs(s.Lock != nil && s.Lock.lowPorts())
+}
+
+// LockArgs are the arguments of lock.sh after the image, up to and including the
+// "--" before the command, for the same program.
+func (s *NetSession) LockArgs(workdir string) []string {
+	if s.Lock == nil {
+		return nil
+	}
+	return s.Lock.args(workdir, nil)
 }

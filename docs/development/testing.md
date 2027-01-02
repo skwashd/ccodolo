@@ -62,6 +62,14 @@ It also builds `ccodolo-proxy:dev` and runs it the way a launch will: not root, 
 
 A new iron-proxy that behaves differently fails these tests on purpose. `ironpin.ForwardsBodyRemainder` is what a bump has to set when a release sends the rest of a large body.
 
+### `apple`
+
+`scripts/verify.sh apple` is for a person with a Mac that has Apple Silicon. It prints NOT RUN on any other machine, and **nobody has run it**. It needs macOS 26 or later, the `container` CLI at the oldest release that ccodolo accepts or later, `container system start`, Go, `ssh-keygen` and `perl`.
+
+It builds the sidecar images with `scripts/build-sidecars.sh container`, builds a project image for `runtime = "apple"` with `[network]` on, and starts three sessions with `scripts/verify/netsession -runtime apple`, which calls the real `StartNetwork`. The agent of each is started through the route lock the way a launch would start it, with `sleep` as the agent. It checks the lock, PID 1 and every kind of `exec`, what `coder` cannot do, the probes of the Docker checks, `tcp` entries with one sidecar and with both, and that stopping the agent stops the sidecars. Its first line writes down the versions of `container` and macOS.
+
+The launch itself is still stopped. [The Apple Runtime Checklist](#the-apple-runtime-checklist) says what must pass before the stop is removed.
+
 ## Manual Checks
 
 No script starts a real agent session in a container. Before a commit, do
@@ -124,7 +132,7 @@ These need a Mac, a Windows machine or a GitHub account, and have not been run b
 
 ### Network Launch Checks for a Person
 
-These need Docker servers that this was never run on, and have not been run by anyone. Report each as NOT RUN until you have. `[network]` works on Docker only, so there is nothing for Apple's runtime.
+These need Docker servers that this was never run on, and have not been run by anyone. Report each as NOT RUN until you have. These are for Docker. Apple's runtime has [its own list](#the-apple-runtime-checklist).
 
 **On each of OrbStack, Docker Desktop, Colima and Windows with Docker Desktop.** Run `scripts/verify.sh container` and read every line starting with `container/network session`. Then, by hand:
 
@@ -145,6 +153,111 @@ These need Docker servers that this was never run on, and have not been run by a
 15. Repeat 2 to 5 and 13 with `[git]` on as well. The gateway must be on both networks, and a push must work.
 
 **On Windows.** Launch a project with `[network]` on from Windows Terminal, and do 4, 5 and 13. Docker Desktop on Windows has not been tried, and the named pipe `\\.\pipe\docker_engine` is refused as a volume.
+
+### The Apple Runtime Checklist
+
+A launch with [network] on runtime = "apple" stops with a "not ready" message. The code behind it is built, and tested
+against a stand in for the container CLI. No part of it has run on a Mac. This is what a person with a Mac does in one
+session, and what has to be true before the stop is removed.
+
+**Run.** On a Mac with Apple Silicon, macOS 26 or later and the container CLI running, run:
+
+```bash
+scripts/verify.sh apple 2>&1 | tee apple-results.txt
+```
+
+Read every line. NOT RUN is never a pass, and neither is a check that was skipped because an earlier one failed. The first
+lines say the versions of container and macOS: copy them into the table at the end of this section.
+
+**Every line must be PASS.** In groups:
+
+1. **The image.** It builds, holds the lock, iproute2 and setpriv, and coder cannot write the lock.
+2. **The sidecars.** They start on two networks, the outside one first, and take their settings. The agent starts through
+   the lock, ends as coder, and its proof passes. If it does not start, run `container logs <agent>`: the lock says which step
+   failed.
+3. **PID 1 and every kind of exec.** For PID 1, a command from `container exec --user coder`, zsh, and a tmux window started with
+   exec, in the session with tmux and in the one without: the user is coder, CapInh, CapPrm, CapEff, CapBnd and CapAmb are all
+   zero, and NoNewPrivs is 1. If a process from exec shows capabilities, read the third item of the next list.
+4. **What coder cannot do.** Add a default route, add a route, flush the table, add an address to lo, take eth0 down, add an
+   IPv6 route, or use sudo for any of them.
+5. **The probes.** The same ones as the Docker checks: a direct connection to a public address on ports 80 and 443, cloud
+   metadata, IPv6, UDP 53 and 443, ICMP, a listener on the Mac reached by the first address of the network (which is the Mac),
+   a refusal from the proxy, and a request that the proxy allows. The listener on the Mac is on all addresses of the Mac, so
+   this is the check that the lock is for.
+6. **tcp entries, with one sidecar and with both.** An entry by IP address reaches its receiver on the Mac. An entry by name
+   has its loopback address. The entries on ports 443 and 80 are listened on by coder. An address that is not listed gets
+   nothing. Coder cannot add an address.
+7. **The lifeline.** Killing the agent stops the proxy, and with [git] the gateway. Both networks can then be removed.
+8. **A published port.** The Mac's loopback address gets it, and another address of the Mac does not.
+
+**Then read by hand**, because no check can:
+
+- The routes the script prints (the line "the routes after the lock were read"): one /32 route for each sidecar, no default
+  route, no route for the Mac, and IPv6 off.
+- `container logs <proxy>` of a session: the proxy listened on ports 53, 80 and 443. If it could not, that is the
+  NET_BIND_SERVICE question below.
+- `container inspect <proxy>`: two attachments, with the outside network first, and no part of the CA key.
+- The launch lines. They must say that the limit is weaker than Docker's.
+
+**What nobody knows yet**, with what to look at:
+
+- *Whether a user that is not root gets NET_BIND_SERVICE when it is only added.* The proxy must bind 53, 80 and 443. If it
+  cannot, try `--user root` for the proxy with `--cap-drop ALL --cap-add NET_BIND_SERVICE` in `startNetworkApple`, and
+  change the proxy's tests. The same for coder and the forwarder of a tcp entry on a port below 1024: the lock sets
+  ip_unprivileged_port_start to 0 for that, and stops the container if it cannot.
+- *Whether a bind mount of the log directory can be written by user 65532.* If the proxy fails to open its log, look at the
+  owner of the directory as the container sees it.
+- *What capabilities an exec starts with.* Apple's runtime gives a process from `exec` the capability sets of the container's
+  configuration (RuntimeService, in the source of the container project). A process of coder from exec then has an
+  effective set of zero, because it is not root, and a bounding set of the four capabilities that the container holds. The
+  checks in group 3 read that. If CapBnd or NoNewPrivs fails for exec, **do not remove the stop**: a program with the setuid
+  bit in the image could use them. The fix to try is to run exec as root through `setpriv` with the same arguments as the lock,
+  in `agentExecUser` and `execArgs`, which is the one place that builds an exec.
+- *Which interface has the default route* when a container has two networks. The source says only the first, and the
+  proxy's outside address in the output of `container inspect` should be on it.
+- *What the container CLI prints* for `network inspect` and `inspect`. The parsers read configuration.mode,
+  status.ipv4Subnet, status.ipv4Gateway and status.networks[].ipv4Address, from the types at 1.2.0 and 1.8.0. If a field is
+  named differently, the launch stops with a message that says what it read.
+- *Whether `-p 127.0.0.1:3000:3000` on a container that is also on an internal network publishes the port.*
+
+**To remove the stop.** In one commit:
+
+1. Set `appleNetworkVerified` to true in `cmd/network.go`.
+2. Change `TestAppleNetworkStopStays` in `cmd/network_apple_test.go` to say that the stop is gone.
+3. Put the versions in the table below, and change the "not ready" wording of [Network Controls](../network.md), the first
+   sentence of [Security](../SECURITY.md#apples-runtime-and-network), and the status table in the plan.
+4. Say in the commit message which checks were run, on which Mac, and what was written down by hand.
+
+| Date | macOS | container | Checks | Result |
+|------|-------|-----------|--------|--------|
+| Not run | | | | |
+
+### Judge Candidates
+
+The judge runs on the Mac, and the config examples give it as `http://host.docker.internal:8000`. That name does not exist on
+Apple's runtime. The proxy sidecar is the one that has to reach the judge, and it is on the outside network, which is a
+NAT network. Nobody has tried any of these. Start a listener on the Mac first:
+
+```bash
+python3 -m http.server 8000 --bind 0.0.0.0
+```
+
+Then, for each candidate, try it from a container on the outside network, with
+`container run --rm --network <outside network> docker.io/alpine/curl curl -m 5 <url>`, and write down what happens:
+
+1. **The gateway of the outside network.** It is the Mac's address on that network. Read it with
+   `container network inspect <outside network>` (status.ipv4Gateway) and use `http://<gateway>:8000`. It needs the
+   listener to be on all addresses, or on that one. It changes with every session, so ccodolo would have to write it into
+   the proxy's settings, which it knows after the network is made.
+2. **A DNS domain for the host.** Apple's own how to guide has `sudo container system dns create host.container.internal --localhost 203.0.113.113`, then
+   `http://host.container.internal:8000`. It needs sudo once, it turns Private Relay off, and the guide says the rule is
+   removed on a restart. It reaches a listener on 127.0.0.1.
+3. **The Mac's address on the local network.** `ipconfig getifaddr en0`. It works only if the NAT lets a container reach its own
+   host by that address, and it changes with the network.
+
+Write down which of them work, and from which of the proxy's two networks. A judge that listens on 127.0.0.1 only is the
+case that needs candidate 2. The answer goes in [Network Controls and Git Keys](network-controls.md#apples-runtime) and in
+the user page for the judge.
 
 ## The Docs Are Tested Too
 

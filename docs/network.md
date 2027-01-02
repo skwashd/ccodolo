@@ -25,7 +25,7 @@ is the agent's only way out, and it passes only the hosts that you list. The des
 | Colima | Not tested. |
 | Rancher Desktop | Not tested. |
 | Docker Desktop on Windows | Not tested. |
-| Apple's runtime | Not supported. A launch stops, and says so. |
+| Apple's runtime | Not ready. The code is built and tested against a stand in, and has not run on a Mac. A launch stops, and says so. See [Apple's Runtime](#apples-runtime). |
 
 Every Docker row is a server of Docker 28.0 or later. The agent's network needs
 `gateway_mode_ipv4=isolated`, which came in with 28.0, so an older server stops the launch with both
@@ -84,12 +84,26 @@ agent's container does. If the holder stops first, the agent has no network.
 - **A container runtime socket is a way out.** See [The Runtime's Socket](#the-runtimes-socket).
 - **A `tcp` connection is not inspected.** Only the entries that you list can be reached, and what goes over them is
   not read.
-- **Apple's runtime is not covered yet.** A launch there stops.
+- **Apple's runtime is not ready, and its limit is weaker.** A launch there stops. See [Apple's Runtime](#apples-runtime).
 - **Credentials are not swapped yet.** `[network.credentials]` stops the launch, so a token that you pass through
   is the real one, and a session that signed in through a browser holds a token that the proxy cannot pin.
 - A host that you allow can still receive anything that the agent sends it. The limit is on where, not on what.
 
 [Security](SECURITY.md#what-network-protects) says the same in one place.
+
+## Apple's Runtime
+
+Apple's runtime cannot keep the Mac off a network, so the agent's container limits itself. It starts as
+root in its own VM, removes every route except one for each sidecar, turns IPv6 off, and then becomes the
+user `coder` with no capabilities. A launch with `[network]` on that runtime stops today, with the "not ready" message,
+because none of this has run on a Mac.
+
+This is weaker than Docker's limit. The rule is inside the agent's own VM, so an agent that became root there with
+the right to change routes could undo it. [Security](SECURITY.md#apples-runtime-and-network) says what that means.
+
+A person with a Mac that has Apple Silicon can finish this. Run `scripts/verify.sh apple` and read every
+line. [Testing](development/testing.md#the-apple-runtime-checklist) has the list, what must pass, and the one change that
+removes the stop.
 
 ## The Runtime's Socket
 
@@ -599,6 +613,6 @@ OrbStack's own context uses.
 
 ## Not in This Version
 
-The route lock for Apple's runtime, the credential swap, the bad site lists, the budgets and the judge are not built.
-A launch on Apple's runtime, with `[network.credentials]` and with `unknown = "judge"` stops until they are. The log,
+The credential swap, the bad site lists, the budgets and the judge are not built.
+A launch with `[network.credentials]` and with `unknown = "judge"` stops until they are, and so does a launch on Apple's runtime until the checks above have run. The log,
 `ccodolo net` and the dashboard's view of the proxy are not built either.

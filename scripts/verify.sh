@@ -7,6 +7,9 @@
 #   scripts/verify.sh container  build an image and run basic checks inside it, with and without a sidecar section,
 #                                and a git session against an sshd container (needs Docker; CCODOLO_VERIFY_SLOW=1 adds the pause check)
 #   scripts/verify.sh proxy      the tests that run the pinned iron-proxy as a process (downloads it, checks its checksum; no Docker)
+#   scripts/verify.sh apple      [network] on Apple's runtime: the route lock, PID 1 and every exec as coder, the isolation probes,
+#                                tcp entries with one and both sidecars (needs a Mac with Apple Silicon and the container CLI;
+#                                prints NOT RUN on any other machine; nobody has run it)
 #
 # Every check prints PASS, FAIL or NOT RUN with a reason. The exit status is
 # non-zero if any check FAILs. NOT RUN is never counted as a pass.
@@ -795,6 +798,11 @@ proxy_image_checks() {
   not_run "container/proxy on Apple's runtime" "needs a Mac with the container CLI: whether a user that is not root can open ports 53, 80 and 443 there, and with which capability, is not known. Task 12 settles it"
 }
 
+# NETRT and NETEXEC are the runtime of the session checks, and how they run a command in the
+# agent as the user coder. scripts/verify.sh apple sets them for Apple's runtime.
+NETRT=docker
+NETEXEC=(docker exec -u coder)
+
 # net_start DIR FLAGS...: start the sidecars of a session with [network] the way a
 # launch does (scripts/verify/netsession, which calls the real StartNetwork), and
 # source what it wrote: NETWORK_IN, NETWORK_OUT, PROXY, HOLDER, GATEWAY, FIRST,
@@ -839,7 +847,8 @@ net_agent() {
 
 # net_must_fail NAME CMD: CMD is run in the agent and must not succeed.
 net_must_fail() {
-  if limit 60 docker exec -u coder "$NETAGENT" sh -c "$2" >"$LOG" 2>&1; then
+  # NETEXEC is how a command is run in the agent as coder: Docker's exec -u, or Apple's exec --user.
+  if limit 60 "${NETEXEC[@]}" "$NETAGENT" sh -c "$2" >"$LOG" 2>&1; then
     fail "container/network session: $1" "it worked, so there is a way out"
   else
     pass "container/network session: $1"
@@ -848,7 +857,7 @@ net_must_fail() {
 
 # net_must_work NAME CMD: CMD is run in the agent and must succeed.
 net_must_work() {
-  if limit 60 docker exec -u coder "$NETAGENT" sh -c "$2" >"$LOG" 2>&1; then
+  if limit 60 "${NETEXEC[@]}" "$NETAGENT" sh -c "$2" >"$LOG" 2>&1; then
     pass "container/network session: $1"
   else
     # The proxy's log says why a request did not get through: an upstream_error line has the error.
@@ -869,14 +878,18 @@ net_probes() {
     'perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(8.8.8.8:53),Proto=>q(udp)) or exit 1; \$s->send(pack(q(H*), q(123401000001000000000000076578616d706c6503636f6d0000010001))) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && length(\$b)>0) ? 0 : 1)"'
   net_must_fail "$what: UDP 443 gets no answer" \
     'perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(1.1.1.1:443),Proto=>q(udp)) or exit 1; \$s->send(q(x) x 1200) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && length(\$b)>0) ? 0 : 1)"'
-  if limit 20 docker exec "$NETAGENT" sh -c 'command -v ping >/dev/null'; then
+  if limit 20 "${NETEXEC[@]}" "$NETAGENT" sh -c 'command -v ping >/dev/null'; then
     net_must_fail "$what: ICMP" 'ping -c 1 -W 3 8.8.8.8'
   else
     not_run "container/network session: $what: ICMP" "the image has no ping, so there is nothing to send it with"
   fi
   net_must_fail "$what: a listener on the host, on the network's first address" "curl -s -m 4 -o /dev/null http://$FIRST:$NETHOSTPORT/"
-  net_must_fail "$what: a listener on the host, by host.docker.internal" "curl -s -m 4 -o /dev/null http://host.docker.internal:$NETHOSTPORT/"
-  net_must_fail "$what: a listener in the Docker VM, on all addresses, on the first address" "curl -s -m 4 -o /dev/null http://$FIRST:$NETVMPORT/"
+  # On Apple's runtime the first address is the Mac's own, which is what the route lock cuts off.
+  # host.docker.internal and the Docker VM are Docker's.
+  if [ "$NETRT" = docker ]; then
+    net_must_fail "$what: a listener on the host, by host.docker.internal" "curl -s -m 4 -o /dev/null http://host.docker.internal:$NETHOSTPORT/"
+    net_must_fail "$what: a listener in the Docker VM, on all addresses, on the first address" "curl -s -m 4 -o /dev/null http://$FIRST:$NETVMPORT/"
+  fi
   net_must_work "$what: a request for a host that is not allowed is refused by the proxy" \
     'test "$(curl -s -m 15 -o /dev/null -w "%{http_code}" https://example.net/)" = 403'
   net_must_work "$what: curl reaches an allowed host through the proxy" \
@@ -1167,7 +1180,7 @@ net_session_checks() {
   fi
   check "container/network session: with neither section the agent's argv matches the golden copy" go test ./internal/docker -run 'TestAgentArgvGolden|TestRunArgsWithNoExtrasIsTodaysArgv' -count=1
   for r in "OrbStack" "Docker Desktop" "Colima" "Windows with Docker Desktop"; do
-    not_run "container/network session on $r" "needs that runtime on a person's machine: the steps are in docs/development/testing.md"
+    not_run "container/network session on $r" "needs that runtime on the machine of a person: the steps are in docs/development/testing.md"
   done
   not_run "container/network session: a signed commit with [git] and [network] together on a real forge" "needs a person with a GitHub account: the steps are in docs/development/testing.md"
 }
@@ -1256,6 +1269,397 @@ mode_container() {
   not_run "container/launch with MCP and plugin limits" "needs a login-free agent run in a container; do it by hand with the steps in docs/development/testing.md"
 }
 
+# --- Apple's runtime ---
+#
+# scripts/verify.sh apple is for a person with a Mac. It prints NOT RUN on any other
+# machine, and nobody has run it. It starts the sidecars of a session with [network] on
+# `container` with the same code a launch uses (scripts/verify/netsession -runtime apple),
+# starts the agent through the route lock the way a launch does, and checks what the
+# lock is for. A launch itself is still stopped (cmd/network.go, appleNetworkVerified):
+# this is what has to pass before that stop is removed. "The Apple Runtime Checklist" in
+# docs/development/testing.md is the list, and says what is left for a person to read.
+
+# apple_host_ready: 0 when this machine can run the checks, else 1 with APPLE_WHY set. It
+# sets APPLE_VERSION and APPLE_MACOS, which the results are written down with.
+apple_host_ready() {
+  if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    APPLE_WHY="this is not a Mac with Apple Silicon ($(uname -s) $(uname -m)), and the Apple runtime runs only there"
+    return 1
+  fi
+  if ! command -v container >/dev/null 2>&1; then
+    APPLE_WHY="the container CLI is not installed"
+    return 1
+  fi
+  APPLE_VERSION=$(container --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+  if ! printf '%s\n' "$APPLE_VERSION" | awk -F. '{ exit !($1 > 1 || ($1 == 1 && $2 >= 2)) }'; then
+    APPLE_WHY="the container CLI is ${APPLE_VERSION:-of a version that was not read}, and ccodolo needs 1.2.0 or later"
+    return 1
+  fi
+  APPLE_MACOS=$(sw_vers -productVersion 2>/dev/null)
+  if [ "${APPLE_MACOS%%.*}" -lt 26 ] 2>/dev/null; then
+    APPLE_WHY="macOS is $APPLE_MACOS, and the network commands that [network] needs are macOS 26 and later"
+    return 1
+  fi
+  if ! container system status >/dev/null 2>&1; then
+    APPLE_WHY="the container system service is not running: run 'container system start'"
+    return 1
+  fi
+  return 0
+}
+
+# apple_agent NAME DIR IMAGE [FLAGS...]: the agent of a session, started the way a launch
+# starts it: as root through the route lock, which ends as coder, and running sleep behind
+# ccodolo-startup. AGENT_NET and LOCK_ARGS are what netsession wrote.
+apple_agent() {
+  local name=$1 dir=$2 image=$3
+  shift 3
+  # shellcheck disable=SC2086
+  container run -d --name "$name" --cap-drop ALL --memory 2g $AGENT_NET --env-file "$dir/agent.env" "$@" "$image" \
+    $LOCK_ARGS /usr/local/bin/ccodolo-startup sleep 600 >"$LOG" 2>&1
+}
+
+# apple_cleanup NAME...: stop and delete containers.
+apple_cleanup() {
+  local n
+  for n in "$@"; do
+    container stop "$n" >/dev/null 2>&1
+    container delete --force "$n" >/dev/null 2>&1
+  done
+}
+
+# apple_running CONTAINER: the container exists and runs.
+apple_running() {
+  container inspect "$1" 2>/dev/null | grep -q '"state" *: *"running"'
+}
+
+# apple_only_network CONTAINER NETWORK: every network that `container inspect` names for the container
+# is that one. The output names a network once for what was asked for and once for what it got, so the
+# names are compared and not counted. It prints what it found, which a failed check shows.
+apple_only_network() {
+  local names
+  names=$(container inspect "$1" | grep -o '"network" *: *"[^"]*"' | sed 's/.*: *"//; s/"$//' | sort -u)
+  printf 'the networks that container inspect names for %s:\n%s\n' "$1" "$names"
+  [ "$names" = "$2" ]
+}
+
+# apple_status LABEL OUTPUT: OUTPUT is the lines of a process's /proc/<pid>/status that
+# matter. The process must be coder (1000), hold no capability in any set, and have
+# no_new_privs. Each is a check of its own.
+apple_status() {
+  local label=$1 out=$2 set
+  if printf '%s\n' "$out" | grep -Eq '^Uid:[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000$'; then
+    pass "apple/$label: is coder"
+  else
+    fail "apple/$label: is coder" "$(printf '%s\n' "$out" | grep '^Uid' | head -n1)"
+  fi
+  for set in CapInh CapPrm CapEff CapBnd CapAmb; do
+    if printf '%s\n' "$out" | grep -Eq "^$set:[[:space:]]+0000000000000000$"; then
+      pass "apple/$label: $set is empty"
+    else
+      fail "apple/$label: $set is empty" "$(printf '%s\n' "$out" | grep "^$set" | head -n1)"
+    fi
+  done
+  if printf '%s\n' "$out" | grep -Eq '^NoNewPrivs:[[:space:]]+1$'; then
+    pass "apple/$label: no_new_privs is on"
+  else
+    fail "apple/$label: no_new_privs is on" "$(printf '%s\n' "$out" | grep '^NoNewPrivs' | head -n1)"
+  fi
+}
+
+# APPLE_PROBE is a program of the agent's container that prints what apple_status reads, for
+# the process that runs it.
+APPLE_PROBE='grep -E "^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/$$/status'
+
+# apple_process_checks AGENT WHAT: PID 1, and every kind of process that a person or the
+# dashboard starts in the container, are coder with nothing. A kind that is started with
+# `container exec` is a process of the runtime, and not a child of PID 1, so what it holds
+# is what the runtime gave it: this is the check of that.
+apple_process_checks() {
+  local agent=$1 what=$2 out
+  out=$(limit 60 container exec --user coder "$agent" sh -c 'grep -E "^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/1/status' 2>&1)
+  apple_status "$what: PID 1" "$out"
+  out=$(limit 60 container exec --user coder "$agent" sh -c "$APPLE_PROBE" 2>&1)
+  apple_status "$what: a command from container exec --user coder" "$out"
+  out=$(limit 60 container exec --user coder "$agent" /bin/zsh -c "$APPLE_PROBE" 2>&1)
+  apple_status "$what: the shell of --exec and the dashboard (zsh)" "$out"
+  # The dashboard's new shell and background commands go through tmux: the process is a child of
+  # the tmux server. When the agent runs tmux, the server is PID 1's child; when it does not,
+  # exec starts the server, and the command is its child.
+  printf '%s\n' "$APPLE_PROBE" | container exec -i --user coder "$agent" sh -c 'cat > /tmp/ccodolo-probe.sh' >/dev/null 2>&1
+  limit 60 container exec --user coder "$agent" sh -c 'rm -f /tmp/ccodolo-probe.out; tmux -f /etc/ccodolo/tmux.conf new-session -d -s probe "sh /tmp/ccodolo-probe.sh > /tmp/ccodolo-probe.out"; sleep 2' >/dev/null 2>&1
+  out=$(limit 60 container exec --user coder "$agent" cat /tmp/ccodolo-probe.out 2>&1)
+  apple_status "$what: a tmux window started with container exec" "$out"
+}
+
+# apple_cannot_checks AGENT FIRST: what coder must not be able to do to the network.
+apple_cannot_checks() {
+  local agent=$1 first=$2 cmd
+  for cmd in \
+    "ip route add default via $first dev eth0" \
+    "ip route add 1.1.1.1/32 dev eth0" \
+    "ip route flush table main" \
+    "ip addr add 10.99.99.99/32 dev lo" \
+    "ip link set eth0 down" \
+    "ip -6 route add default dev eth0" \
+    "sudo -n ip route add default via $first"; do
+    if limit 30 container exec --user coder "$agent" sh -c "$cmd" >"$LOG" 2>&1; then
+      fail "apple/coder cannot: $cmd" "it worked"
+    else
+      pass "apple/coder cannot: $cmd"
+    fi
+  done
+  # The same command, as the lock leaves it: the routes are the sidecars' and no others.
+  if limit 30 container exec --user coder "$agent" sh -c 'ip -4 route show table main; echo ---; ip -6 route show; ip -6 rule show; cat /proc/sys/net/ipv6/conf/all/disable_ipv6' >"$LOG" 2>&1; then
+    pass "apple/the routes after the lock were read (see them below)"
+    sed 's/^/        /' "$LOG"
+  else
+    fail "apple/the routes after the lock were read" "ip failed"
+  fi
+}
+
+# apple_tcp_checks AGENT MACIP: a tcp entry by IP address reaches its receiver on the Mac through
+# lo, the forwarder and the proxy; a name has its loopback address; an address that is not listed
+# gets nothing; and coder can listen on ports 80 and 443 for entries on them.
+apple_tcp_checks() {
+  local agent=$1 macip=$2 what=$3
+  NETAGENT=$agent
+  net_must_work "tcp: an entry by IP address reaches its receiver ($macip says A)" "test \"\$(timeout 5 bash -c 'exec 3<>/dev/tcp/$macip/15432; head -c1 <&3')\" = A"
+  net_must_work "tcp: an entry by name has its loopback address, where the forwarder listens" 'bash -c "exec 3<>/dev/tcp/127.0.1.1/5432"'
+  net_must_work "tcp: the entry on port 443 is listened on by coder (the forwarder accepts)" 'bash -c "exec 3<>/dev/tcp/203.0.113.7/443"'
+  net_must_work "tcp: the entry on port 80 is listened on by coder (the forwarder accepts)" 'bash -c "exec 3<>/dev/tcp/203.0.113.8/80"'
+  net_must_fail "tcp: an address that is not listed gets nothing" 'timeout 5 bash -c "exec 3<>/dev/tcp/10.254.253.252/15432"'
+  net_must_fail "tcp: coder cannot add an address to the loopback interface" 'ip addr add 10.254.253.251/32 dev lo'
+  : "$what"
+}
+
+# apple_checks TMP: the session of a launch with [network] on Apple's runtime, in three sessions:
+# [network] alone (one sidecar, no tmux), with a tcp entry and the agent under tmux (one sidecar),
+# and with [git] as well (both sidecars, tcp entries on ports 80 and 443).
+apple_checks() {
+  local tmp=$1
+  local home=$tmp/apple-home project=verify-apple
+  local pdir=$home/.ccodolo/projects/$project
+  mkdir -p "$home/.ccodolo"
+  # The runtime is in the global file, so the project file that --create-new writes needs no edit
+  # in front of its tables.
+  printf 'runtime = "apple"\n' >"$home/.ccodolo/ccodolo.toml"
+  printf 'apple/versions: container %s, macOS %s\n' "$APPLE_VERSION" "$APPLE_MACOS"
+  if ! "$ROOT/scripts/build-sidecars.sh" container >"$LOG" 2>&1; then
+    fail "apple/sidecar images build" "scripts/build-sidecars.sh container failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  pass "apple/sidecar images build"
+  if ! HOME="$home" "$tmp/ccodolo" --project "$project" --create-new --agent opencode --tools nodejs --build-only >"$LOG" 2>&1; then
+    fail "apple/create the project" "ccodolo failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  printf '\n[network]\nunknown = "deny"\nallow = ["@npm", "@github"]\n' >>"$pdir/ccodolo.toml"
+  local nimage
+  nimage=$(HOME="$home" "$tmp/ccodolo" --project "$project" --build-only 2>"$LOG" | tail -n1)
+  if [ -z "$nimage" ]; then
+    fail "apple/the image with [network] builds" "ccodolo --build-only printed no image tag"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  pass "apple/the image with [network] builds ($nimage)"
+  check "apple/the image holds the lock, iproute2 and setpriv, and the lock is not writable by coder" limit 60 container run --rm --user coder --entrypoint sh "$nimage" -c \
+    'test -x /etc/ccodolo/lock.sh && ! test -w /etc/ccodolo/lock.sh && command -v ip >/dev/null && command -v setpriv >/dev/null && ccodolo-agent version'
+  if ! go build -o "$tmp/netsession" ./scripts/verify/netsession >"$LOG" 2>&1 || ! go build -o "$tmp/lifeline-net" ./scripts/verify/lifeline >"$LOG" 2>&1 || ! go build -o "$tmp/gitsession" ./scripts/verify/gitsession >"$LOG" 2>&1; then
+    fail "apple/build the test programs" "go build failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  NETSESSION=$tmp/netsession
+  NETCA=$pdir/sidecar/ca
+  NETRT=apple
+  NETEXEC=(container exec --user coder)
+
+  # A listener on the Mac on all addresses: the agent must not reach it, on the network's first
+  # address, which is the Mac's. It is the same program that Docker's checks use.
+  local hostevents=$tmp/apple-host-events hostport i
+  : >"$hostevents"
+  "$tmp/lifeline-net" "$hostevents" >"$tmp/apple-host-port" &
+  local lpid=$!
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    hostport=$(head -n1 "$tmp/apple-host-port")
+    [ -n "$hostport" ] && break
+    sleep 0.2
+  done
+  NETHOSTPORT=${hostport:-18999}
+
+  # --- [network] alone: one sidecar, no tmux ---
+  local d1=$tmp/apple1 agent1=ccodolo-verify-apple-agent1-$$
+  if ! net_start "$d1" -runtime apple -unknown deny -allow @npm,@github; then
+    fail "apple/the sidecars start and take their settings" "netsession start failed"
+    kill "$lpid" 2>/dev/null
+    return
+  fi
+  pass "apple/the sidecars start and take their settings"
+  local net_in=$NETWORK_IN net_out=$NETWORK_OUT proxy=$PROXY first=$FIRST
+  if ! apple_agent "$agent1" "$d1" "$nimage"; then
+    fail "apple/the agent starts through the lock on the inside network" "container run failed"
+    tail -n 5 "$LOG" | sed 's/^/        /'
+    apple_cleanup "$proxy"
+    container network delete "$net_in" "$net_out" >/dev/null 2>&1
+    kill "$lpid" 2>/dev/null
+    return
+  fi
+  sleep 10
+  if container inspect "$agent1" 2>/dev/null | grep -q '"state" *: *"running"'; then
+    pass "apple/the agent starts, the lock ends as coder and the proof passes"
+  else
+    fail "apple/the agent starts, the lock ends as coder and the proof passes" "$(container logs "$agent1" 2>&1 | tail -n 5 | tr '\n' ' ')"
+  fi
+  NETAGENT=$agent1
+  apple_process_checks "$agent1" "[network] alone"
+  apple_cannot_checks "$agent1" "$first"
+  net_probes "[network] alone"
+  # The sidecars are on two networks and the agent on one.
+  check "apple/the agent is on the inside network only" apple_only_network "$agent1" "$net_in"
+  check "apple/the proxy is on both networks, the outside one first" bash -c "container inspect $proxy | grep -o '\"network\" *: *\"[^\"]*\"' | head -n1 | grep -q '$net_out'"
+  check "apple/container inspect of the proxy shows no part of the CA key" bash -c "! container inspect $proxy | grep -q 'PRIVATE KEY'"
+  # Killing the agent ends its lifeline: the proxy stops.
+  container kill "$agent1" >/dev/null 2>&1
+  local gone=
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if ! container inspect "$proxy" >/dev/null 2>&1 || ! container inspect "$proxy" 2>/dev/null | grep -q '"state" *: *"running"'; then
+      gone=1
+      break
+    fi
+    sleep 1
+  done
+  if [ -n "$gone" ]; then
+    pass "apple/stopping the agent stops the proxy"
+  else
+    fail "apple/stopping the agent stops the proxy" "the proxy was still running after 15 seconds"
+  fi
+  apple_cleanup "$agent1" "$proxy"
+  check "apple/both networks can be removed once the sidecars are gone" container network delete "$net_in" "$net_out"
+  kill "$lpid" 2>/dev/null
+
+  # --- a tcp entry, one sidecar, and the agent under tmux ---
+  local macip
+  macip=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null)
+  local d2=$tmp/apple2 agent2=ccodolo-verify-apple-agent2-$$ dbpid
+  if [ -z "$macip" ]; then
+    not_run "apple/tcp entries with one and with both sidecars" "this Mac has no address on en0 or en1 to listen on"
+  else
+    perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>15432,ReuseAddr=>1) or die; while($c=$s->accept){print $c "A"; close $c}' >/dev/null 2>&1 &
+    dbpid=$!
+    sleep 1
+    if net_start "$d2" -runtime apple -unknown deny -allow @npm -tcp "primary.db.example.com:5432,$macip:15432,203.0.113.7:443,203.0.113.8:80" -ports 3000; then
+      local net2_in=$NETWORK_IN net2_out=$NETWORK_OUT proxy2=$PROXY
+      # -t makes session.sh start tmux, so the process tree is the real one.
+      if apple_agent "$agent2" "$d2" "$nimage" -t; then
+        sleep 12
+        if container inspect "$agent2" 2>/dev/null | grep -q '"state" *: *"running"'; then
+          pass "apple/one sidecar with tcp entries: the agent starts under tmux"
+        else
+          fail "apple/one sidecar with tcp entries: the agent starts under tmux" "$(container logs "$agent2" 2>&1 | tail -n 5 | tr '\n' ' ')"
+        fi
+        # With no agent, every check below would fail for that one reason, and the ones that
+        # expect a refusal would pass for it. So they are not run.
+        if ! apple_running "$agent2"; then
+          not_run "apple/one sidecar with tcp entries: the checks in the agent" "the agent is not running, which the line above says why"
+        else
+        apple_process_checks "$agent2" "one sidecar, tmux"
+        apple_tcp_checks "$agent2" "$macip" "one sidecar"
+        # The published port: the agent listens, the proxy passes it, and the Mac's loopback gets it.
+        container exec --user coder --detach "$agent2" perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>3000,ReuseAddr=>1) or die; while($c=$s->accept){print $c "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"; close $c}' >/dev/null 2>&1
+        sleep 2
+        check "apple/a published port works from the loopback address of the Mac" bash -c "test \"\$(curl -s -m 5 http://127.0.0.1:3000/)\" = ok"
+        check "apple/a published port does not work from another address of the Mac" bash -c "! curl -s -m 5 -o /dev/null http://$macip:3000/"
+        net_probes "tcp entries and tmux"
+        fi
+        container kill "$agent2" >/dev/null 2>&1
+        sleep 5
+      else
+        fail "apple/one sidecar with tcp entries: the agent starts" "container run failed: $(tail -n 3 "$LOG" | tr '\n' ' ')"
+      fi
+      apple_cleanup "$agent2" "$proxy2"
+      container network delete "$net2_in" "$net2_out" >/dev/null 2>&1
+    else
+      fail "apple/one sidecar with tcp entries: the sidecars start" "netsession start failed"
+    fi
+    kill "$dbpid" 2>/dev/null
+  fi
+
+  # --- both sidecars: [git] on as well ---
+  local d3=$tmp/apple3 agent3=ccodolo-verify-apple-agent3-$$ gdir=$tmp/apple3-keys
+  mkdir -p "$gdir"
+  if [ -z "$macip" ]; then
+    not_run "apple/both sidecars" "this Mac has no address on en0 or en1 to listen on"
+  elif [ -x "$tmp/gitsession" ] && "$tmp/gitsession" keygen "$gdir" && ssh-keygen -q -t ed25519 -N '' -f "$gdir/hostkey" >/dev/null 2>&1; then
+    perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>15432,ReuseAddr=>1) or die; while($c=$s->accept){print $c "A"; close $c}' >/dev/null 2>&1 &
+    dbpid=$!
+    sleep 1
+    local hk
+    hk=$(awk '{print $1 " " $2}' "$gdir/hostkey.pub")
+    if net_start "$d3" -runtime apple -unknown deny -allow @npm -tcp "primary.db.example.com:5432,$macip:15432,203.0.113.7:443,203.0.113.8:80" \
+      -gateway-image ccodolo-git-gateway:dev -key "$gdir/key" -host forge -hostkey "$hk"; then
+      local net3_in=$NETWORK_IN net3_out=$NETWORK_OUT gw3=$GATEWAY gwin3=$GATEWAY_IN proxy3=$PROXY first3=$FIRST
+      if apple_agent "$agent3" "$d3" "$nimage"; then
+        sleep 10
+        NETAGENT=$agent3
+        if container inspect "$agent3" 2>/dev/null | grep -q '"state" *: *"running"'; then
+          pass "apple/both sidecars: the agent starts and the proof passes"
+        else
+          fail "apple/both sidecars: the agent starts and the proof passes" "$(container logs "$agent3" 2>&1 | tail -n 5 | tr '\n' ' ')"
+        fi
+        if ! apple_running "$agent3"; then
+          not_run "apple/both sidecars: the checks in the agent" "the agent is not running, which the line above says why"
+        else
+        # The lock has two routes, and the agent reaches both sidecars and nothing else.
+        net_must_work "both sidecars: the SSH port of the gateway answers" "bash -c 'exec 3<>/dev/tcp/$gwin3/2222'"
+        apple_process_checks "$agent3" "both sidecars"
+        apple_cannot_checks "$agent3" "$first3"
+        apple_tcp_checks "$agent3" "$macip" "both sidecars"
+        net_probes "both sidecars"
+        container kill "$agent3" >/dev/null 2>&1
+        sleep 5
+        if apple_running "$gw3" || apple_running "$proxy3"; then
+          fail "apple/both sidecars: stopping the agent stops the proxy and the gateway" "one of them is still running"
+        else
+          pass "apple/both sidecars: stopping the agent stops the proxy and the gateway"
+        fi
+        fi
+      else
+        fail "apple/both sidecars: the agent starts" "container run failed: $(tail -n 3 "$LOG" | tr '\n' ' ')"
+      fi
+      apple_cleanup "$agent3" "$gw3" "$proxy3"
+      container network delete "$net3_in" "$net3_out" >/dev/null 2>&1
+    else
+      fail "apple/both sidecars: the sidecars start" "netsession start failed"
+    fi
+    kill "$dbpid" 2>/dev/null
+  else
+    fail "apple/both sidecars: make the keys" "scripts/verify/gitsession keygen or ssh-keygen failed"
+  fi
+
+  # What has to be found out by hand, and no script can: how a sidecar reaches a judge on the Mac.
+  not_run "apple/a sidecar reaches a judge on the Mac" "host.docker.internal does not exist on the Apple runtime. The section Judge Candidates in docs/development/testing.md lists the commands to try"
+}
+
+mode_apple() {
+  if ! apple_host_ready; then
+    not_run "apple" "$APPLE_WHY"
+    return
+  fi
+  cd "$ROOT" || exit 2
+  local tmp
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp' '$LOG'" EXIT
+  if ! go build -o "$tmp/ccodolo" . >"$LOG" 2>&1; then
+    fail "apple/go build" "build failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  apple_checks "$tmp"
+}
+
 mode=${1:-}
 [ $# -gt 0 ] && shift
 for arg in "$@"; do
@@ -1276,8 +1680,9 @@ case "$mode" in
   agents) mode_agents ;;
   container) mode_container ;;
   proxy) mode_proxy ;;
+  apple) mode_apple ;;
   *)
-    echo "usage: scripts/verify.sh quick|agents|container" >&2
+    echo "usage: scripts/verify.sh quick|agents|container|proxy|apple" >&2
     exit 2
     ;;
 esac

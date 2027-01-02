@@ -69,7 +69,10 @@ type NetSession struct {
 	// Subnet is the agent's network, and First its first address, which
 	// nothing holds: the agent's proof connects to it and must fail.
 	Subnet netip.Prefix
-	First  netip.Addr
+	// OutsideSubnet is the subnet of the outside network, which only Apple's runtime reads: it
+	// chooses the subnet, and a tcp address in it cannot be listed.
+	OutsideSubnet netip.Prefix
+	First         netip.Addr
 	// ProxyInside, ProxyOutside and GatewayInside are the sidecars' addresses.
 	ProxyInside, ProxyOutside, GatewayInside string
 	// ProofTargets are the public addresses of the agent's proof, none of them one that a

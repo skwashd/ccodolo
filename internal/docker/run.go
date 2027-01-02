@@ -460,6 +460,11 @@ func runArgs(
 
 	// Labels identify the session to the dashboard (see sessions.go).
 	args = append(args, sessionLabelArgs(project, workdir, cfg.Agent, cfg.TmuxEnabled())...)
+	if lock {
+		// Every exec into this container goes through the lock's as-coder entry point, in
+		// the workspace: --exec and the dashboard read this label (ExecTarget).
+		args = append(args, "--label", LabelLock+"="+containerWorkspace)
+	}
 
 	// A session with sidecars joins their network, or the holder's.
 	switch {

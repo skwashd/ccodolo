@@ -8,6 +8,9 @@
 //	    -dir DIR           where it writes session.sh and agent.env
 //	    -ca-dir DIR        the project's CA directory (the image was built with its certificate)
 //	    -image IMAGE       the proxy image
+//	    -runtime docker|apple   the default is docker. With apple, AGENT_NET holds the flags of an
+//	                       agent that starts through the route lock, and LOCK_ARGS the arguments
+//	                       of the lock up to its "--", for scripts/verify.sh apple
 //	    -unknown deny|allow
 //	    -allow a,b         entries of allow
 //	    -tcp a:1,b:2       entries of tcp
@@ -67,6 +70,7 @@ func start(args []string) error {
 	dir := fs.String("dir", "", "output directory")
 	caDir := fs.String("ca-dir", "", "the project's CA directory")
 	image := fs.String("image", "", "proxy image")
+	runtime := fs.String("runtime", "docker", "docker or apple")
 	unknown := fs.String("unknown", "deny", "deny or allow")
 	allow := fs.String("allow", "", "entries of allow")
 	tcp := fs.String("tcp", "", "entries of tcp")
@@ -79,6 +83,10 @@ func start(args []string) error {
 		return err
 	}
 	ctx := context.Background()
+	rt, err := docker.ParseRuntime(*runtime)
+	if err != nil {
+		return err
+	}
 
 	in := netpolicy.Input{Agent: "claude", Unknown: *unknown, Allow: split(*allow), TCP: split(*tcp)}
 	policy, err := netpolicy.Build(in)
@@ -161,7 +169,7 @@ func start(args []string) error {
 		spec.GatewayImage, spec.GitDoc = *gwImage, doc
 	}
 
-	s, err := docker.NewBackend(docker.RuntimeDocker).StartNetwork(ctx, spec)
+	s, err := docker.NewBackend(rt).StartNetwork(ctx, spec)
 	if err != nil {
 		return err
 	}
@@ -188,8 +196,14 @@ func start(args []string) error {
 	if s.Holder != "" {
 		agentNet = "--network container:" + s.Holder
 	}
-	session := fmt.Sprintf("NETWORK_IN=%s\nNETWORK_OUT=%s\nPROXY=%s\nHOLDER=%s\nGATEWAY=%s\nFIRST=%s\nSUBNET=%s\nPROXY_IN=%s\nAGENT_NET=%q\nTOKEN=%s\n",
-		s.Inside, s.Outside, s.Proxy, s.Holder, s.Gateway, s.First, s.Subnet, s.ProxyInside, agentNet, token)
+	lockArgs := ""
+	if rt == docker.RuntimeApple {
+		// The agent starts as root through the route lock, in /, and the lock makes it coder.
+		agentNet += " " + strings.Join(s.LockContainerArgs(), " ") + " -w /"
+		lockArgs = strings.Join(s.LockArgs("/workspace"), " ")
+	}
+	session := fmt.Sprintf("NETWORK_IN=%s\nNETWORK_OUT=%s\nPROXY=%s\nHOLDER=%s\nGATEWAY=%s\nFIRST=%s\nSUBNET=%s\nPROXY_IN=%s\nGATEWAY_IN=%s\nAGENT_NET=%q\nLOCK_ARGS=%q\nTOKEN=%s\n",
+		s.Inside, s.Outside, s.Proxy, s.Holder, s.Gateway, s.First, s.Subnet, s.ProxyInside, s.GatewayInside, agentNet, lockArgs, token)
 	if err := os.WriteFile(filepath.Join(*dir, "session.sh"), []byte(session), 0o600); err != nil {
 		return err
 	}

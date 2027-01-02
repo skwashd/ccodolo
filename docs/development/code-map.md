@@ -27,7 +27,7 @@ ccodolo/
 │   ├── gitlaunch.go                 # The launch with [git] on: early checks (host keys, op:// build, reserved names), startGit (keys, session id and token, load document, StartGit), runWithGit (git settings, Apply, launch lines, run), the first launch marker, ensureSidecarDirs. Seams: gitBackend, gitKeyLoad, dockerRunWith, gitNow, gitRandom, gitContext
 │   ├── netlaunch.go                 # The launch with [network] on (Docker): reserved names, container ports, startNetwork (policy, CA, git key, the two load documents, StartNetwork), runWithNetwork (files, launch lines, startAgent), networkLaunchLines. Shares gitlaunch.go's seams and startAgent
 │   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
-│   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime, [network.credentials], unknown = "judge"
+│   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime (appleNetworkVerified, one variable), [network.credentials], unknown = "judge"
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
 │   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
 │   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
@@ -64,6 +64,7 @@ ccodolo/
 │   │   └── model_test.go
 │   ├── docker/
 │   │   ├── actions.go               # Dashboard action argv (attach, shells, tasks, stop) for both backends
+│   │   ├── exec_argv.go             # execArgs, the one function that builds an `exec` argv, and agentExecUser (coder on Apple's runtime, because the container starts as root there). A test parses the source and fails on any other "exec"
 │   │   ├── actions_test.go
 │   │   ├── build.go                 # Image build orchestration, build-context staging
 │   │   ├── build_test.go
@@ -88,8 +89,12 @@ ccodolo/
 │   │   ├── net_argv.go              # Pure argv and parsers for the launch with [network] on Docker: the server version check, the inside network (--internal, isolated), connect, the read back of `network inspect`, the holder and the address container. Each flag has its documentation URL beside it
 │   │   ├── subnet.go                # ChooseInsideSubnet: a /24 with no listed tcp address in it and no overlap with a network Docker has. The first, second and third addresses are kept
 │   │   ├── netsession.go            # Backend.StartNetwork: version, subnet, two networks, read back, proxy (published ports, load), gateway on both networks, holder and address container, read back again; Stop; NetSession.RunExtras
+│   │   ├── net_apple.go             # [network] on Apple's runtime, behind the stop: startNetworkApple (two networks, sidecars started on both, no holder, no fixed address), LockSpec and its arguments, the refusal of variables that change how root starts, the container flags of the lock. The header lists each Apple flag with its source and each gap
 │   │   ├── netfake_test.go          # A fake Docker that keeps state and refuses what Docker refuses: the model for the tests of the session
 │   │   ├── netsession_test.go       # StartNetwork: order, argv, the CA key on standard input only, the version table, the read back, a failure and Ctrl+C at every call, the holder, both sections
+│   │   ├── netapple_fake_test.go    # A fake `container` CLI that keeps state and refuses an option that Apple's reference does not list, `network connect`, and a network that has a container on it
+│   │   ├── netapple_test.go         # The Apple session: order, argv, the read back, a clash of addresses, a failure and Ctrl+C at every call, the agent's argv, the refused variables
+│   │   ├── lockimage_test.go        # The goldens for the image of Docker with [network] and of Apple with the lock, and that only Apple gets it
 │   │   ├── netrun_test.go           # The agent's argv for neither section, [git] alone, [network] alone, both and a tcp entry; lookupArgs unchanged; sessions ignore the holder and the proxy
 │   │   ├── sidecar_test.go          # The fake CLI tests: order, one failure per step, Ctrl+C, secrets, stale networks, runArgs with and without extras, lookupArgs unchanged
 │   │   ├── gitssh_test.go           # The Dockerfile with [git] on: openssh-client and the SSH config. testdata/git.Dockerfile is the golden; testdata/sidecar/ holds the recorded runtime output
@@ -200,7 +205,7 @@ ccodolo/
 │   ├── embed.go                     # go:embed directives
 │   ├── Dockerfile.tmpl              # Templatized Dockerfile
 │   ├── dotfiles/                    # Shell configurations (.bashrc, .zshrc.local, .inputrc)
-│   ├── scripts/                     # Container scripts: git worktree hygiene, session.sh (PID 1, agent in tmux), tmux.conf
+│   ├── scripts/                     # Container scripts: git worktree hygiene, session.sh (PID 1, agent in tmux), tmux.conf, and lock.sh (the route lock of Apple's runtime with [network] on, in that image only; lock_test.go runs it against stand ins for ip and setpriv)
 │   └── terminfo/                    # Terminfo sources Debian lacks (xterm-ghostty), compiled into the image with tic
 ├── docs/                            # User docs, one topic per page (index: docs/README.md)
 │   ├── PRODUCT.md, DESIGN.md, SECURITY.md  # Principles: read before changing behaviour
@@ -210,13 +215,14 @@ ccodolo/
 │   ├── git-gateway/                 # Dockerfile of the git gateway image: the helper, the gateway and a pinned CA bundle stage
 │   └── proxy/                       # ccodolo-proxy and its Dockerfile: iron-proxy and its CA bundle from the official image by digest, the licence, the helper
 ├── scripts/
-│   ├── verify.sh                    # Self-verification: quick, agents, container, proxy modes (see Go Code Validation)
+│   ├── verify.sh                    # Self-verification: quick, agents, container, proxy and apple modes (see Go Code Validation). apple is for a Mac and prints NOT RUN elsewhere
 │   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev, ccodolo-proxy:dev), or stages the build contexts of both architectures for the release (`stage`)
 │   ├── sidecar-release.sh           # The registry side of a release: lookup of a version tag (index digest), and the check of a released binary against the registry
 │   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command)
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 │       ├── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
 │       ├── gitsession/              # Go helper: keygen, and start (the real StartGit with the real runtime), for the git session checks of verify.sh container
+│       ├── netsession/              # Go helper: starts the sidecars of a session with [network] with the real StartNetwork, for Docker or (-runtime apple) Apple's runtime, and writes what the agent needs
 │       └── proxycheck/              # Go helper: the load document, the pinned iron-proxy, and the check of the proxy's listeners, for verify.sh proxy and container
 ├── release/
 │   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build

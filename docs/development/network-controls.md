@@ -359,31 +359,69 @@ internet when the Mac forwards IP packets
 ([apple/container#2062](https://github.com/apple/container/issues/2062)). The spike
 did not see that, on a Mac with forwarding on.
 
-So ccodolo closes it from inside. Each container has its own VM and its own routes:
+So ccodolo closes it from inside. Each container has its own VM and its own routes.
 
-1. The container starts as root, in `/`, with only `NET_ADMIN`, `SETUID`, `SETGID`
-   and `SETPCAP`.
-2. A script removes every route, adds one to the address of each sidecar that is
-   running, and turns IPv6 off. If a step fails, the container stops.
-3. It becomes `coder`, with no capabilities, an empty bounding set and
-   `no_new_privs`, and starts the agent.
+**Status.** Task 12 built all of this, and none of it has run on a Mac. The launch still stops
+(`appleNetworkVerified` in `cmd/network.go`, pinned by `TestAppleNetworkStopStays`) until a person has run
+`scripts/verify.sh apple` and every line passed: see
+[The Apple Runtime Checklist](testing.md#the-apple-runtime-checklist).
 
-In the spike the agent could then reach the sidecar and not the Mac, and could not
-add a route.
+**The lock.** `embedded/scripts/lock.sh` is in the image only for Apple's runtime with `[network]` on
+(`RenderDockerfileWithLock`; the image of Docker is what it was, and a golden file pins it). It is the entrypoint of
+the agent's container, which starts as root in `/` with `--cap-drop ALL` and `--cap-add` for `NET_ADMIN`, `SETUID`,
+`SETGID` and `SETPCAP` (`lockContainerArgs`). In order, it:
 
-Three things follow for the code:
+1. Refuses to run with no sidecar address, and refuses an argument that is not what it says: addresses are four numbers
+   with no leading zero, so none can be an option of `ip`.
+2. Removes every IPv4 route of the main table, and adds one `/32` route to each sidecar on `eth0`.
+3. Turns IPv6 off: it writes 1 to `disable_ipv6` for `all` and `default` and reads it back, and where that cannot be done
+   it adds `ip -6 rule add pref 1 unreachable`. With no IPv6 in the kernel it does nothing, and says nothing.
+4. Adds each IP address of a `tcp` entry to `lo`, and with `--low-ports` lets `coder` listen below 1024 by writing
+   `ip_unprivileged_port_start`. It stops if it cannot.
+5. Reads the table back. It must hold the sidecars' routes and no others, and the same number of them.
+6. Starts the forwarder of the `tcp` entries as `coder`, and stops if it has ended a second later.
+7. Becomes `coder` through `setpriv` with every capability set empty and `no_new_privs`, in the project directory, and
+   runs `ccodolo-startup`, the agent's entrypoint and the user's arguments.
 
-- Every `container exec` has to pass `--user coder`. Without it, a dashboard shell
-  or a background command is root.
-- The container cannot start in the home directory or the project. Root has no
-  right to open them once its other capabilities are gone.
-- A sidecar has to list the outside network first. That one gets the default
-  route and the published ports.
+Any step that fails ends the container, so the agent never starts on a network that is not locked.
+
+**What runs as root takes nothing from the environment.** The inputs are arguments that ccodolo puts after the image
+name (`--sidecar`, `--tcp-ip`, `--bind`, `--workdir`, then `--` and the command). `-e` entries come before the image, so
+none can shadow them, and the script reads no variable. It finds each program once with a `PATH` of its own, and runs the
+ones that run as root with `env -i`. The two lines that name the tool path and `/proc` are the only way a test changes
+them: `embedded/lock_test.go` runs a copy with other lines. ccodolo also refuses `LD_*`, `GLIBC_TUNABLES`, `BASH_ENV`
+and the like in `[environment]`, `passthrough_vars` and `[secrets]` for this mode, because a value of one could change
+what a program does as it starts (`checkLockEnvironment`).
+
+**Every `container exec` is `coder`.** Without `--user`, an exec is root. `execArgs` in `internal/docker/exec_argv.go` is
+the one function that builds an exec argv, `agentExecUser` gives it `coder` on this runtime and nothing on Docker, and
+`TestEveryExecGoesThroughExecArgs` parses the source and fails if the literal `"exec"` is anywhere else. The sidecar's
+`load` is the exception: it names no user. A process that `exec` starts is not a child of PID 1, so it may keep a wider
+bounding set than the agent's tree. `scripts/verify.sh apple` reads it, and the checklist says what to do if it is wide.
+
+**The sidecars.** Each is started on the outside network and the agent's network at once, in that order
+(`SidecarSpec.Networks`): the source gives the default route to the first interface only
+(`IsolatedInterfaceStrategy`). The proxy has `--cap-add NET_BIND_SERVICE` and publishes `ports` with `--publish`. A tcp
+entry has no holder here: its address goes on `lo` and its forwarder starts in the lock.
+
+**What Apple's runtime does not have, and what the code does.**
+
+| Missing | What the code does | To find out on a Mac |
+|---------|--------------------|----------------------|
+| `network connect` | Starts each sidecar on both networks. | Whether two `--network` flags give `eth0` the outside network. |
+| `--ip` | Reads each address with `container inspect`. No address plan, and no fixed address for the agent. A sidecar at the Mac's address, or at a tcp entry's, stops the launch. | The shape of `inspect`. |
+| A subnet choice | The runtime picks it. A tcp address inside it is not a problem, because an address on `lo` wins. | |
+| An isolated mode | The read back checks `mode` (`hostOnly` for the agent's network, `nat` for the other), a subnet and a gateway, from `container network inspect`. The gateway is the Mac, and is the proof's first address. | Whether the proof, which cannot tell "no route" from "nothing listens", passes beside a listener on the Mac. The script has one. |
+| `--sysctl` | NET_BIND_SERVICE for the proxy, and the lock's write for `coder`. | Whether a user that is not root gets a capability that is only added. |
+| `host.docker.internal` | Nothing yet. | [Judge Candidates](testing.md#judge-candidates) has three to try. |
+
+**What the first spike left.** The spike ran one sidecar. The lock takes a list, and the tests run it with one and with
+two, but only a Mac can say that two work.
 
 This is weaker than Docker's `isolated` mode. The rule lives in the agent's own VM,
 so an agent that became root there with `NET_ADMIN` could undo it. The user
-documentation has to say so. If Apple adds a way to leave the host off a network,
-use that instead.
+documentation says so ([Security](../SECURITY.md#apples-runtime-and-network)). If Apple adds a way to leave the host
+off a network, use that instead.
 
 ### Certificates
 
@@ -811,7 +849,7 @@ Tested with real sockets on loopback (Linux binds `127.0.1.1` and `127.0.1.2` wi
 one port reach two different receivers, through the real forwarder and the real proxy, by name and by IP address.
 Not tested, because they need a container: adding a listed IP address to the loopback interface (`NET_ADMIN`), the
 holder container, and no route to an unlisted address. Task 11 built them, and they are checked by `scripts/verify.sh container`, which no one has run.
-Task 12 does the same for Apple's runtime. The spike's Python forwarder had
+Task 12 does the same for Apple's runtime, without a holder: the lock adds the addresses and starts the forwarder. The spike's Python forwarder had
 worked on Docker 29.10 for Linux and not on Apple's runtime.
 
 **The holder (task 11).** It is a container from the proxy image, started with `--entrypoint /ccodolo-agent` on the inside network at the third address, with
