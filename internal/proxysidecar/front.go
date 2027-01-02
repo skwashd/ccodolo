@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/skwashd/ccodolo/internal/proxymem"
 )
 
 // Limits are the limits on the connections of the agent, which iron-proxy
@@ -14,10 +16,11 @@ import (
 // number of requests in flight, or the size of a header.
 const (
 	// MaxConns is the most connections open at once through the proxy's
-	// listeners for inspected traffic. At the body limit of 8 MiB, this many
-	// requests in flight hold 512 MiB before copies. HTTP/2 puts many requests
+	// listeners for inspected traffic when the user has not set max_connections:
+	// the load document's MaxConnections replaces it, and the proxy's memory is sized
+	// from whichever applies: see proxymem. HTTP/2 puts many requests
 	// on one connection, and nothing here limits that.
-	MaxConns = 64
+	MaxConns = proxymem.DefaultConns
 	// SlotWait is how long a new connection waits for a free slot before it is
 	// refused.
 	SlotWait = 2 * time.Second

@@ -1,13 +1,23 @@
 package proxysidecar
 
 import (
+	"context"
+	"crypto/tls"
+	"github.com/skwashd/ccodolo/internal/decisiond"
+	"github.com/skwashd/ccodolo/internal/proxymem"
+	"io"
+	"net"
+	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -99,4 +109,133 @@ net.Socket.prototype.connect = function (...args) {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// TestMeasure_BodyMemory sends uploads of exactly the body limit through the
+// whole sidecar (the decision service in this process, a real iron-proxy as its
+// child) and samples the resident memory of both from /proc, to find what one
+// body in flight costs. It is what the proxy's memory limit is sized from: see
+// proxymem.BodyMiB and proxymem.BodyCopies.
+//
+// It holds up to about 1.7 GiB, and what it reads depends on the machine and the
+// collector, so it runs only when CCODOLO_TEST_MEMORY is set (scripts/verify.sh
+// proxy with CCODOLO_VERIFY_MEMORY=1). It prints the measurement. It fails only
+// when a body costs clearly more (1.5 times) than the figure that the default is
+// built on, never when it costs less.
+func TestMeasure_BodyMemory(t *testing.T) {
+	if os.Getenv("CCODOLO_TEST_MEMORY") == "" {
+		t.Skip("NOT RUN: set CCODOLO_TEST_MEMORY=1 (and the iron-proxy variable) to measure the memory of a body in flight")
+	}
+	if _, err := os.Stat("/proc/self/status"); err != nil {
+		t.Skip("NOT RUN: needs /proc")
+	}
+	var up *upstream
+	s := startSidecarWithUpstream(t, &up, func(port int) sidecarOpts {
+		return sidecarOpts{allow: []string{"up.test:" + strconv.Itoa(port)}, credentials: map[string][]string{"GH_TOKEN": {"up.test"}}, secrets: realSecrets()}
+	}, nil)
+	s.mustLoad()
+	s.holdLifeline("")
+	port := strconv.Itoa(up.port)
+	ironPid := s.p.cmd.Process.Pid
+	rss := func(pid string) int64 {
+		b, err := os.ReadFile("/proc/" + pid + "/status")
+		if err != nil {
+			return 0
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if f, ok := strings.CutPrefix(l, "VmRSS:"); ok {
+				kb, _ := strconv.ParseInt(strings.Fields(f)[0], 10, 64)
+				return kb << 10
+			}
+		}
+		return 0
+	}
+	both := func() (int64, int64) { return rss("self"), rss(strconv.Itoa(ironPid)) }
+	const mib = 1 << 20
+	size := int64(decisiond.MaxRequestBodyBytes) - 1
+
+	round := func(n int) (self, iron int64, ok int) {
+		debug.FreeOSMemory()
+		time.Sleep(300 * time.Millisecond)
+		var peakSelf, peakIron atomic.Int64
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				a, b := both()
+				if a > peakSelf.Load() {
+					peakSelf.Store(a)
+				}
+				if b > peakIron.Load() {
+					peakIron.Store(b)
+				}
+				select {
+				case <-stop:
+					return
+				case <-time.After(2 * time.Millisecond):
+				}
+			}
+		}()
+		tr := &http.Transport{MaxConnsPerHost: n, DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: s.pool, ServerName: "up.test"},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp", s.p.Addr("https:"+port).String())
+			}}
+		var wg sync.WaitGroup
+		var good atomic.Int64
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				req, _ := http.NewRequest(http.MethodPost, "https://up.test:"+port+"/up", io.LimitReader(patternReader{}, size))
+				req.ContentLength = size
+				resp, err := (&http.Client{Transport: tr, Timeout: time.Minute}).Do(req)
+				if err != nil {
+					t.Logf("upload error: %v", err)
+				}
+				if err == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode == 200 {
+						good.Add(1)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		close(stop)
+		<-done
+		return peakSelf.Load(), peakIron.Load(), int(good.Load())
+	}
+
+	debug.FreeOSMemory()
+	time.Sleep(300 * time.Millisecond)
+	restSelf, restIron := both()
+	t.Logf("at rest: this process (the proxy program, the test and the upstream) %.1f MiB, iron-proxy %.1f MiB", float64(restSelf)/mib, float64(restIron)/mib)
+	prev := int64(0)
+	prevN := 0
+	for _, n := range []int{1, 4, 16, 32} {
+		a, b, good := round(n)
+		total := (a - restSelf) + (b - restIron)
+		t.Logf("%2d uploads of %d MiB at once (%d answered 200): proxy program +%.1f MiB, iron-proxy +%.1f MiB, together +%.1f MiB, %.1f MiB for each", n, size/mib, good,
+			float64(a-restSelf)/mib, float64(b-restIron)/mib, float64(total)/mib, float64(total)/mib/float64(n))
+		if good != n {
+			t.Errorf("%d uploads: only %d were answered 200", n, good)
+		}
+		if each := float64(total) / mib / float64(n); n >= 16 && each > 1.5*float64(proxymem.BodyMiB()) {
+			t.Errorf("%d uploads at once cost %.1f MiB for each, and the default is built on %d MiB, so the proxy's default memory is too small. Raise proxymem.BodyCopies, then update the figures in docs/network.md and docs/development/network-controls.md", n, each, proxymem.BodyMiB())
+		}
+		if prevN > 0 {
+			t.Logf("   slope from %d to %d: %.1f MiB for each body", prevN, n, float64(total-prev)/mib/float64(n-prevN))
+		}
+		prev, prevN = total, n
+	}
+}
+
+type patternReader struct{}
+
+func (patternReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(i*7 + 13)
+	}
+	return len(p), nil
 }

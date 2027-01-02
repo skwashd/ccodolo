@@ -133,7 +133,6 @@ func TestSidecarSpecFieldsAreRefusedOnApple(t *testing.T) {
 	for _, spec := range []SidecarSpec{
 		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", Sysctls: []string{"x=1"}},
 		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", User: "65532:65532"},
-		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", Memory: "1g"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", DNS: "1.2.3.4"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", IP: "1.2.3.4"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", Entrypoint: "/x"},
@@ -175,5 +174,39 @@ func TestProxyAddHostIsOnlyWhenAsked(t *testing.T) {
 	}
 	if got := holderRunSpec("a", "i", "n", "10.0.0.3", "10.0.0.2", "10.0.0.2:7001", nil); len(got.AddHosts) != 0 {
 		t.Errorf("the holder has add hosts: %v", got.AddHosts)
+	}
+}
+
+// With nothing configured the proxy gets the formula's value on both runtimes, and
+// a configured value goes through as it is written.
+func TestProxyMemory(t *testing.T) {
+	if arg, mib := ProxyMemory("", 0); arg != "2421m" || mib != 2421 {
+		t.Errorf("default = %q, %d", arg, mib)
+	}
+	if arg, mib := ProxyMemory("4g", 0); arg != "4g" || mib != 4096 {
+		t.Errorf("4g = %q, %d", arg, mib)
+	}
+	if arg, mib := ProxyMemory("600mb", 0); arg != "600mb" || mib != 600 {
+		t.Errorf("600mb = %q, %d", arg, mib)
+	}
+	for _, rt := range []Runtime{RuntimeDocker, RuntimeApple} {
+		args, err := sidecarRunArgs(rt, SidecarSpec{Role: RoleProxy, ID: "a", Image: "i", Network: "n", Memory: "3g"})
+		if err != nil && rt == RuntimeDocker {
+			t.Fatal(err)
+		}
+		if rt == RuntimeApple {
+			// Apple's sidecars take --memory for the proxy, and nothing else of the Docker set.
+			if err != nil || !slices.Contains(args, "--memory") || args[slices.Index(args, "--memory")+1] != "3g" {
+				t.Errorf("apple: %v %v", args, err)
+			}
+			continue
+		}
+		if args[slices.Index(args, "--memory")+1] != "3g" {
+			t.Errorf("docker: %v", args)
+		}
+	}
+	// A sidecar that sets no memory keeps the default of its runtime.
+	if args, err := sidecarRunArgs(RuntimeApple, SidecarSpec{Role: RoleGitGateway, ID: "a", Image: "i", Network: "n"}); err != nil || slices.Contains(args, "--memory") {
+		t.Errorf("apple gateway: %v %v", args, err)
 	}
 }

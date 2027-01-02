@@ -154,7 +154,7 @@ func TestValidateNetwork(t *testing.T) {
 		"tcp ipv6":              {NetworkConfig{Unknown: "deny", TCP: []string{"[::1]:5432"}}, "IPv6"},
 		"deny wildcard tld":     {NetworkConfig{Unknown: "deny", Deny: []string{"*.com"}}, "public suffix"},
 		"credential name":       {NetworkConfig{Unknown: "deny", Credentials: map[string][]string{"bad-name": {"a.example.com"}}}, "must match"},
-		"credential aws":        {NetworkConfig{Unknown: "deny", Credentials: map[string][]string{"AWS_SECRET_ACCESS_KEY": {"a.example.com"}}}, "AWS keys sign"},
+		"credential aws":        {NetworkConfig{Unknown: "deny", Credentials: map[string][]string{"AWS_SECRET_ACCESS_KEY": {"a.example.com"}}}, "AWS tools sign"},
 		"credential wildcard":   {NetworkConfig{Unknown: "deny", Credentials: map[string][]string{"T": {"*.example.com"}}}, "wildcard"},
 		"credential ip":         {NetworkConfig{Unknown: "deny", Credentials: map[string][]string{"T": {"10.0.0.5"}}}, "IP address"},
 		"bad image":             {NetworkConfig{ProxyImage: "bad image"}, "proxy_image"},
@@ -777,5 +777,141 @@ func TestJudgeKeyMergesAndIsDumped(t *testing.T) {
 	}
 	if m := Merge(&g, &Config{}); m.Network.Judge.Key != "G_KEY" || m.NetworkOrigin("judge.key") != OriginGlobal {
 		t.Errorf("key = %q from %s", m.Network.Judge.Key, m.NetworkOrigin("judge.key"))
+	}
+}
+
+// proxy_memory is read like the top level memory key, replaces the global value, does
+// not turn [network] on, and cannot be under the proxy's baseline.
+func TestProxyMemory(t *testing.T) {
+	for _, ok := range []string{"501m", "3g", "4gb", "2421M", "1048576k"} {
+		if err := Validate(&Config{Network: &NetworkConfig{ProxyMemory: ok}}); err != nil {
+			t.Errorf("proxy_memory %q: %v", ok, err)
+		}
+	}
+	for v, want := range map[string]string{
+		"4":                     "must be a number with a k, m, or g suffix",
+		"4 g":                   "must be a number",
+		"-1g":                   "must be a number",
+		"500m":                  "under 501 MiB",
+		"1g500":                 "must be a number",
+		"1k":                    "A proxy that runs out of memory is killed, and the session loses its web access",
+		"99999999999999999999g": "must be a number",
+	} {
+		err := Validate(&Config{Network: &NetworkConfig{ProxyMemory: v}})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("proxy_memory %q: error %v, want it to say %q", v, err, want)
+		}
+	}
+	// The same value is valid for memory and for proxy_memory, apart from the floor.
+	for _, v := range []string{"4g", "512M", "4gb", "x", "4", "1.5g"} {
+		if ValidMemory(v) != (Validate(&Config{Memory: v}) == nil) {
+			t.Errorf("memory and ValidMemory disagree on %q", v)
+		}
+	}
+	// It does not turn [network] on, and needs no unknown.
+	cfg := &Config{Network: &NetworkConfig{ProxyMemory: "4g"}}
+	if cfg.NetworkEnabled() {
+		t.Error("proxy_memory turned [network] on")
+	}
+	if err := ValidateMerged(cfg); err != nil {
+		t.Errorf("proxy_memory alone is refused: %v", err)
+	}
+	// The project replaces the global value, and the dump says where it came from.
+	g := &Config{Network: &NetworkConfig{Unknown: "deny", ProxyMemory: "3g"}}
+	p := &Config{Network: &NetworkConfig{ProxyMemory: "4g"}}
+	m := Merge(g, p)
+	if m.Network.ProxyMemory != "4g" || m.NetworkOrigins.Fields["proxy_memory"] != OriginProject {
+		t.Errorf("merged = %q from %v", m.Network.ProxyMemory, m.NetworkOrigins.Fields["proxy_memory"])
+	}
+	if m := Merge(g, &Config{}); m.Network.ProxyMemory != "3g" || m.NetworkOrigins.Fields["proxy_memory"] != OriginGlobal {
+		t.Errorf("kept = %q from %v", m.Network.ProxyMemory, m.NetworkOrigins.Fields["proxy_memory"])
+	}
+}
+
+func TestMemoryBytes(t *testing.T) {
+	for v, want := range map[string]int64{"1k": 1 << 10, "512M": 512 << 20, "4gb": 4 << 30, "501m": 501 << 20} {
+		if got, ok := MemoryBytes(v); !ok || got != want {
+			t.Errorf("MemoryBytes(%q) = %d, %v, want %d", v, got, ok, want)
+		}
+	}
+	for _, v := range []string{"", "4", "g", "4x", "99999999999999999999g", "9999999999999g"} {
+		if _, ok := MemoryBytes(v); ok {
+			t.Errorf("MemoryBytes(%q) accepted", v)
+		}
+	}
+}
+
+// max_connections is a whole number from 8 to 256, with 0 (unset) meaning the default of 64. It
+// replaces the global value, shows its origin in dump, does not turn [network] on, and can
+// be set with no unknown.
+func TestMaxConnections(t *testing.T) {
+	for _, ok := range []int{0, 8, 16, 64, 256} {
+		if err := Validate(&Config{Network: &NetworkConfig{MaxConnections: ok}}); err != nil {
+			t.Errorf("max_connections %d: %v", ok, err)
+		}
+	}
+	for _, bad := range []int{-64, -1, 1, 7, 257, 100000} {
+		err := Validate(&Config{Network: &NetworkConfig{MaxConnections: bad}})
+		if err == nil || !strings.Contains(err.Error(), "max_connections") {
+			t.Errorf("max_connections %d: error %v", bad, err)
+		}
+	}
+	if err := Validate(&Config{Network: &NetworkConfig{MaxConnections: 7}}); err == nil || !strings.Contains(err.Error(), "from 8 to 256") || !strings.Contains(err.Error(), "proxy_memory") {
+		t.Errorf("a number under the least: %v", err)
+	}
+	// It is read from TOML, and does not turn [network] on or need unknown.
+	cfg := &Config{Network: &NetworkConfig{MaxConnections: 16}}
+	if cfg.NetworkEnabled() {
+		t.Error("max_connections turned [network] on")
+	}
+	if err := ValidateMerged(cfg); err != nil {
+		t.Errorf("max_connections alone is refused: %v", err)
+	}
+	if cfg.Network.Connections() != 16 || (*NetworkConfig)(nil).Connections() != 0 || (&NetworkConfig{}).Connections() != 0 {
+		t.Error("Connections")
+	}
+	// The project replaces the global value, and the dump says where it came from.
+	g := &Config{Network: &NetworkConfig{Unknown: "deny", MaxConnections: 16}}
+	p := &Config{Network: &NetworkConfig{MaxConnections: 32}}
+	m := Merge(g, p)
+	if m.Network.MaxConnections != 32 || m.NetworkOrigins.Fields["max_connections"] != OriginProject {
+		t.Errorf("merged = %d from %v", m.Network.MaxConnections, m.NetworkOrigins.Fields["max_connections"])
+	}
+	if m := Merge(g, &Config{}); m.Network.MaxConnections != 16 || m.NetworkOrigins.Fields["max_connections"] != OriginGlobal {
+		t.Errorf("kept = %d from %v", m.Network.MaxConnections, m.NetworkOrigins.Fields["max_connections"])
+	}
+	if m := Merge(&Config{}, p); m.Network.MaxConnections != 32 {
+		t.Errorf("project alone = %d", m.Network.MaxConnections)
+	}
+	var b strings.Builder
+	if err := WriteAnnotated(&b, g, &Config{}, Merge(g, &Config{})); err != nil || !strings.Contains(b.String(), "max_connections = 16  # global") {
+		t.Errorf("dump: %v\n%s", err, b.String())
+	}
+	// Unset it is not written.
+	b.Reset()
+	g2 := &Config{Network: &NetworkConfig{Unknown: "deny"}}
+	if err := WriteAnnotated(&b, g2, &Config{}, Merge(g2, &Config{})); err != nil || strings.Contains(b.String(), "max_connections") {
+		t.Errorf("dump with none: %v\n%s", err, b.String())
+	}
+}
+
+// Only the names that sign and are never sent are refused as credentials. A bearer token is not.
+func TestSigningOnlyVars(t *testing.T) {
+	for _, n := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		if !IsSigningOnlyVar(n) {
+			t.Errorf("%s is not refused", n)
+		}
+		if err := Validate(&Config{Network: &NetworkConfig{Unknown: "deny", Allow: []string{"a.example.com"}, Credentials: map[string][]string{n: {"a.example.com"}}}}); err == nil {
+			t.Errorf("%s was accepted as a credential", n)
+		}
+	}
+	for _, n := range []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_PROFILE"} {
+		if IsSigningOnlyVar(n) {
+			t.Errorf("%s is refused", n)
+		}
+	}
+	cfg := &Config{Network: &NetworkConfig{Unknown: "deny", Allow: []string{"bedrock-runtime.us-east-1.amazonaws.com"}, Credentials: map[string][]string{"AWS_BEARER_TOKEN_BEDROCK": {"bedrock-runtime.us-east-1.amazonaws.com"}}}}
+	if err := Validate(cfg); err != nil {
+		t.Errorf("a bearer token as a credential: %v", err)
 	}
 }

@@ -154,7 +154,7 @@ or without it, a line says whether the agent's own provider is pinned. A classic
 the ones that the proxy holds and the hosts that it swaps them at, and a warning says when there is no such host or an entry of `allow` is plain HTTP. With
 `passthrough_vars`, a line names the variables that have a value and says that the proxy does not look for them. With `unknown = "judge"` a line gives the judge's address and
 threshold and says that a wrong judge will let some leaks through, and a second line says so when the judge is not on this machine or a private network, because whoever runs it sees the URLs and bodies.
-With `blocklists`, lines say how many lists, hosts, URLs and repositories were loaded and their version, whether they are for the web and Git or for Git alone, which repositories in `fetch` or `push` are on a list, and a warning when an earlier copy was used because a fetch failed.
+With a `max_connections`, one line gives the number and the memory that follows from it. With a `proxy_memory` under what the formula gives, one line says how many uploads of the full size it leaves room for at once. With `blocklists`, lines say how many lists, hosts, URLs and repositories were loaded and their version, whether they are for the web and Git or for Git alone, which repositories in `fetch` or `push` are on a list, and a warning when an earlier copy was used because a fetch failed.
 
 ## Turning It On
 
@@ -189,7 +189,7 @@ enabled = false
 
 Any other `[network]` setting without an `unknown` in the merged config stops
 ccodolo with a message, so nobody thinks they are limited when they are not. The
-exceptions are `proxy_image`, which turns nothing on, and `blocklists`, which applies to Git alone when `[network]` is off. A company can set `proxy_image` once in the
+exceptions are `proxy_image`, `proxy_memory` and `max_connections`, which turn nothing on, and `blocklists`, which applies to Git alone when `[network]` is off. A company can set `proxy_image` once in the
 global file without limiting any project.
 
 ```toml
@@ -233,6 +233,8 @@ once that it did not check. A build from a checkout never pulls. See
 | `allow_runtime_socket` | Default `false`. Lets the agent container mount a container runtime socket, which is a way round every limit. |
 | `purpose` | What the session is for, in one or two sentences. Needed with `judge`. It cannot hold a newline. |
 | `proxy_image` | Where to get the proxy image, for example an internal mirror. An image reference with an optional tag or digest. It cannot have a space or start with `-`. |
+| `proxy_memory` | The proxy's memory limit, in the form of the top level `memory` key, such as `"4g"`. The default is worked out from `max_connections`. A value under the baseline is refused. See [The Proxy's Memory](#the-proxys-memory). |
+| `max_connections` | The most connections that the proxy accepts at once, a whole number from 8 to 256. Default 64. The proxy's memory is worked out from it. See [The Proxy's Memory](#the-proxys-memory). |
 | `[network.credentials]` | A variable name and the hosts its real value goes to. See below. |
 | `[network.judge]` | `url` of your judge, `threshold`, and `key`, the name of the variable that holds its key. See [The Judge](#the-judge). |
 
@@ -382,8 +384,8 @@ stops the launch, before any container starts, and names the variable, when:
 - a host is not covered by `allow`, by a preset, or by the hosts of the agent and of the
   servers in `mcp`. A host that `deny` removes is not covered.
 - a host is a wildcard, a preset, an IP address or has a port.
-- a name in `[network.credentials]` starts with `AWS_`, or a secret from `[secrets]` does. AWS keys sign each request and are not sent as
-  they are, so a replacement token cannot stand in for one: see [What Stops Working](#what-stops-working).
+- a name in `[network.credentials]` or a secret from `[secrets]` is `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`. The AWS tools sign each request with these and do not send them, so a
+  replacement token cannot stand in for one: see [What Stops Working](#what-stops-working). Every other `AWS_` name is treated like any other, so `AWS_BEARER_TOKEN_BEDROCK`, which is sent as a bearer token, can be a secret or be pinned to its host.
 - a name has no hosts.
 - a name has no value, or an empty one, in the secrets or the environment. The message holds names and
   never values.
@@ -431,13 +433,26 @@ at the hosts that **you** listed: every rule of `allow` that you wrote, by an en
 - **Only in a header.** iron-proxy's `secrets` transform swaps in every request header, and decodes HTTP Basic, as it does for a credential. It can also swap in
   the body, the path and the query when its config asks, and ccodolo leaves those off. A token anywhere but a header is refused.
 - **Not pinned.** No host is the secret's own, so another key at those hosts is not refused for it.
-- **Fixed when the session starts.** The hosts are those of `allow` at launch. A host that you add with `ccodolo net allow` while the session runs is
-  allowed, and a token sent to it is refused as `secret_leak`, because the proxy was not set up to swap there. Start a new session.
+- **A reload can only narrow it.** iron-proxy's rules are made when the session starts and cannot change, and a credential's hosts are fixed then too. After a
+  reload (any `ccodolo net` command that changes the rules), the decision service refuses a token as `secret_leak`, before anything else can let it through, at every host that the policy in force
+  no longer covers: a host that you took out of `allow` (even with `unknown = "allow"` or `"judge"`, which still let the request itself through), and a host that `ccodolo net deny` removed, for a
+  credential's own hosts as for the others. iron-proxy never sees such a request, so it cannot swap there. A host that you add with `ccodolo net allow` while the session runs is
+  allowed, and a token sent to it is refused as `secret_leak`, because the proxy was not set up to swap there. Start a new session to widen it.
 
 A token that turns up where it is not swapped (a host outside those, plain HTTP, a header name, the path, the query or the body) does no harm in itself, since the agent has
 nothing real to send. The request will not work, though, and may be a way to find out where a secret is swapped. So the proxy refuses it with `secret_leak`, and the
 agent gets a clear answer. The real value of any secret that the proxy holds, in any form and anywhere in a request, is refused with the same code: the agent never has it, so seeing it
 means that it got out some other way.
+
+### A Setting Is Not a Secret
+
+ccodolo cannot tell a secret from a setting, and does not guess. Every variable that `[secrets]` fetches is held: the container gets a replacement token under its name, and the proxy
+searches every request, at every host, for its real value, even at a host in `allow`. A secrets environment that also holds a setting of 8 characters or more, such as
+`NODE_ENV=production` or `API_URL=https://api.example.com`, therefore breaks in two ways. The tool gets a token where it expected the word, and any request that has the word in it
+anywhere (a body, a path, a header) is refused as `secret_leak`, a likely leak.
+
+The launch lists every held variable by name in one line, and says that the container has a token for each. The refusal names the variable in the text that the agent sees, in the log, in `ccodolo net log` and in the dashboard, and never shows a value. The way out is to move the setting
+to `[environment]` in `ccodolo.toml`, where it is plain text and is not searched for, and take it out of the secrets environment. A setting under 8 characters stops the launch for the same reason, with the same advice.
 
 ### What Stops Working
 
@@ -447,7 +462,7 @@ A secret that is not sent as a header to a host that you allowed stops working, 
   or an API key in `?key=`: the token is refused with `secret_leak`.
 - **A value used on a `tcp` entry.** A database password goes to a server that the proxy does not read, so nothing is swapped. The database sees the token and refuses it.
 - **A key that a program uses to sign requests.** The AWS tools sign each request with the secret key and send the signature, so the signature is made from the token and the server refuses it.
-  A name that starts with `AWS_` in `[secrets]` stops the launch for this reason, and so does it in `[network.credentials]`. For a key that must work, put its name in
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in `[secrets]` stop the launch for this reason, and so do they in `[network.credentials]`. The names come from the AWS CLI's page on [environment variables](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html). For a key that must work, put its name in
   `passthrough_vars` and take it out of the secrets source: the container then holds the real value, as it does without `[network]`, and the proxy gives it no protection. Other signers
   (a cloud tool that signs with a service account key, a webhook signature) are not on the list that stops a launch, and fail the same way.
 - **An SSH key, a certificate, or a file.** A private key in an environment variable is not a header. The token is not a key. `[git]` is the way to give the agent a signing and
@@ -578,9 +593,10 @@ login of any of the six agents.
   test keeps that as a known gap. Text that a server echoes back, such as a service that returns the headers it got, hands the agent the real
   value, because the proxy does not read responses.
 - **A user name in HTTP Basic.** Only its length and characters are checked, so a long one could carry a key next to your placeholder.
-- **An AWS key.** It signs each request, so a placeholder cannot stand in for it. A name that starts with `AWS_` stops the launch in `[secrets]` and in `[network.credentials]`, and
-  in `passthrough_vars` it is the real value in the container, with no protection.
+- **An AWS signing key.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` sign each request, so a placeholder cannot stand in for them. They stop the launch in `[secrets]` and in `[network.credentials]`, and
+  in `passthrough_vars` they are the real value in the container, with no protection. Other `AWS_` names are not signing keys.
 - **A value in `passthrough_vars`.** The agent holds it, and the proxy does not look for it.
+- **A setting in the secrets environment.** See [A Setting Is Not a Secret](#a-setting-is-not-a-secret).
 - **A host that you allow during a session.** A secret without a host list of its own is not swapped there until a new session.
 - **A browser login.** See [Pinning](#pinning).
 - **base64 in lines.** A value split by line breaks, as in a MIME message, is not found.
@@ -985,7 +1001,7 @@ Ask the user to run: ccodolo net allow --project triage example.com
 The second line is there only when adding the host to `allow` would let the request pass. It is
 not there for a `deny` rule, a host or repository on a list, an IP address, DNS over HTTPS, a port that is never allowed, a Git
 repository, a body that was cut, a placeholder or a credential that is not yours. The text never repeats anything from the request except the
-host name that was checked. The name of a variable is in the log only. A value is in neither.
+host name that was checked, and, for a secret, the name of the variable (never a value). The name is in the log too, and `ccodolo net log` and the dashboard show it.
 
 | Code | Why |
 |------|-----|
@@ -1182,7 +1198,7 @@ The Claude Code list comes from one session in the spike. It is not a pass of th
 
 | Key | Strategy |
 |-----|----------|
-| `unknown`, `purpose`, `proxy_image`, `allow_runtime_socket`, `enabled` | Project overrides global |
+| `unknown`, `purpose`, `proxy_image`, `proxy_memory`, `max_connections`, `allow_runtime_socket`, `enabled` | Project overrides global |
 | `allow`, `tcp`, `deny` | Union. `deny` always wins. |
 | `credentials` | By name. The project's hosts replace the global ones. |
 | `url`, `threshold`, `key` (in `[network.judge]`) | Project overrides global, each on its own |
@@ -1231,17 +1247,82 @@ allow = ["git.corp.example:443"]
 Plain HTTP on another port is not passed. A published port (`ports`) is for traffic coming in to the agent. It grants
 nothing going out, and a port that the proxy uses itself is refused.
 
+## The Proxy's Memory
+
+The proxy sidecar runs with a memory limit. You give it a number of connections, and ccodolo works the limit out from that, on both runtimes:
+
+```text
+memory = baseline + ((max connections × memory of one full size body) / 2)
+```
+
+- **Max connections** is `max_connections` in `[network]`: the most connections that the proxy accepts at once on its web listeners and on the ports that you publish (see [Limits](#limits)). It is a whole number from 8 to 256, and the default is 64. A connection that finds no free slot waits two seconds and is then refused, so under 8 a session stalls: it needs the model's API, a package manager (one `npm install` of 160 packages used at most 15), git and any `mcp` server at once. Over 256 the memory below is more than a machine gives a container, and it is more often a slip of a digit than a need.
+- **The baseline** is what the proxy holds before it carries one request. It is the sum of the parts below.
+- **A full size body** is a request body of 8 MiB, the most that the proxy shows the decision service. While it is in flight the proxy holds it several times over, in iron-proxy, in the message to the decision service, in the decision service and on its way to the server. That came to 7.3 times its size in the measurement below, and ccodolo uses 7.5, which is 60 MiB.
+- **Half** is a choice. It asks for room for half of the connections to carry a full size body at the same time. Sixty four of them at once is far more than a real session sends.
+
+| Part of the baseline | MiB | Where it comes from |
+|----------------------|-----|---------------------|
+| The search for secrets | 131 | Worked out from the most that the limits allow (64 secrets), and measured for 20 credentials and 44 other secrets. |
+| The bad site and repository lists, while a refresh swaps in the new set | 310 | Measured with the most entries that a list may hold. |
+| The budget for unknown hosts | 10 | An estimate. It was not measured. |
+| The proxy program and iron-proxy at rest, with some slack | 50 | Measured as 47. |
+| **Baseline** | **501** | |
+
+Each connection adds half of 60 MiB, which is 30 MiB. These examples are worked out by the code, and a test fails if one is wrong:
+
+| Max connections | Over the baseline | The proxy's memory |
+|-----------------|-------------------|--------------------|
+| 8 | 240 MiB | 741 MiB |
+| 16 | 480 MiB | 981 MiB |
+| 32 | 960 MiB | 1461 MiB |
+| 64 (the default) | 1920 MiB | 2421 MiB |
+| 256 | 7680 MiB | 8181 MiB |
+
+With nothing set, the proxy gets 64 connections and **2421 MiB**, about 2.4 GiB. With `max_connections = 16` it gets 981 MiB, which is under 1 GiB.
+
+**`proxy_memory`, when you set it, replaces the result.** It is the proxy's memory in the form of the top level [`memory`](configuration.md#container-memory) key, and `max_connections` then sets the number of connections and nothing else. A `proxy_memory` under what the formula gives for the connections is allowed, and the launch says how many uploads of the full size it leaves room for at once.
+
+The body figure was measured by sending uploads just under 8 MiB through the whole proxy sidecar and a real iron-proxy, and reading the resident memory of both from `/proc`: 16 and 32 uploads at once, each about 58 MiB and 53 MiB. The test is `TestMeasure_BodyMemory` in `internal/proxysidecar`. It is run by hand, and it fails if a body costs far more than ccodolo says. It ran on Linux with arm64, in one process that also held the test's own server. A container has not run it.
+
+### Setting It
+
+```toml
+# ~/.ccodolo/ccodolo.toml
+[network]
+max_connections = 16
+```
+
+Neither key turns `[network]` on, and a project's value replaces the global one. `dump` shows which file each came from. The proxy takes `max_connections` in the document that ccodolo sends it when it starts, and refuses a number out of range there as well. **A reload does not change it**: the listeners are made when the session starts, so `ccodolo net allow` and the rest keep the limit that the session began with. Start a new session to change it. With `max_connections` set, the launch prints one line with the number and the memory that follows from it.
+
+### If It Runs Out
+
+The kernel stops the proxy. The session then goes on with no web access, and nothing restarts the proxy: see [If the Proxy Stops](#if-the-proxy-stops). Start a new session to get web access back.
+
+### Raising or Lowering It Yourself
+
+Set `proxy_memory` in `[network]`:
+
+```toml
+# ~/.ccodolo/ccodolo.toml
+[network]
+proxy_memory = "4g"
+```
+
+ccodolo refuses a value under the baseline of 501 MiB, because the proxy would be stopped before it carried one request. Apple's runtime gives the proxy's virtual machine the same value with `--memory`.
+
+No container has run with these limits yet. The formula and the two keys are tested. The effect on a real session is not.
+
 ## Limits
 
 iron-proxy has no setting for how many connections or requests it handles, or for the size of a header. So the proxy
-sidecar allows 64 connections at once on its web listeners. Another connection waits two seconds and is then closed.
-A connection that sends nothing in 15 seconds is closed. The container has a memory limit. A request body over 8 MiB is
+sidecar allows 64 connections at once on its web listeners, or the number that `max_connections` gives. Another connection waits two seconds and is then closed.
+A connection that sends nothing in 15 seconds is closed. The container has a memory limit: see [The Proxy's Memory](#the-proxys-memory). A request body over 8 MiB is
 refused to a host that is not in `allow`. To a host in `allow` it is refused too, with the code `body_too_large`,
 because the proxy this version runs would otherwise cut it short and say nothing. That will change when iron-proxy
 sends the rest. A reply may take up to ten minutes to start.
 
 One `npm install` of 160 packages used at most 15 connections and 422 requests. The 64 is a first guess from that one
-measurement. Pip, cargo and a git clone have not been measured.
+measurement, and `max_connections` is there for a session that needs more or fewer. Pip, cargo and a git clone have not been measured.
 
 ## What Was Tested
 

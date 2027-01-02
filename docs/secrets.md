@@ -108,10 +108,12 @@ Because the container holds a token, a secret that the agent uses for anything b
 database password on a `tcp` entry, a key that a program signs requests with (AWS), an SSH key, a value that a program reads and does not send. [What Stops Working](network.md#what-stops-working)
 has the list and what to do. In short, a value that is not a secret goes in `[environment]`, and a value that the agent must hold for real goes in `passthrough_vars`, and not in `[secrets]`.
 
+**A setting is not a secret, and ccodolo does not guess which is which.** Every variable that `[secrets]` fetches is held and searched for at every host, so a setting in the secrets environment, such as `NODE_ENV=production`, gets a token in the container, and a request that contains the word anywhere is refused as `secret_leak`. The launch lists every held variable by name, and the refusal names it. Put settings in `[environment]`: see [A Setting Is Not a Secret](network.md#a-setting-is-not-a-secret).
+
 The launch stops, before any container starts, and names the variable, when:
 
 - a variable from `[secrets]` has a value under 8 characters. It cannot be given a token that no other text could be mistaken for, and the agent must not get the real value quietly. Move a setting such as a port to `[environment]`;
-- a variable from `[secrets]` has a name that starts with `AWS_`. The AWS tools sign each request and do not send the key, so a token would fail every call. Use `passthrough_vars` for it, and take it out of the source;
+- a variable from `[secrets]` is `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`. The AWS tools sign each request with these and do not send them, so a token would fail every call. Use `passthrough_vars` for it, and take it out of the source. Another `AWS_` name, such as `AWS_BEARER_TOKEN_BEDROCK`, is an ordinary secret;
 - the same name is a secret and in `passthrough_vars` (this stops the launch without `[network]` too): one asks for the real value and the other for a token;
 - there are more than 64 secrets, which is as many as the proxy holds.
 

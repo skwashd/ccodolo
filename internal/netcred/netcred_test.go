@@ -300,17 +300,23 @@ func TestCollectStopsForAShortFetchedSecret(t *testing.T) {
 // A signing key cannot be swapped, because the signature is made before the proxy sees the
 // request. The launch stops, and says what to do instead.
 func TestCollectStopsForAnAWSSecret(t *testing.T) {
-	_, err := Collect(nil, nil, []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-long-enough-value-0123"}, {Name: "AWS_REGION", Value: "ap-southeast-2"}}, env(nil), seq(1))
+	_, err := Collect(nil, nil, []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-long-enough-value-0123"}, {Name: "AWS_ACCESS_KEY_ID", Value: "AKIAFAKEFAKEFAKE0123"}, {Name: "AWS_SESSION_TOKEN", Value: "session-token-long-enough"}, {Name: "AWS_REGION", Value: "ap-southeast-2"}}, env(nil), seq(1))
 	if err == nil || !errors.Is(err, ErrSigned) {
 		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{"AWS_REGION, AWS_SECRET_ACCESS_KEY", "passthrough_vars", "[environment]"} {
+	// Only the three names that sign and are never sent are named. AWS_REGION is not.
+	for _, want := range []string{"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN", "passthrough_vars", "AWS_BEARER_TOKEN_BEDROCK"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}
 	}
-	if strings.Contains(err.Error(), "aws-long-enough") || strings.Contains(err.Error(), "ap-southeast-2") {
-		t.Errorf("the error shows a value: %v", err)
+	if strings.Contains(err.Error(), "aws-long-enough") || strings.Contains(err.Error(), "ap-southeast-2") || strings.Contains(err.Error(), "AWS_REGION") {
+		t.Errorf("the error shows a value or names a name that does not sign: %v", err)
+	}
+	// A bearer token and a setting are held like any other secret.
+	b, err := Collect(nil, nil, []secrets.Var{{Name: "AWS_BEARER_TOKEN_BEDROCK", Value: "bedrock-long-enough-value"}, {Name: "AWS_REGION", Value: "ap-southeast-2"}}, env(nil), seq(1))
+	if err != nil || len(b.Secrets) != 2 || strings.Join(b.HeldNames(), ",") != "AWS_BEARER_TOKEN_BEDROCK,AWS_REGION" {
+		t.Errorf("held: %v %v", b, err)
 	}
 	// In passthrough_vars the same names are fine.
 	if _, err := Collect(nil, []string{"AWS_SECRET_ACCESS_KEY"}, nil, env(map[string]string{"AWS_SECRET_ACCESS_KEY": "aws-long-enough-value-0123"}), seq(1)); err != nil {
@@ -359,7 +365,7 @@ func TestLaunchLines(t *testing.T) {
 	}
 	// Held secrets and nowhere to swap them is a warning.
 	nowhere := LaunchLines(LaunchInfo{Held: []string{"NPM_TOKEN"}})
-	if len(nowhere) != 1 || !strings.HasPrefix(nowhere[0], "Warning: NPM_TOKEN from [secrets] is held") || !strings.Contains(nowhere[0], "no host where a token can be swapped") {
+	if len(nowhere) != 2 || !strings.HasPrefix(nowhere[1], "Warning: NPM_TOKEN from [secrets] is held") || !strings.Contains(nowhere[1], "no host where a token can be swapped") {
 		t.Errorf("lines = %v", nowhere)
 	}
 	// A long list of hosts is cut, and says how many are left.
@@ -367,7 +373,7 @@ func TestLaunchLines(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		many = append(many, fmt.Sprintf("h%02d.test:443", i))
 	}
-	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: many}); !strings.Contains(l[0], "and 4 more") || strings.Contains(l[0], "h11.test") {
+	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: many}); !strings.Contains(l[1], "and 4 more") || strings.Contains(l[1], "h11.test") {
 		t.Errorf("lines = %v", l)
 	}
 	// With nothing to say about credentials, only the way out.
@@ -429,5 +435,22 @@ func TestCollectAllowsTwoHeldSecretsThatAreTheSame(t *testing.T) {
 	b, err = Collect(map[string][]string{"X": {"a.test"}, "Y": {"a.test"}}, nil, nil, env(map[string]string{"X": same, "Y": same}), seq(1))
 	if err != nil || string(b.Secrets[0].Placeholder) == string(b.Secrets[1].Placeholder) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// One line names every held variable, says that it is searched for and that the container has a
+// token, and where a setting belongs. Names only.
+func TestLaunchLineSaysWhatIsHeldAndWhereASettingBelongs(t *testing.T) {
+	l := LaunchLines(LaunchInfo{Held: []string{"NODE_ENV", "API_KEY"}, SwapHosts: []string{"api.example.com:443"}})
+	if len(l) == 0 {
+		t.Fatal("no lines")
+	}
+	for _, want := range []string{"API_KEY, NODE_ENV", "from [secrets]", "searches every request for it, at every host", "replacement token for each", "NODE_ENV=production belongs in [environment]", "secret_leak"} {
+		if !strings.Contains(l[0], want) {
+			t.Errorf("the line lacks %q: %s", want, l[0])
+		}
+	}
+	if got := LaunchLines(LaunchInfo{Passthrough: []string{"X"}}); len(got) != 1 || strings.Contains(got[0], "searches every request") {
+		t.Errorf("a launch with no held secret says it: %v", got)
 	}
 }

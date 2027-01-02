@@ -53,12 +53,13 @@ func EncodeLoadSecrets(req LoadRequest, caKey []byte, secrets []SecretValue) ([]
 		CAKey     json.RawMessage `json:"ca_key"`
 		Lists     *blocklist.Ref  `json:"lists,omitempty"`
 		JudgeKey  json.RawMessage `json:"judge_key,omitempty"`
+		MaxConns  int             `json:"max_connections,omitempty"`
 		Secrets   json.RawMessage `json:"secrets"`
 	}{
 		Kind: KindLoad, Version: Version, Project: req.Project, Policy: req.Policy,
 		InsideIP: req.InsideIP, OutsideIP: req.OutsideIP, Ports: req.Ports,
 		CACert: req.CACert, CAKey: quoteBytes(caKey), Lists: req.Lists, Secrets: encodeSecrets(secrets),
-		JudgeKey: encodeJudgeKey(req.JudgeKey),
+		JudgeKey: encodeJudgeKey(req.JudgeKey), MaxConns: req.MaxConnections,
 	}
 	out, err := json.Marshal(wire)
 	clear(wire.CAKey)

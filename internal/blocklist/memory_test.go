@@ -86,7 +86,7 @@ func bigServer(t *testing.T, domains, urls int) (*httptest.Server, *Fetcher, []s
 
 // The most that the limits allow is MaxEntries entries. Building the set from the fetch holds the
 // entries once, and the peak is stated here: the figure is measured on Linux arm64 (see the
-// comment on proxyMemory in internal/docker/net_argv.go) and the bound has room for
+// comment that sized the proxy before internal/proxymem, in the history of internal/docker/net_argv.go) and the bound has room for
 // another machine.
 func TestPeakHeapOfTheLargestSetAtLaunch(t *testing.T) {
 	if testing.Short() {

@@ -110,14 +110,20 @@ func checkSecrets(c *Call) *Decision {
 		case kindValue:
 			return &Decision{Code: CodeSecretLeak, Secret: en.name}
 		case kindPlaceholder:
-			if h.other[e] || !set.ownsHost(en.cred, c.Host) || !c.TLS {
+			// A reload cannot change what iron-proxy swaps, so the policy in force now has to
+			// still allow the host, or the token would be swapped where the user has since
+			// taken the host away (a host left out of allow, or a net deny).
+			if _, still := c.State.Policy.Allowed(c.Host, c.Port); h.other[e] || !set.ownsHost(en.cred, c.Host) || !c.TLS || !still {
 				return &Decision{Code: CodeSecretLeak, Secret: en.name}
 			}
 		case kindHeldPlaceholder:
 			// Harmless where it is not swapped, since the agent has nothing real to send,
 			// but the request will not work, and it may be a probe for where the
 			// swap happens. The answer is the same as for a credential's.
-			if h.other[e] || !c.TLS || !set.swapsAt(c.Host, c.Port) {
+			// The same for the hosts of the policy in force now: a reload only ever narrows
+			// where a token goes. A host that a reload adds stays not swapped, because
+			// swapsAt is the set from load.
+			if h.other[e] || !c.TLS || !set.swapsAt(c.Host, c.Port) || !c.State.Policy.swapCovers(c.Host, c.Port) {
 				return &Decision{Code: CodeSecretLeak, Secret: en.name}
 			}
 		}

@@ -59,6 +59,8 @@ type sidecarOpts struct {
 	threshold         float64
 	// judgeKey is the key in the load document.
 	judgeKey string
+	// maxConns is max_connections in the load document, 0 for none.
+	maxConns int
 }
 
 func newPolicy(t *testing.T, o sidecarOpts) netpolicy.Policy {
@@ -127,7 +129,7 @@ func startSidecar(t *testing.T, o sidecarOpts) *sidecar {
 	req := proxywire.LoadRequest{
 		Kind: proxywire.KindLoad, Version: proxywire.Version, Project: "triage", Policy: pj,
 		InsideIP: insideIP, OutsideIP: o.outside, Ports: o.published, CACert: string(ca.CertPEM), CAKey: string(ca.KeyPEM),
-		Secrets: o.secrets, JudgeKey: []byte(o.judgeKey),
+		Secrets: o.secrets, JudgeKey: []byte(o.judgeKey), MaxConnections: o.maxConns,
 	}
 	if o.load != nil {
 		o.load(s, &req)

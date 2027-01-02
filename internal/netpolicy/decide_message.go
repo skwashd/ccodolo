@@ -97,7 +97,12 @@ func (d Decision) Message(project string) string {
 	case CodeLookupFailed:
 		fmt.Fprintf(&sb, "%s could not be looked up, so the request was refused. This is a DNS problem and not the policy of this project. It may pass if you try again.", name)
 	case CodeSecretLeak:
-		fmt.Fprintf(&sb, "that request to %s carries a secret, or the replacement token that stands in for one, where it is not swapped for the real value, so it was refused. A replacement token is swapped only in a request header, over HTTPS, at the hosts this project allows for it. This is logged as a likely leak.%s", name, noRoute)
+		fmt.Fprintf(&sb, "that request to %s carries a secret, or the replacement token that stands in for one, where it is not swapped for the real value, so it was refused. A replacement token is swapped only in a request header, over HTTPS, at the hosts this project allows for it. This is logged as a likely leak.", name)
+		if d.Secret != "" {
+			// A name from the user's own config, never a value.
+			fmt.Fprintf(&sb, " It holds the value, or the token, of the variable %s. If that variable is a plain setting and not a secret, the user should move it to [environment].", d.Secret)
+		}
+		sb.WriteString(noRoute)
 
 	case CodePinned:
 		fmt.Fprintf(&sb, "%s takes the credential that this project gave the agent, and no other. A request with its own key, token or cookie was refused. Send the request with no credential, or with the one the agent was given.%s", name, noRoute)

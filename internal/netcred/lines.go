@@ -57,6 +57,10 @@ func LaunchLines(info LaunchInfo) []string {
 	if len(info.Held) > 0 {
 		held := slices.Clone(info.Held)
 		slices.Sort(held)
+		// ccodolo cannot tell a secret from a setting and does not guess. Say what is held, and
+		// the way out for a setting.
+		lines = append(lines, fmt.Sprintf("The proxy holds the real value of %s, from [secrets], and searches every request for it, at every host. The container has a replacement token for %s. ccodolo cannot tell a secret from a setting: a plain setting such as NODE_ENV=production belongs in [environment], not in the secrets environment, or the tool gets a token where it expected the value, and any request that contains the value is refused as a likely leak (secret_leak, with the name of the variable).",
+			strings.Join(held, ", "), plural(len(held), "it", "each")))
 		switch hosts := slices.Clone(info.SwapHosts); len(hosts) {
 		case 0:
 			lines = append(lines, fmt.Sprintf("Warning: %s from [secrets] %s held by the proxy, and the container has a replacement token for %s. allow names no host where a token can be swapped, so the real value reaches no host, and a request with the token is refused. Add the hosts that need it to allow, or name it in [network.credentials] with its hosts.",

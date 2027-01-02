@@ -319,6 +319,7 @@ func (b Backend) startNetworkApple(ctx context.Context, spec NetSessionSpec) (*N
 		Args:     []string{"-log-dir", proxyLogDir, "-session", spec.ID},
 		Mounts:   []SidecarMount{{Host: spec.LogDir, Container: proxyLogDir}},
 		CapAdd:   []string{appleProxyCap},
+		Memory:   spec.proxyMemoryArg(),
 		Publish:  publishArgs(spec.Ports),
 	}
 	proxySpec.addLists(spec.CacheDir)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
@@ -77,13 +78,9 @@ func (b *Bundle) HeldNames() []string {
 	return out
 }
 
-// SignedPrefix is the start of the name of a variable that a program uses to sign
-// requests, and never sends: the AWS tools. A replacement token cannot stand in for
-// one, because the signature is made from the token before the proxy sees the request.
-const SignedPrefix = "AWS_"
-
-// ErrSigned is what a fetched secret with a name that starts with SignedPrefix gets.
-var ErrSigned = errors.New("AWS tools sign each request with the key and do not send it, so a replacement token cannot stand in for it and every signed request would fail")
+// ErrSigned is what a fetched secret that a program only signs with gets: see
+// config.SigningOnlyVars, which is the list and where it comes from.
+var ErrSigned = errors.New("AWS tools sign each request with this value and do not send it, so a replacement token cannot stand in for it and every signed request would fail")
 
 // Collect works out what goes to the proxy.
 //
@@ -98,7 +95,7 @@ var ErrSigned = errors.New("AWS tools sign each request with the key and do not 
 //   - Every other fetched secret that has a value is held by the proxy too, with a
 //     placeholder in the container in its place. One with a value shorter than
 //     MinValueLen cannot have a safe placeholder, so the launch stops, and so it does
-//     for one whose name starts with SignedPrefix. A secret with an empty value has
+//     for one that config.IsSigningOnlyVar names. A secret with an empty value has
 //     nothing to hold and is left as it is.
 //   - A passthrough name whose value is the same as the value of a secret that the
 //     proxy holds would hand the agent the real value, so the launch stops.
@@ -136,7 +133,7 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 			continue
 		}
 		switch {
-		case strings.HasPrefix(v.Name, SignedPrefix):
+		case config.IsSigningOnlyVar(v.Name):
 			signed = append(signed, v.Name)
 		case len(v.Value) < MinValueLen:
 			short = append(short, v.Name)
@@ -148,7 +145,7 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 	if len(signed) > 0 {
 		slices.Sort(signed)
 		clearValues()
-		return nil, fmt.Errorf("[secrets] has %s: %w. Put %s in passthrough_vars instead, and take %s out of the secrets source: the container then holds the real value, as it does without [network], and the proxy gives it no protection. A setting such as AWS_REGION can go in [environment]",
+		return nil, fmt.Errorf("[secrets] has %s: %w. Put %s in passthrough_vars instead, and take %s out of the secrets source: the container then holds the real value, as it does without [network], and the proxy gives it no protection. Other AWS names, such as AWS_BEARER_TOKEN_BEDROCK, which is sent as a bearer token, are not stopped",
 			strings.Join(signed, ", "), ErrSigned, pronoun(len(signed), "it", "them"), pronoun(len(signed), "it", "them"))
 	}
 	if len(short) > 0 {

@@ -689,7 +689,7 @@ fetch_iron_proxy() {
 # the decision service and the proxy sidecar program. No Docker is needed. They
 # are slow, so quick leaves them out. CCODOLO_VERIFY_SLOW=1 adds the ones that
 # take a minute (a reply that starts after 60 seconds), and CCODOLO_VERIFY_NPM=1 the
-# measurement of a real npm install.
+# measurement of a real npm install, and CCODOLO_VERIFY_MEMORY=1 the memory of a body in flight.
 mode_proxy() {
   cd "$ROOT" || exit 2
   local bin
@@ -701,12 +701,16 @@ mode_proxy() {
   local flags=(-count=1)
   [ "${CCODOLO_VERIFY_SLOW:-}" = 1 ] || flags+=(-short)
   [ "${CCODOLO_VERIFY_NPM:-}" = 1 ] && export CCODOLO_TEST_NPM=1
+  [ "${CCODOLO_VERIFY_MEMORY:-}" = 1 ] && export CCODOLO_TEST_MEMORY=1
   check "proxy/tests against the real iron-proxy" env "CCODOLO_TEST_IRON_PROXY=$bin" go test "${flags[@]}" -timeout 15m ./internal/proxysidecar ./internal/rawtcp
   if [ "${CCODOLO_VERIFY_SLOW:-}" != 1 ]; then
     not_run "proxy/slow" "set CCODOLO_VERIFY_SLOW=1: a reply that starts after 60 seconds, and a service that answers after 45"
   fi
   if [ "${CCODOLO_VERIFY_NPM:-}" != 1 ]; then
     not_run "proxy/npm" "set CCODOLO_VERIFY_NPM=1: needs npm and the network"
+  fi
+  if [ "${CCODOLO_VERIFY_MEMORY:-}" != 1 ]; then
+    not_run "proxy/memory" "set CCODOLO_VERIFY_MEMORY=1: the memory of a body in flight, which the proxy's default is built on. It holds up to 1.7 GiB and depends on the machine"
   fi
 }
 

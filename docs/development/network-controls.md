@@ -206,7 +206,7 @@ the URL is in a comment beside the builder (`internal/docker/net_argv.go`).
    the one subnet is the one that was asked for. A network that is only internal is never accepted. Every message says what was asked for, what Docker made (every field read) and the
    difference. Two readings are not confirmed by any run: whether `gateway_mode_ipv6` is echoed, and what a server does about IPv6 by default. Their messages are written so one run says what to change.
 5. **The proxy** runs on the outside network with `--user 65532:65532 --cap-drop ALL --security-opt no-new-privileges
-   --read-only --pids-limit 4096 --memory 1g`, the tmpfs at `/run/ccodolo` with no size,
+   --read-only --pids-limit 4096 --memory <the proxy's memory>`, the tmpfs at `/run/ccodolo` with no size,
    `--sysctl net.ipv4.ip_unprivileged_port_start=0`, `--publish 127.0.0.1:<host>:<container>` for each of `ports`, and
    `sidecar/logs` as its only mount. `network connect --ip <second address>` joins it to the inside network, and its two
    addresses go into the `load` document as `inside_ip` and `outside_ip`. The address is given by hand because the first
@@ -276,10 +276,15 @@ iron-proxy has no setting for the number of connections, the number of requests 
 the size of a header or the size of an unpacked body. Its header limit is Go's default of 1 MiB,
 and HTTP/2 allows 250 requests at once on one connection. What ccodolo does:
 
-- 64 connections at once through the proxy's own listeners. A connection that finds no
+- 64 connections at once through the proxy's own listeners, or the number that `[network] max_connections`
+  gives (8 to 256). The host sends it in the load document (`LoadRequest.MaxConnections`, 0 for none, which is what a
+  document from before the key says), `proxywire.CheckLoad` refuses a number out of range on both sides, and
+  `Proxy.listen` makes the slots of the inspected listeners and of the published ports from it. Nothing else derives from it:
+  iron-proxy's config does not mention connections, and the unpacking limit (`MaxUnpacking`, 4) is a constant of its own. A
+  reload does not change it, because the listeners are made at load. A connection that finds no
   slot waits two seconds and is closed. A connection to an inspected port has 15 seconds to send
-  its first byte. At the body limit of 8 MiB, 64 requests in flight hold 512 MiB before
-  copies, so the container needs a memory limit (a launch sets one, about 1 GiB). HTTP/2 puts
+  its first byte. The container needs a memory limit, which a launch sets:
+  see [The Proxy's Memory](#the-proxys-memory). HTTP/2 puts
   many requests on one connection, and nothing limits that.
 - A real `npm install` of express, eslint and typescript (160 packages) through the sidecar:
   at most 15 connections open at once, 422 requests inspected, 181 KB sent and 7.5 MB
@@ -287,6 +292,64 @@ and HTTP/2 allows 250 requests at once on one connection. What ccodolo does:
   have not been measured, so 64 is provisional.
 - The size of an unpacked body is not limited. iron-proxy has no setting for it, and what it does with a
   compressed response was not tested.
+
+#### The Proxy's Memory
+
+The limit is `docker.ProxyMemory(proxy_memory, max_connections)`: `[network] proxy_memory` when it is set, and else
+`proxymem.MiBFor(proxymem.Conns(max_connections))`, which is `proxymem.DefaultMiB()` with neither key set. The parts and
+the formula are constants in `internal/proxymem`, which the number of connections (`DefaultConns`, `MinConns` and `MaxConnsLimit` are the default and the
+range that `max_connections` may have) and the body limit
+(`netpolicy.DefaultBodyLimit`, `decisiond.MaxRequestBodyBytes`) feed, so a change to either moves the
+default. `internal/proxymem` tests the sum (from the connections, the body limit and `BodyCopies`) and that [the user page](../network.md#the-proxys-memory)
+states it, and reads back the table of worked examples there, so a number in the docs that the code does not give fails a test.
+The range is 8 to 256: under 8 a session stalls, and over 256 half of the connections carrying a body is about 7.5 GiB over the baseline.
+Where each part of the baseline comes from, with the arithmetic that used to be a comment on
+a constant:
+
+- **The search for secrets, 131 MiB at the most** (`netpolicy`, `decide_secrets.go`, `stream.go`). It holds a
+  chunk of 64 KiB at a time and never a whole body, so it does not grow with a body. Per request, on the body
+  that is already held: 4 streams (the body and its three percent decodings), each with a work buffer and an
+  output buffer of about one chunk, 4 x 2 x 64 KiB = 0.5 MiB, and a `seen` slice of one byte for each pattern
+  (at most 64 values x about 130 patterns = 8 KiB). 64 requests in flight = 32 MiB. Unpacking gzip or deflate:
+  at most 4 at once (`netpolicy.MaxUnpacking`), each a decompressor of about 0.2 MiB, a read buffer of 64 KiB
+  and its streams, 0.7 MiB: 4 x 0.7 = 3 MiB. The unpacked body, up to 32 MiB, is not held. Before this was
+  bounded, a request held its unpacked body and up to three more copies from decoding, so 64 requests could
+  hold 8 GiB. The table: at most `netpolicy.MaxTableBytes` = 96 MiB, and about 0.3 MiB for each window of 64
+  bytes, whatever the length of the value. Measured: 22 MiB for 20 credentials (84 windows with their
+  placeholders) and 44 values of 50 KB. Total, worst case: 32 + 3 + 96 = 131 MiB.
+- **The lists, 310 MiB at a swap.** The most that they accept is `MaxEntries` = 1,000,000 entries, counted as
+  they are read. Measured on Linux arm64 with the most the limits allow (`internal/blocklist`,
+  `memory_test.go`, with the default collector and the heap sampled every millisecond, garbage included):
+  the set of 1,000,000 entries holds 92 MiB. A refresh, above the set that it already holds, peaks at 205 to
+  220 MiB: the parsed lists while they are written (the copy that is there is checked as a stream) and then the
+  new set, made from the file as a stream, with a collection between them. So 92 + 220 = about 310 MiB at the
+  moment of a swap. The limit was 2,000,000 entries before this was measured, which scales to about 620 MiB,
+  and was lowered because that did not leave room. The first load, at launch, from a fetch, is 155 MiB at the
+  peak, on the host, which has no limit. The first load in the proxy reads the copy as a stream into the maps,
+  and is under the refresh (not measured apart). The git gateway, which has 128 MiB, reads the same copy as a
+  stream and keeps the repositories: 3 MiB at the peak for 500,000 hosts and 100,000 URLs.
+- **The budget, 10 MiB.** Counts for each registered domain and a hash for each header value that was sent,
+  and each costs at least a byte of a budget of 64 KB in all, so at most about 64,000 entries of under 100
+  bytes. **Estimated, not measured.**
+- **The programs at rest, 50 MiB.** The proxy program 17 MiB and iron-proxy 30 MiB, read from `/proc` after a
+  collection (`TestMeasure_BodyMemory`). That test also holds its own server, so the 17 MiB is a little high.
+
+One body in flight costs 7.3 times its size. `TestMeasure_BodyMemory` sends uploads just under the
+8 MiB limit through the whole sidecar and a real iron-proxy, and samples the resident memory of both every
+2 ms: 16 at once cost 920 to 940 MiB (57.5 to 58.7 MiB for each) and 32 at once cost 1520 to 1760 MiB
+(47 to 55 MiB for each). One alone costs 65 to 90 MiB, because the collector has not caught up. A body of
+exactly 8 MiB is refused with `body_too_large` after it has been read, and costs the same. Linux arm64,
+Go 1.27, iron-proxy 0.65.0. `BodyCopies` is 7.5, which is 60 MiB for 8 MiB. The figure comes from one machine (Linux arm64). It is not part of the default run, because it holds up to 1.7 GiB and depends on the machine and the collector: run it with `CCODOLO_VERIFY_MEMORY=1 scripts/verify.sh proxy`. It fails only when a body costs over 1.5 times the figure. It should be run again on amd64 and in a real container. The collector's slack is part of
+the figure, and no `GOMEMLIMIT` is set, so a proxy under pressure collects sooner and may do better than
+this. The test is not a run in a container.
+
+The default is the baseline (501 MiB) plus half of 64 bodies of 60 MiB (1920 MiB): 2421 MiB. This
+replaced a fixed 1 GiB that did not cover 64 bodies of 8 MiB at once (about 3.8 GiB at the measured cost, and
+the old arithmetic of 40 MiB for each body had not been measured). The maintainer's choice is that half of
+the connections carrying a full size body at once is enough: 64 at once is far more than any real session
+sends. A proxy with less is allowed down to the baseline, and the launch says how many full size uploads at
+once it leaves room for. On Apple's runtime the same value goes to the proxy's virtual machine with
+`--memory`, as the agent's container gets its own (`memoryArgs`). No container has run with either.
 
 #### The Pinned iron-proxy
 
@@ -611,7 +674,7 @@ proxy sidecar can use it.
 |-----|----------|
 | `allow`, `tcp`, `deny` | Union. `deny` always wins. |
 | `credentials` | By name. The project's hosts replace the global ones. |
-| `unknown`, `purpose`, `proxy_image`, `allow_runtime_socket`, `enabled` | Project overrides global |
+| `unknown`, `purpose`, `proxy_image`, `proxy_memory`, `allow_runtime_socket`, `enabled` | Project overrides global |
 | `judge` | Project overrides global, `url` and `threshold` each on their own |
 
 Nothing in the repository is read for this. A repository cannot widen its own
@@ -948,14 +1011,14 @@ task file left it open:
   `raw.githubusercontent.com`, `codeload.github.com` and `api.github.com/repos` as `github.com`. The entries on a git
   host that are not repositories are the ones that "were not applied to Git", and each sidecar writes them to its log at
   load. The shape cannot tell `github.com/acme/mal.exe` from a repository, so it is one.
-- **Memory.** `MaxEntries` is 1,000,000 and is counted as the lists are parsed, across all of them, into one pair of slices that are sorted in place, so the lists are held once. The copy is checked and read as a stream (`scanFile`, with a digest that needs no count up front), so a sidecar builds its set without a list of entries in between, and the gateway keeps only the repositories (`Ref.LoadRepositories`). The proxy's refresh lets the parsed lists go and builds the new set from the file. The peaks are in the tests and in the comment on `proxyMemory`.
+- **Memory.** `MaxEntries` is 1,000,000 and is counted as the lists are parsed, across all of them, into one pair of slices that are sorted in place, so the lists are held once. The copy is checked and read as a stream (`scanFile`, with a digest that needs no count up front), so a sidecar builds its set without a list of entries in between, and the gateway keeps only the repositories (`Ref.LoadRepositories`). The proxy's refresh lets the parsed lists go and builds the new set from the file. The peaks are in the tests and in [The Proxy's Memory](#the-proxys-memory).
 - **Maps.** `Set` has a map for hosts, one for URL keys and one for repositories, and does not change once built, so the
   decision service swaps the whole set on a refresh (`decisiond.Server.SetLists`). A host is looked up by walking its
   labels. 500,000 hosts and 100,000 URLs take about 30 MiB beside the 38 MiB of strings that the parsed lists hold (the
   maps share them), and `TestReadingALargeCopy` reads such a copy in about 110 ms. `BenchmarkSet` has the cost of a
   request on one machine (Linux, arm64): 13 to 20 ns for a host that is listed or not, 94 ns for a name with seven labels, 32 to
   52 ns for a URL, and 290 ns for a path on a forge that has listed repositories. A request to any other host skips the
-  repository search. The repository rule is one function, `Set.RepositoryListed`, which the gateway, the launch warning and the web check (`RepositoryInPath`) all end in: it tries each prefix of two or more segments, so a GitLab group that a list names covers its projects everywhere. `testdata/repositories.json` is one table that each of them is tested with. The URL check tries each form of the path that `pathVariants` gives. The arithmetic for the proxy's 1 GiB is in a comment on `proxyMemory`.
+  repository search. The repository rule is one function, `Set.RepositoryListed`, which the gateway, the launch warning and the web check (`RepositoryInPath`) all end in: it tries each prefix of two or more segments, so a GitLab group that a list names covers its projects everywhere. `testdata/repositories.json` is one table that each of them is tested with. The URL check tries each form of the path that `pathVariants` gives. The arithmetic for the proxy's memory is in [The Proxy's Memory](#the-proxys-memory).
 - **Where the fetch happens.** ccodolo fetches on the host at launch and writes the parsed copy to
   `sidecar/cache/lists-<digest of the sources>-<version>.json`. The control socket takes only 1 MiB, and a real copy is
   well over that, so the load document names the file (`blocklist.Ref`) and the sidecar reads it, checks the version and
@@ -1095,8 +1158,8 @@ launch, and so does one in `[network.credentials]`, because one asks for the rea
 
 - **A short value stops the launch.** Under 8 characters, a token that is safe to search for cannot be made, and the alternative, to hand the agent the real value with a warning, hides the most
   important property (the agent never holds a fetched secret) in a line of output. A short secret from a provider is plausible (a region, a port), and the message says to move it to `[environment]`.
-- **An `AWS_` name from `[secrets]` stops the launch.** The AWS tools sign each request with the key, and send the signature. A token would fail every signed request, quietly and far from the cause.
-  `[network.credentials]` already refused the prefix. The message says to use `passthrough_vars`, which is the honest cost: the real value in the container, with no protection. Passing it through with a warning was the other option, and was
+- **Three `AWS_` names from `[secrets]` stop the launch** (`config.SigningOnlyVars`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, from the AWS CLI's page on environment variables), the one list that `[network.credentials]` uses too. The AWS tools sign each request with them, and send the signature. A token would fail every signed request, quietly and far from the cause.
+  Another `AWS_` name is treated like any other secret: a first version stopped every `AWS_` name, which sent the owner of `AWS_BEARER_TOKEN_BEDROCK`, a key that is sent as a bearer token, to `passthrough_vars` and the real key in the container. The message says to use `passthrough_vars`, which is the honest cost: the real value in the container, with no protection. Passing it through with a warning was the other option, and was
   not chosen for the reason above.
 - **A value that is an empty string is left alone.** There is nothing to hold.
 - **A credential and any other variable with the same value stop the launch.** A credential is swapped only at its hosts, and another name for the same value would be swapped at every allowed host.
@@ -1189,7 +1252,7 @@ The search reads a chunk of 64 KiB at a time and holds no more, whatever the siz
 straddles the edge of two chunks is found, and a test places a secret at every offset of the edge in six forms. The percent decoding is a stream too (`pctStage`), which holds back a `%` in the last two bytes of a chunk
 until the next one. A body is four streams: itself and three decodings. While no `%` has been seen they are one stream, and a decoding that changes nothing is not scanned twice.
 A gzip or deflate body is unpacked a chunk at a time up to `MaxUnpackedBody` (32 MiB), at most `MaxUnpacking` (4) bodies at once. A request that has no place waits two seconds and is refused as
-`timeout`. The memory arithmetic is in the comment of `proxyMemory` in `internal/docker/net_argv.go`.
+`timeout`. The memory arithmetic is in [The Proxy's Memory](#the-proxys-memory).
 
 A body that the search cannot read is not a body that was cut. These set `Unreadable` on the call, and not `Truncated`: a coding other than gzip or deflate (brotli, zstd, a name that is not known), two codings, a gzip stream that fails or
 a body that unpacks to more than the limit. The body is searched as far as it can be: what a stream unpacked before it failed, and then the compressed bytes too. An allowed host gets the request, and the decision has `Unreadable`, which the
@@ -1229,6 +1292,9 @@ In `checkSecrets`, in this order. A real value is checked before a placeholder, 
 A reload may not change the credentials: the swap in iron-proxy and the set were made from them at load. An attempt is refused, and the proxy keeps what it has.
 The hosts of a secret with no list of its own are fixed at load too, from the policy of the load document. A reload that adds a host to `allow` is accepted, and the host
 is allowed, but a token sent there is refused as `secret_leak`, because iron-proxy was not set up to swap there. The docs tell the user to start a session.
+A reload that takes a host away must not leave the secret wider than the saved rules, and iron-proxy's rule for it stays until the session ends. So `checkSecrets` also asks the
+policy in force now: a held token needs `Policy.swapCovers(host, port)` (the user's rules, minus deny) as well as the set from load, and a credential's token needs `Policy.Allowed(host, port)`
+as well as its own hosts. A token at a host that fails either is `secret_leak`, which comes before every check that could allow the request, so iron-proxy never sees it. This is also what makes a `net deny` of a credential's host refuse the token there with this code. Tested in `TestReloadOnlyEverNarrowsWhereATokenGoes` and, with the real iron-proxy, `TestSidecar_AReloadNeverLeavesASecretWiderThanTheRules`.
 A policy that lists a credential for a host and a `State` that has no set refuses the requests to that host with `internal_error`, so a bug cannot turn pinning off.
 
 ### Gaps

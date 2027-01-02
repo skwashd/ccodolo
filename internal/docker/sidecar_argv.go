@@ -17,7 +17,7 @@ import (
 
 const (
 	// sidecarMemory caps a sidecar on Docker. A sidecar is a small program.
-	// Apple's VM has its own memory, and its default is left alone.
+	// Apple's VM has its own memory, and its default is left alone unless a spec sets Memory.
 	sidecarMemory = "128m"
 
 	// sidecarUID is the user that a sidecar image runs as. The images set
@@ -121,7 +121,8 @@ func networkRemoveArgs(rt Runtime, name string) []string {
 // limit, 128 MB of memory, a read only root file system, and a tmpfs for the
 // control socket.
 //
-// Apple gets --cap-drop ALL, which ccodolo already gives the agent. It gets no
+// Apple gets --cap-drop ALL, which ccodolo already gives the agent, and --memory
+// when the spec sets one (the proxy does). It gets no
 // --read-only and no --tmpfs: Apple's reference documents both, but not who
 // owns a tmpfs, and the gateway runs as a user that is not root, so a root
 // owned socket directory would stop it. The image makes the directory, owned
@@ -130,8 +131,8 @@ func networkRemoveArgs(rt Runtime, name string) []string {
 // a Mac: see docs/development/testing.md.
 func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
 	if rt != RuntimeDocker {
-		if spec.IP != "" || spec.User != "" || spec.Memory != "" || len(spec.Sysctls) > 0 || spec.DNS != "" || spec.Entrypoint != "" || len(spec.AddHosts) > 0 {
-			return nil, fmt.Errorf("a %s sidecar with a user, memory limit, sysctl, DNS server, entrypoint or address is not supported on this runtime", spec.Role)
+		if spec.IP != "" || spec.User != "" || len(spec.Sysctls) > 0 || spec.DNS != "" || spec.Entrypoint != "" || len(spec.AddHosts) > 0 {
+			return nil, fmt.Errorf("a %s sidecar with a user, sysctl, DNS server, entrypoint or address is not supported on this runtime", spec.Role)
 		}
 	} else if len(spec.Networks) > 0 {
 		return nil, fmt.Errorf("a %s sidecar on several networks at start is for Apple's runtime: Docker connects it afterwards", spec.Role)
@@ -160,6 +161,12 @@ func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
 		// has -p, --publish with the format [host-ip:]host-port:container-port.
 		for _, p := range spec.Publish {
 			args = append(args, "--publish", p)
+		}
+		// An Apple VM has 1 GB unless told otherwise, and the proxy needs more: the same --memory
+		// flag that the agent's container gets (memoryArgs). A sidecar with no Memory keeps the
+		// default of the VM.
+		if spec.Memory != "" {
+			args = append(args, "--memory", spec.Memory)
 		}
 	}
 	if rt == RuntimeDocker {

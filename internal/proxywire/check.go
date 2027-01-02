@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/skwashd/ccodolo/internal/netpolicy"
+	"github.com/skwashd/ccodolo/internal/proxymem"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 )
 
@@ -17,15 +18,31 @@ type PortError struct {
 
 func (e *PortError) Error() string { return e.Msg }
 
-// CheckLoad is every refusal of "load" that depends on the policy and the ports
-// alone, and so is known before a container exists: a port in allow that the
-// proxy uses itself, a published port that is not a port, that the proxy uses,
-// that allow gives to inspected traffic or that is listed twice, tcp entries
-// that cannot be laid out, and a name in both allow and tcp. The proxy calls it
-// when it loads, and the host calls it before the build, so the two cannot
-// disagree. reserved is the ports that the proxy uses (ReservedPorts, or the
-// ports of a test).
-func CheckLoad(pol *netpolicy.Policy, published, reserved []int) error {
+// CheckConnections refuses a limit on connections that the proxy would not run
+// with: 0 is unset and means proxymem.DefaultConns, and any other number has to be
+// from proxymem.MinConns to proxymem.MaxConnsLimit. The message says what the key is
+// and why the numbers are what they are.
+func CheckConnections(n int) error {
+	if n == 0 || (n >= proxymem.MinConns && n <= proxymem.MaxConnsLimit) {
+		return nil
+	}
+	return fmt.Errorf("max_connections is %d, and it has to be from %d to %d. Under %d a session stalls, because it needs several connections at once and one that finds no free slot is refused after two seconds. Over %d the proxy's memory, which is sized for half of them to carry a full size body, is more than a machine gives a container: set proxy_memory if you know better",
+		n, proxymem.MinConns, proxymem.MaxConnsLimit, proxymem.MinConns, proxymem.MaxConnsLimit)
+}
+
+// CheckLoad is every refusal of "load" that depends on the policy, the ports and
+// the limit on connections alone, and so is known before a container exists: a
+// port in allow that the proxy uses itself, a published port that is not a port,
+// that the proxy uses, that allow gives to inspected traffic or that is listed
+// twice, tcp entries that cannot be laid out, a name in both allow and tcp, and a
+// limit on connections that is out of range (maxConns is [network] max_connections,
+// and 0 is unset). The proxy calls it when it loads, and the host calls it before
+// the build, so the two cannot disagree. reserved is the ports that the proxy uses
+// (ReservedPorts, or the ports of a test).
+func CheckLoad(pol *netpolicy.Policy, published, reserved []int, maxConns int) error {
+	if err := CheckConnections(maxConns); err != nil {
+		return err
+	}
 	https := ExtraHTTPSPorts(pol)
 	for _, port := range https {
 		if slices.Contains(reserved, port) {

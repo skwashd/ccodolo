@@ -341,4 +341,4 @@ jobs:
           cache: false
 
       - name: Run the proxy tests
-        run: scripts/verify.sh proxy --allow-not-run=proxy/slow,proxy/npm
+        run: scripts/verify.sh proxy --allow-not-run=proxy/slow,proxy/npm,proxy/memory

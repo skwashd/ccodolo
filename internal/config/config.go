@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -148,6 +149,32 @@ func ValidEnvVarName(name string) bool {
 // both docker and Apple's container CLI: a number with a k, m, or g suffix
 // (optionally followed by b), e.g. "4g", "4gb", "512M".
 var memoryRegexp = regexp.MustCompile(`^[0-9]+[kKmMgG][bB]?$`)
+
+// ValidMemory reports whether s is a memory size in the form of memoryRegexp.
+// The memory key and [network] proxy_memory both use it.
+func ValidMemory(s string) bool {
+	_, ok := MemoryBytes(s)
+	return ok
+}
+
+// MemoryBytes returns the size that a memory value names, in bytes, with k, m and
+// g as powers of 1024 as Docker reads them. It is false for a value that
+// memoryRegexp refuses, or that does not fit.
+func MemoryBytes(s string) (int64, bool) {
+	if !memoryRegexp.MatchString(s) {
+		return 0, false
+	}
+	s = strings.TrimRight(s, "bB")
+	n, err := strconv.ParseInt(s[:len(s)-1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	shift := map[byte]int{'k': 10, 'm': 20, 'g': 30}[s[len(s)-1]|0x20]
+	if n > (1<<62)>>shift {
+		return 0, false
+	}
+	return n << shift, true
+}
 
 // Runtime values accepted by the top-level runtime key. An empty value
 // means RuntimeDocker.
@@ -674,7 +701,7 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("invalid runtime %q, must be one of: %v", cfg.Runtime, AllRuntimeNames())
 	}
 
-	if cfg.Memory != "" && !memoryRegexp.MatchString(cfg.Memory) {
+	if cfg.Memory != "" && !ValidMemory(cfg.Memory) {
 		return fmt.Errorf(`invalid memory %q: must be a number with a k, m, or g suffix, e.g. "4g"`, cfg.Memory)
 	}
 

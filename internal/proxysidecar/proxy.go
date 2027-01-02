@@ -39,6 +39,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/lifeline"
 	"github.com/skwashd/ccodolo/internal/netca"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
+	"github.com/skwashd/ccodolo/internal/proxymem"
 	"github.com/skwashd/ccodolo/internal/proxywire"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 )
@@ -126,18 +127,21 @@ type Proxy struct {
 	log   *Log
 	ports Ports
 
-	mu      sync.Mutex
-	loaded  bool
-	cmd     *exec.Cmd
-	lns     []net.Listener
-	addrs   map[string]net.Addr
-	fronts  []*Front
-	timer   *time.Timer
-	doneErr error
-	cfg     loadedState
-	srv     *decisiond.Server
-	guard   *Guard
-	judge   *judge.Client
+	mu     sync.Mutex
+	loaded bool
+	cmd    *exec.Cmd
+	lns    []net.Listener
+	addrs  map[string]net.Addr
+	fronts []*Front
+	// slots and pubSlots count the connections of the inspected listeners and of the
+	// published ports. Each holds at most the limit that the load document set.
+	slots, pubSlots chan struct{}
+	timer           *time.Timer
+	doneErr         error
+	cfg             loadedState
+	srv             *decisiond.Server
+	guard           *Guard
+	judge           *judge.Client
 
 	budgetLog budgetLogger
 	lists     listsState
@@ -414,7 +418,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	https := proxywire.ExtraHTTPSPorts(&pol)
 	// The refusals that the host knows too are one function, which the launch calls
 	// before it builds anything.
-	if err := proxywire.CheckLoad(&pol, req.Ports, p.ports.Reserved()); err != nil {
+	if err := proxywire.CheckLoad(&pol, req.Ports, p.ports.Reserved(), req.MaxConnections); err != nil {
 		return nil, err
 	}
 	entries := proxywire.TCPEntries(&pol)
@@ -642,7 +646,14 @@ func (p *Proxy) waitReady() error {
 // listen opens the listeners that the agent reaches. Each is on the inside
 // address, except a published port.
 func (p *Proxy) listen(inside string, req proxywire.LoadRequest, https []int, entries []rawtcp.Entry) error {
-	slots := make(chan struct{}, MaxConns)
+	// The limit that the user set, or the default. It is fixed at load: a reload
+	// does not change the listeners, and so does not change it.
+	conns := proxymem.Conns(req.MaxConnections)
+	slots := make(chan struct{}, conns)
+	pubSlots := make(chan struct{}, conns)
+	p.mu.Lock()
+	p.slots, p.pubSlots = slots, pubSlots
+	p.mu.Unlock()
 	open := func(name, host string, port int) (net.Listener, error) {
 		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 		if err != nil {
@@ -707,7 +718,6 @@ func (p *Proxy) listen(inside string, req proxywire.LoadRequest, https []int, en
 	// A published port goes to the same port of the agent container. Its
 	// address is where the lifeline came from, so it is known once the agent
 	// is there, and not before.
-	pubSlots := make(chan struct{}, MaxConns)
 	for _, port := range req.Ports {
 		ln, err := open("publish:"+strconv.Itoa(port), req.OutsideIP, port)
 		if err != nil {

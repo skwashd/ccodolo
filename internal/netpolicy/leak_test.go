@@ -142,7 +142,9 @@ type leakCase struct {
 	Code            string `json:"code"`
 	NotFullyChecked bool   `json:"not_fully_checked"`
 	Hint            bool   `json:"hint"`
-	BodyGzip        bool   `json:"body_gzip"`
+	// Secret, when set, is the variable that the refusal must name.
+	Secret   string `json:"secret"`
+	BodyGzip bool   `json:"body_gzip"`
 	// ContentEncoding is written into the request as it is, over a body that is not
 	// compressed, to stand for a coding that the search cannot read. Unreadable is
 	// what the decision must say about it.
@@ -333,6 +335,9 @@ func TestLeakSet(t *testing.T) {
 			d := netpolicy.Decide(in, st)
 			if d.Allow != c.Allow || string(d.Code) != c.Code {
 				t.Fatalf("got allow=%v code=%s, want allow=%v code=%s (%s)", d.Allow, d.Code, c.Allow, c.Code, c.Why)
+			}
+			if c.Secret != "" && d.Secret != c.Secret {
+				t.Fatalf("the refusal names %q, want %q", d.Secret, c.Secret)
 			}
 			if d.NotFullyChecked != c.NotFullyChecked {
 				t.Errorf("not fully checked is %v, want %v", d.NotFullyChecked, c.NotFullyChecked)

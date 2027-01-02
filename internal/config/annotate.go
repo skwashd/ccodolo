@@ -603,6 +603,15 @@ func writeNetwork(b *strings.Builder, global, project, merged *Config) {
 	flag("allow_runtime_socket", n.AllowRuntimeSocket, gn.AllowRuntimeSocket)
 	str("purpose", "purpose", n.Purpose, gn.Purpose)
 	str("proxy_image", "proxy_image", n.ProxyImage, gn.ProxyImage)
+	str("proxy_memory", "proxy_memory", n.ProxyMemory, gn.ProxyMemory)
+	if n.MaxConnections != 0 {
+		origin := merged.NetworkOrigin("max_connections")
+		prev := ""
+		if gn.MaxConnections != 0 {
+			prev = fmt.Sprint(gn.MaxConnections)
+		}
+		writeLine(b, "", "max_connections = "+fmt.Sprint(n.MaxConnections), overrideNote(origin, origin == OriginProject && gn.MaxConnections != 0, prev))
+	}
 
 	if len(n.Credentials) > 0 || len(merged.NetworkOrigins.removed()) > 0 {
 		b.WriteString("\n[network.credentials]\n")

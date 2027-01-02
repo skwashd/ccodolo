@@ -12,7 +12,7 @@ The `Sidecar images` job stages the build contexts with `scripts/build-sidecars.
 
 The agent pins are in `internal/agent/agent.go`, so the daily bump PRs from `updates.yml` run this job (they are opened with a PAT, which starts workflows, unlike `GITHUB_TOKEN`).
 
-The `Proxy sidecar against the real iron-proxy` job runs `scripts/verify.sh proxy --allow-not-run=proxy/slow,proxy/npm` with `contents: read`: it downloads the pinned iron-proxy release, checks it against `internal/ironpin`, and runs the sidecar tests against it as a process. A new iron-proxy that behaves differently fails it. The `Sidecar images` job builds the image of the proxy sidecar, for both platforms, and `scripts/verify.sh container` checks the development build of it.
+The `Proxy sidecar against the real iron-proxy` job runs `scripts/verify.sh proxy --allow-not-run=proxy/slow,proxy/npm,proxy/memory` with `contents: read`: it downloads the pinned iron-proxy release, checks it against `internal/ironpin`, and runs the sidecar tests against it as a process. A new iron-proxy that behaves differently fails it. The `Sidecar images` job builds the image of the proxy sidecar, for both platforms, and `scripts/verify.sh container` checks the development build of it.
 
 The smoke test stays on Ubuntu for good: GitHub's Windows runners have no nested virtualisation, so they cannot run Linux containers.
 

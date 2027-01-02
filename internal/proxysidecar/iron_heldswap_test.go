@@ -179,3 +179,55 @@ func TestSidecar_HeldSecretAtAWildcardEntry(t *testing.T) {
 		t.Error("the log holds the real value")
 	}
 }
+
+// A reload cannot change iron-proxy's rules, so after one the decision service refuses a token at any
+// host that the policy in force no longer covers, and the real value never reaches the server again.
+// First a host that leaves allow (a held secret), then a net deny of the credential's own host.
+func TestSidecar_AReloadNeverLeavesASecretWiderThanTheRules(t *testing.T) {
+	var up *upstream
+	var port string
+	creds := map[string][]string{"GH_TOKEN": {"up.test"}}
+	s := startSidecarWithUpstream(t, &up, func(p int) sidecarOpts {
+		port = strconv.Itoa(p)
+		return sidecarOpts{allow: []string{"up.test:" + port, "other.test:" + port}, credentials: creds, secrets: realSecrets()}
+	}, nil)
+	s.mustLoad()
+	s.holdLifeline("")
+	c := s.client("https:"+port, false)
+	held := map[string]string{"Authorization": "Bearer " + testHeldPH}
+	cred := map[string]string{"Authorization": "Bearer " + testPH}
+
+	doWith(t, c, "GET", "https://other.test:"+port+"/", "before", held, "")
+	if h, ok := up.byID("before"); !ok || h.header.Get("Authorization") != "Bearer "+testPassed {
+		t.Fatalf("as loaded the server got %q", h.header.Get("Authorization"))
+	}
+
+	// The host leaves allow.
+	if _, err := s.reload(newPolicy(t, sidecarOpts{allow: []string{"up.test:" + port}, credentials: creds})); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := doWith(t, c, "GET", "https://other.test:"+port+"/", "after", held, "")
+	if resp.StatusCode != 403 {
+		t.Errorf("after a reload that dropped the host: status %d", resp.StatusCode)
+	}
+	if _, saw := up.byID("after"); saw {
+		t.Error("the server saw a request to a host that left allow")
+	}
+
+	// The credential's own host is denied.
+	if _, err := s.reload(newPolicy(t, sidecarOpts{allow: []string{"up.test:" + port}, deny: []string{"up.test"}, credentials: creds})); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = doWith(t, c, "GET", "https://up.test:"+port+"/", "denied", cred, "")
+	if resp.StatusCode != 403 {
+		t.Errorf("after a net deny of the credential's host: status %d", resp.StatusCode)
+	}
+	if _, saw := up.byID("denied"); saw {
+		t.Error("the server saw a request to a denied host")
+	}
+	for _, h := range up.all() {
+		if h.id != "before" && (strings.Contains(h.header.Get("Authorization"), testPassed) || strings.Contains(h.header.Get("Authorization"), testReal)) {
+			t.Errorf("%s: the real value reached the server after the reload", h.id)
+		}
+	}
+}

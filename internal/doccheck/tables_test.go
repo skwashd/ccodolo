@@ -774,13 +774,13 @@ var mergeTable = []mergeRow{
 		h = config.Merge(host([]string{"a/b"}, nil, nil), host([]string{}, nil, nil)).Git.Hosts[0]
 		expect(t, "empty list means none", h.Push, []string{})
 	}},
-	{"`unknown`, `purpose`, `proxy_image`, `allow_runtime_socket`, `enabled` (in `[network]`)", "Project overrides global", func(t *testing.T) {
-		g := config.Config{Network: &config.NetworkConfig{Unknown: "g", Purpose: "g", ProxyImage: "g", AllowRuntimeSocket: bp(true), Enabled: bp(true)}}
-		p := config.Config{Network: &config.NetworkConfig{Unknown: "p", Purpose: "p", ProxyImage: "p", AllowRuntimeSocket: bp(false), Enabled: bp(false)}}
+	{"`unknown`, `purpose`, `proxy_image`, `proxy_memory`, `max_connections`, `allow_runtime_socket`, `enabled` (in `[network]`)", "Project overrides global", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Unknown: "g", Purpose: "g", ProxyImage: "g", ProxyMemory: "3g", MaxConnections: 16, AllowRuntimeSocket: bp(true), Enabled: bp(true)}}
+		p := config.Config{Network: &config.NetworkConfig{Unknown: "p", Purpose: "p", ProxyImage: "p", ProxyMemory: "4g", MaxConnections: 32, AllowRuntimeSocket: bp(false), Enabled: bp(false)}}
 		m := config.Merge(&g, &p).Network
-		expect(t, "overridden", [5]string{m.Unknown, m.Purpose, m.ProxyImage, fmt.Sprint(*m.AllowRuntimeSocket), fmt.Sprint(*m.Enabled)}, [5]string{"p", "p", "p", "false", "false"})
+		expect(t, "overridden", [7]string{m.Unknown, m.Purpose, m.ProxyImage, m.ProxyMemory, fmt.Sprint(m.MaxConnections), fmt.Sprint(*m.AllowRuntimeSocket), fmt.Sprint(*m.Enabled)}, [7]string{"p", "p", "p", "4g", "32", "false", "false"})
 		m = config.Merge(&g, &config.Config{Network: &config.NetworkConfig{Purpose: "p"}}).Network
-		expect(t, "kept", [3]string{m.Unknown, m.ProxyImage, m.Purpose}, [3]string{"g", "g", "p"})
+		expect(t, "kept", [5]string{m.Unknown, m.ProxyImage, m.ProxyMemory, fmt.Sprint(m.MaxConnections), m.Purpose}, [5]string{"g", "g", "3g", "16", "p"})
 	}},
 	{"`allow`, `tcp`, `deny` (in `[network]`)", "Union, global entries first", func(t *testing.T) {
 		g := config.Config{Network: &config.NetworkConfig{Unknown: "deny", Allow: []string{"a.example.com"}, TCP: []string{"10.0.0.5:5432"}, Deny: []string{"d.example.com"}}}

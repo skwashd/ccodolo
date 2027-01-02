@@ -91,6 +91,11 @@ type LoadRequest struct {
 	// file, argv or the environment, and goes only on the standard input of "load". The proxy
 	// sends it to the judge and nowhere else. Nil is no key. In base64 on the wire.
 	JudgeKey []byte `json:"judge_key,omitempty"`
+	// MaxConnections is [network] max_connections: the most connections open at once
+	// through the proxy's listeners for inspected traffic, and for the published
+	// ports each. 0 means proxymem.DefaultConns, which is what a document from before
+	// the key says. A reload does not change it. CheckConnections says what it may be.
+	MaxConnections int `json:"max_connections,omitempty"`
 	// Secrets are the secrets of the session: the values of the credentials, and
 	// the other values that [secrets] fetched. They are the only part of this
 	// document besides CAKey and JudgeKey that is secret. See SecretValue.
@@ -237,11 +242,12 @@ func EncodeLoad(req LoadRequest, caKey []byte) ([]byte, error) {
 		CAKey     json.RawMessage `json:"ca_key"`
 		Lists     *blocklist.Ref  `json:"lists,omitempty"`
 		JudgeKey  json.RawMessage `json:"judge_key,omitempty"`
+		MaxConns  int             `json:"max_connections,omitempty"`
 	}{
 		Kind: KindLoad, Version: Version, Project: req.Project, Policy: req.Policy,
 		InsideIP: req.InsideIP, OutsideIP: req.OutsideIP, Ports: req.Ports,
 		CACert: req.CACert, CAKey: quoteBytes(caKey), Lists: req.Lists,
-		JudgeKey: encodeJudgeKey(req.JudgeKey),
+		JudgeKey: encodeJudgeKey(req.JudgeKey), MaxConns: req.MaxConnections,
 	}
 	out, err := json.Marshal(wire)
 	clear(wire.CAKey)

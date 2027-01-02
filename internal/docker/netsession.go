@@ -31,6 +31,12 @@ type NetSessionSpec struct {
 	// ProxyImage is the proxy image, already resolved, pulled and checked. The
 	// holder and the container that adds addresses run from it as well.
 	ProxyImage string
+	// ProxyMemory is the --memory value of the proxy: [network] proxy_memory, as ProxyMemory
+	// reads it. Empty means the memory that the formula gives for MaxConnections.
+	ProxyMemory string
+	// MaxConnections is [network] max_connections, 0 when it is not set. It sets the proxy's
+	// memory when ProxyMemory is empty. The proxy is given it in the load document too.
+	MaxConnections int
 	// GatewayImage is the git gateway image, or empty when [git] is off.
 	GatewayImage string
 	// LogDir is the project's sidecar/logs directory, which the proxy and the
@@ -216,7 +222,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		Mounts:  []SidecarMount{{Host: spec.LogDir, Container: proxyLogDir}},
 		Tmpfs:   []SidecarTmpfs{{Path: proxywire.RunDir, UID: sidecarUID, GID: sidecarUID, Mode: "0700", NoSize: true}},
 		User:    "65532:65532",
-		Memory:  proxyMemory,
+		Memory:  spec.proxyMemoryArg(),
 		Sysctls: []string{unprivilegedPortSysctl},
 		Publish: publishArgs(spec.Ports), AddHosts: spec.ProxyAddHosts,
 	}
@@ -476,4 +482,10 @@ func (s *SidecarSpec) addLists(cacheDir string) {
 	}
 	s.Args = append(s.Args, "-cache-dir", ListsCacheDir)
 	s.Mounts = append(s.Mounts, SidecarMount{Host: cacheDir, Container: ListsCacheDir})
+}
+
+// proxyMemoryArg is the proxy's --memory value, with the default when none is set.
+func (spec NetSessionSpec) proxyMemoryArg() string {
+	arg, _ := ProxyMemory(spec.ProxyMemory, spec.MaxConnections)
+	return arg
 }

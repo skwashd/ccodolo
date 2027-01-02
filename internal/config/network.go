@@ -11,6 +11,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/agent"
 	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
+	"github.com/skwashd/ccodolo/internal/proxymem"
 )
 
 // NetworkConfig is the [network] section: which hosts the agent's container
@@ -56,7 +57,27 @@ type NetworkConfig struct {
 	// turn the section on.
 	ProxyImage string `toml:"proxy_image,omitempty"`
 
+	// ProxyMemory is the memory limit of the proxy sidecar, in the form of the top level
+	// memory key. Empty means the default, which is worked out from the proxy's limits
+	// (proxymem.DefaultMiB). It does not turn the section on.
+	ProxyMemory string `toml:"proxy_memory,omitempty"`
+
+	// MaxConnections is the most connections open at once through the proxy's
+	// listeners for inspected traffic. 0 means the default, proxymem.DefaultConns.
+	// The proxy's memory is worked out from it unless proxy_memory is set. It does
+	// not turn the section on.
+	MaxConnections int `toml:"max_connections,omitempty"`
+
 	Judge *NetworkJudge `toml:"judge,omitempty"`
+}
+
+// Connections returns max_connections, or 0 when it is not set. It is safe on a nil
+// section.
+func (n *NetworkConfig) Connections() int {
+	if n == nil {
+		return 0
+	}
+	return n.MaxConnections
 }
 
 // NetworkJudge is the [network.judge] table.
@@ -271,6 +292,14 @@ func mergeNetwork(global, project *Config) (*NetworkConfig, *NetworkOrigins) {
 			*dst, o.Fields[field] = gv, OriginGlobal
 		}
 	}
+	num := func(field string, dst *int, gv, pv int) {
+		switch {
+		case pv != 0:
+			*dst, o.Fields[field] = pv, OriginProject
+		case gv != 0:
+			*dst, o.Fields[field] = gv, OriginGlobal
+		}
+	}
 	flag := func(field string, dst **bool, gv, pv *bool) {
 		switch {
 		case pv != nil:
@@ -284,6 +313,8 @@ func mergeNetwork(global, project *Config) (*NetworkConfig, *NetworkOrigins) {
 	str("unknown", &m.Unknown, g.Unknown, p.Unknown)
 	str("purpose", &m.Purpose, g.Purpose, p.Purpose)
 	str("proxy_image", &m.ProxyImage, g.ProxyImage, p.ProxyImage)
+	str("proxy_memory", &m.ProxyMemory, g.ProxyMemory, p.ProxyMemory)
+	num("max_connections", &m.MaxConnections, g.MaxConnections, p.MaxConnections)
 	flag("enabled", &m.Enabled, g.Enabled, p.Enabled)
 	flag("allow_runtime_socket", &m.AllowRuntimeSocket, g.AllowRuntimeSocket, p.AllowRuntimeSocket)
 
@@ -406,8 +437,8 @@ func validateNetwork(n *NetworkConfig) error {
 		if !envVarNameRegexp.MatchString(name) {
 			return fmt.Errorf("invalid name in [network.credentials]: a name is a variable name, such as GH_TOKEN, and must match [A-Za-z_][A-Za-z0-9_]*. The name is not shown, in case it is a pasted value. Put the value in [secrets], and only its name here")
 		}
-		if strings.HasPrefix(name, "AWS_") {
-			return fmt.Errorf("[network.credentials] cannot hold %s: AWS keys sign each request and are not sent as they are, so a placeholder cannot stand in for one", name)
+		if IsSigningOnlyVar(name) {
+			return fmt.Errorf("[network.credentials] cannot hold %s: AWS tools sign each request with it and do not send it, so a placeholder cannot stand in for it. Other AWS names, such as AWS_BEARER_TOKEN_BEDROCK, which is sent as a bearer token, are fine", name)
 		}
 		// An empty list is checked with both files: a project can use one to
 		// remove a global credential. See checkEmptyCredentials.
@@ -427,6 +458,16 @@ func validateNetwork(n *NetworkConfig) error {
 	}
 	if n.ProxyImage != "" && !validImageRef(n.ProxyImage) {
 		return fmt.Errorf("invalid [network] proxy_image: use an image reference, such as \"registry.example.com:5000/path/name\", with an optional :tag and @sha256:digest. The value is not shown")
+	}
+	if n.ProxyMemory != "" {
+		if err := validateProxyMemory(n.ProxyMemory); err != nil {
+			return err
+		}
+	}
+	if n.MaxConnections != 0 {
+		if err := validateMaxConnections(n.MaxConnections); err != nil {
+			return err
+		}
 	}
 	if strings.IndexFunc(n.Purpose, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
 		return fmt.Errorf("invalid [network] purpose: it cannot hold a newline or a control character")
@@ -801,4 +842,54 @@ func validateJudgeKeyClash(cfg *Config) error {
 		return nil
 	}
 	return fmt.Errorf("%s is the key of [network.judge] and is also in %s. The judge's key goes to the proxy sidecar only, and the agent must not get it. Use another variable for one of them", name, other)
+}
+
+// SigningOnlyVars are the variables whose values the AWS tools use to sign a request and
+// never send: a replacement token cannot stand in for one, because the signature is made from
+// the token before the proxy sees the request, so the server refuses every call. The access key
+// ID is in the credential scope that is signed into the Authorization header, and the session
+// token is a signed header. The names are those of the AWS CLI's page on environment variables,
+// https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html (read 27 December
+// 2026), which lists AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN as the
+// credentials that sign, beside settings (AWS_REGION, AWS_PROFILE, endpoint URLs and the like) and
+// file paths, none of which signs. The other page that was read for a name that is sent whole,
+// https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html, gives AWS_BEARER_TOKEN_BEDROCK,
+// a key that is sent as a bearer token and so is swapped like any other. This is the one
+// definition: [network.credentials] and [secrets] both use it.
+var SigningOnlyVars = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
+
+// IsSigningOnlyVar reports whether name is one of SigningOnlyVars.
+func IsSigningOnlyVar(name string) bool { return slices.Contains(SigningOnlyVars, name) }
+
+// validateMaxConnections checks max_connections: a whole number from proxymem.MinConns
+// to proxymem.MaxConnsLimit. The proxy refuses the same numbers when it loads
+// (proxywire.CheckConnections), and the message is the same. 0 is not a value to set:
+// leave the key out for the default. A negative number is refused here.
+func validateMaxConnections(n int) error {
+	if n < 0 {
+		return fmt.Errorf("[network] max_connections is %d. Leave the key out for the default of %d, or give a whole number from %d to %d", n, proxymem.DefaultConns, proxymem.MinConns, proxymem.MaxConnsLimit)
+	}
+	if n < proxymem.MinConns || n > proxymem.MaxConnsLimit {
+		return fmt.Errorf("[network] max_connections is %d, and it has to be from %d to %d. Under %d a session stalls, because it needs several connections at once and one that finds no free slot is refused after two seconds. Over %d the proxy's memory, which is sized for half of them to carry a full size body, is more than a machine gives a container: set proxy_memory if you know better",
+			n, proxymem.MinConns, proxymem.MaxConnsLimit, proxymem.MinConns, proxymem.MaxConnsLimit)
+	}
+	return nil
+}
+
+// validateProxyMemory checks proxy_memory with the same parsing as the top level
+// memory key, and refuses a value under the proxy's baseline: a proxy that is
+// killed for memory takes the session's web access with it, and nothing restarts it.
+func validateProxyMemory(v string) error {
+	b, ok := MemoryBytes(v)
+	if !ok {
+		return fmt.Errorf(`invalid [network] proxy_memory %q: must be a number with a k, m, or g suffix, e.g. "3g"`, v)
+	}
+	if b < proxymem.BaselineMiB*proxymem.MiB {
+		return fmt.Errorf("[network] proxy_memory %q is under %d MiB, which the proxy holds before it carries a single request "+
+			"(the search for secrets, the bad site lists while they refresh, the budget, and the programs themselves). "+
+			"A proxy that runs out of memory is killed, and the session loses its web access with it. "+
+			"Use at least %dm. With nothing set, the proxy gets %dm",
+			v, proxymem.BaselineMiB, proxymem.BaselineMiB, proxymem.DefaultMiB())
+	}
+	return nil
 }

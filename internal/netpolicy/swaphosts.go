@@ -64,3 +64,27 @@ func (s *SecretSet) swapsAt(host string, port int) bool {
 	}
 	return false
 }
+
+// swapCovers reports whether the user's own rules of p cover host and port, as
+// SwapPatterns reads them, and deny does not remove it. It is what a reload checks
+// again: the rules of iron-proxy and swapsAt were made at load and cannot be narrowed,
+// so a token is refused wherever the policy that is in force now no longer covers the
+// host, and iron-proxy never sees the request. It allocates nothing.
+func (p *Policy) swapCovers(host string, port int) bool {
+	if p.Denied(host, port) {
+		return false
+	}
+	for _, r := range p.Allow {
+		if !userRule(r) {
+			continue
+		}
+		pat := r.patternOf()
+		if pat.Port == 0 {
+			pat.Port = 443
+		}
+		if pat.Port != 80 && pat.Matches(host, port) {
+			return true
+		}
+	}
+	return false
+}

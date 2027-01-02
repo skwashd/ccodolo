@@ -540,3 +540,15 @@ func TestJudgeFieldsRoundTrip(t *testing.T) {
 		t.Errorf("url_mac = %q", hostile.URLMAC)
 	}
 }
+
+// A refusal for a secret shows the name of the variable in `ccodolo net log` and in the dashboard,
+// which both print Describe and Row, so the cause of a likely leak is one glance away.
+func TestALikelyLeakShowsTheVariableName(t *testing.T) {
+	l := Line{Kind: KindDecision, Decision: "refused", Code: CodeSecretLeak, Host: "example.com", Port: 443, Secret: "NODE_ENV"}
+	if got := l.Describe(); !strings.Contains(got, "secret_leak") || !strings.Contains(got, "(NODE_ENV)") {
+		t.Errorf("Describe = %q", got)
+	}
+	if got := l.Row(time.Now(), false); !strings.Contains(got, "(NODE_ENV)") {
+		t.Errorf("Row = %q", got)
+	}
+}

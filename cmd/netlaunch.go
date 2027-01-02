@@ -19,6 +19,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/netcred"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/netproof"
+	"github.com/skwashd/ccodolo/internal/proxymem"
 	"github.com/skwashd/ccodolo/internal/proxywire"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 	"github.com/skwashd/ccodolo/internal/secrets"
@@ -157,7 +158,7 @@ func planNetwork(cfg *config.Config) (*netPlan, error) {
 			p.published = append(p.published, port.Container)
 		}
 	}
-	if err := proxywire.CheckLoad(&p.policy, p.published, proxywire.ReservedPorts()); err != nil {
+	if err := proxywire.CheckLoad(&p.policy, p.published, proxywire.ReservedPorts(), cfg.Network.Connections()); err != nil {
 		var pe *proxywire.PortError
 		if errors.As(err, &pe) {
 			var names []string
@@ -318,6 +319,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	spec := docker.NetSessionSpec{
 		ID: id, Project: project, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir, CacheDir: lists.cacheDirOrEmpty(),
 		TCPIPs: tcpIPs, Layout: layout, Ports: ports,
+		ProxyMemory: cfg.Network.ProxyMemory, MaxConnections: cfg.Network.Connections(),
 	}
 	if reach.HostGateway {
 		// The judge is on the host, as host.docker.internal. Only the proxy is given the name,
@@ -341,6 +343,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		return proxywire.EncodeLoadSecrets(proxywire.LoadRequest{
 			Project: project, Policy: policyJSON, InsideIP: inside, OutsideIP: outside,
 			Ports: pubPorts, CACert: string(ca.CertPEM), Lists: lists.listsRef(), JudgeKey: judgeKey,
+			MaxConnections: cfg.Network.Connections(),
 		}, ca.KeyPEM, secretWire)
 	}
 
@@ -459,7 +462,7 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 
 	for _, line := range networkLaunchLines(networkLaunchInfo{
 		Unknown: nl.policy.Unknown, Allowed: len(nl.policy.Allow), TCP: tcpEntryStrings(&nl.policy), GitOn: nl.git != nil,
-		Apple: rt == docker.RuntimeApple, Judge: nl.judge,
+		Apple: rt == docker.RuntimeApple, Judge: nl.judge, ProxyMemory: cfg.Network.ProxyMemory, MaxConnections: cfg.Network.Connections(),
 	}) {
 		fmt.Fprintln(os.Stderr, line)
 	}
@@ -521,6 +524,10 @@ func launchWithNetwork(rt docker.Runtime, cfg *config.Config, ext extensions.Lau
 
 // networkLaunchInfo is what the launch lines need.
 type networkLaunchInfo struct {
+	// ProxyMemory is [network] proxy_memory, or empty. MaxConnections is [network]
+	// max_connections, or 0 when it is not set.
+	ProxyMemory    string
+	MaxConnections int
 	// Unknown is "deny" or "allow".
 	Unknown string
 	// Allowed is how many rules the policy's allow has: the entries, the members
@@ -576,6 +583,12 @@ func networkLaunchLines(info networkLaunchInfo) []string {
 	if len(info.TCP) > 0 {
 		lines = append(lines, "Raw connections, which are not inspected: "+strings.Join(info.TCP, ", ")+".")
 	}
+	if line := maxConnectionsLine(info.MaxConnections, info.ProxyMemory); line != "" {
+		lines = append(lines, line)
+	}
+	if line := proxyMemoryLine(info.ProxyMemory, info.MaxConnections); line != "" {
+		lines = append(lines, line)
+	}
 	if !info.GitOn {
 		lines = append(lines, "Git over SSH has nowhere to go with [network] alone: add a [git] section for it. Git over HTTPS goes through the proxy.")
 	}
@@ -619,4 +632,37 @@ func agentHosts(p *netpolicy.Policy) []string {
 		}
 	}
 	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
+
+// maxConnectionsLine is the line for a max_connections that is set, or "" for one
+// that is not. It gives the number and the memory that follows from it. With a
+// proxy_memory too, it says that the memory is the one that proxy_memory sets.
+func maxConnectionsLine(conns int, proxyMemory string) string {
+	if conns == 0 {
+		return ""
+	}
+	_, formula := docker.ProxyMemory("", conns)
+	if proxyMemory != "" {
+		_, set := docker.ProxyMemory(proxyMemory, conns)
+		return fmt.Sprintf("The proxy accepts at most %d connections at once (max_connections). The formula gives it %d MiB for that, and proxy_memory sets %d MiB instead.", conns, formula, set)
+	}
+	return fmt.Sprintf("The proxy accepts at most %d connections at once (max_connections), and its memory is %d MiB, worked out from that. docs/network.md has the sum.", conns, formula)
+}
+
+// proxyMemoryLine is the line for a proxy_memory under what the formula gives for
+// the limit on connections (conns, or the default when it is 0), or "" for a proxy
+// with that much or more. It says how many uploads of the full size fit at once, so
+// that the choice is seen.
+func proxyMemoryLine(configured string, conns int) string {
+	if configured == "" {
+		return ""
+	}
+	_, mib := docker.ProxyMemory(configured, conns)
+	_, def := docker.ProxyMemory("", conns)
+	if mib >= def {
+		return ""
+	}
+	room := proxymem.RoomForBodies(mib)
+	return fmt.Sprintf("The proxy has %d MiB (proxy_memory), under the %d MiB that its limits call for. That leaves room for %d %s of %d MiB at once, and a proxy that runs out of memory stops: the session then has no web access. docs/network.md has the sum.",
+		mib, def, room, plural(int(room), "upload", "uploads"), netpolicy.DefaultBodyLimit>>20)
 }

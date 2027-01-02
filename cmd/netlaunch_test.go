@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -475,7 +476,7 @@ func TestTwoPortsEntriesWithOneContainerPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := proxywire.CheckLoad(&pol, load.Ports, proxywire.ReservedPorts()); err != nil {
+	if err := proxywire.CheckLoad(&pol, load.Ports, proxywire.ReservedPorts(), 0); err != nil {
 		t.Errorf("the proxy would refuse what the launch sent: %v", err)
 	}
 }
@@ -825,4 +826,150 @@ func TestLaunchGivesTheProofTargetsThatAvoidTCPEntries(t *testing.T) {
 	if !strings.Contains(env, "CCODOLO_NET_PROOF_TARGETS=8.8.8.8:443 9.9.9.9:443 208.67.222.222:443") || strings.Contains(env, "TARGETS=1.1.1.1") {
 		t.Errorf("env = %s", env)
 	}
+}
+
+// The launch says so when proxy_memory is under the default, and only then.
+func TestProxyMemoryLine(t *testing.T) {
+	if got := proxyMemoryLine("", 0); got != "" {
+		t.Errorf("no key: %q", got)
+	}
+	if got := proxyMemoryLine("4g", 0); got != "" {
+		t.Errorf("over the default: %q", got)
+	}
+	if got := proxyMemoryLine("2421m", 0); got != "" {
+		t.Errorf("at the default: %q", got)
+	}
+	got := proxyMemoryLine("1g", 0)
+	for _, want := range []string{"1024 MiB", "2421 MiB", "room for 8 uploads of 8 MiB at once", "no web access"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("1g: %q lacks %q", got, want)
+		}
+	}
+	if got := proxyMemoryLine("561m", 0); !strings.Contains(got, "room for 1 upload of 8 MiB") {
+		t.Errorf("561m: %q", got)
+	}
+	// The sum that the line compares with is the one for the connections that the user set.
+	if got := proxyMemoryLine("1g", 16); got != "" {
+		t.Errorf("1g is over what 16 connections need (981 MiB): %q", got)
+	}
+	if got := proxyMemoryLine("900m", 16); !strings.Contains(got, "900 MiB") || !strings.Contains(got, "981 MiB") || !strings.Contains(got, "room for 6 uploads") {
+		t.Errorf("900m with 16 connections: %q", got)
+	}
+	lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny", ProxyMemory: "1g"})
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "proxy_memory") }) {
+		t.Errorf("networkLaunchLines left the line out: %v", lines)
+	}
+}
+
+// The launch says one line for max_connections when it is set, with the number and the memory
+// that follows from it, and none when it is not.
+func TestMaxConnectionsLine(t *testing.T) {
+	if got := maxConnectionsLine(0, ""); got != "" {
+		t.Errorf("not set: %q", got)
+	}
+	got := maxConnectionsLine(16, "")
+	for _, want := range []string{"at most 16 connections at once (max_connections)", "981 MiB", "worked out from that"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("16: %q lacks %q", got, want)
+		}
+	}
+	both := maxConnectionsLine(16, "3g")
+	if !strings.Contains(both, "981 MiB") || !strings.Contains(both, "proxy_memory sets 3072 MiB instead") {
+		t.Errorf("both: %q", both)
+	}
+	if lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny", MaxConnections: 32}); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "1461 MiB") }) {
+		t.Errorf("networkLaunchLines left the line out: %v", lines)
+	}
+	if lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny"}); slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "max_connections") }) {
+		t.Errorf("a line about max_connections with none set: %v", lines)
+	}
+}
+
+// With max_connections set, the proxy's --memory follows it, the load document carries it, and the launch
+// says so. With neither key, the argv and the document are what they were.
+func TestMaxConnectionsReachesTheProxyAndItsMemory(t *testing.T) {
+	proxyMemory := func(f *netFixture) string {
+		for _, c := range f.net.calls {
+			if f.net.label(c.Args) == "proxy" {
+				if i := slices.Index(c.Args, "--memory"); i >= 0 {
+					return c.Args[i+1]
+				}
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		name   string
+		toml   string
+		conns  int
+		memory string
+		line   string
+	}{
+		{"neither", "", 0, "2421m", ""},
+		{"16", "max_connections = 16\n", 16, "981m", "at most 16 connections at once (max_connections), and its memory is 981 MiB"},
+		{"32 with proxy_memory", "max_connections = 32\nproxy_memory = \"3g\"\n", 32, "3g", "proxy_memory sets 3072 MiB instead"},
+		{"the default written out", "max_connections = 64\n", 64, "2421m", "at most 64 connections at once"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupNet(t, "", projectClaude+netDeny+tc.toml)
+			var err error
+			out := captureStderr(t, func() { err = f.launch() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := proxyMemory(f); got != tc.memory {
+				t.Errorf("--memory %q, want %q", got, tc.memory)
+			}
+			doc := f.proxyLoad(t)
+			if doc.MaxConnections != tc.conns {
+				t.Errorf("the load document has max_connections %d, want %d", doc.MaxConnections, tc.conns)
+			}
+			for _, c := range f.net.calls {
+				if f.net.label(c.Args) == "load-proxy" && tc.conns == 0 && bytes.Contains(c.Stdin, []byte("max_connections")) {
+					t.Error("a launch that sets none sends the key")
+				}
+			}
+			if (tc.line != "") != strings.Contains(out, "(max_connections)") || (tc.line != "" && !strings.Contains(out, tc.line)) {
+				t.Errorf("stderr: want line %q in\n%s", tc.line, out)
+			}
+		})
+	}
+}
+
+// A number out of range stops the launch before any container, by the same function as the proxy's.
+func TestMaxConnectionsOutOfRangeStopsTheLaunch(t *testing.T) {
+	f := setupNet(t, "", projectClaude+netDeny+"max_connections = 7\n")
+	err := f.launch()
+	if err == nil || !strings.Contains(err.Error(), "max_connections") || !strings.Contains(err.Error(), "from 8 to 256") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.net.calls) != 0 {
+		t.Errorf("the runtime was called: %v", f.net.calls)
+	}
+}
+
+// The CA is read once for the image build and again when the proxy starts. If
+// it is another one by then (it was renewed, or another launch of the project
+// made a new one), the image does not trust what the proxy signs with, and the
+// launch stops before a sidecar starts.
+func TestNetworkLaunchStopsWhenTheCAChangedAfterTheBuild(t *testing.T) {
+	f := setupNet(t, "", projectClaude+netDeny)
+	dockerBuildWithHelper = func(_ docker.Runtime, _ *config.Config, _, projectPath string, _ bool, _, _ string) (string, error) {
+		f.rec.calls = append(f.rec.calls, "build")
+		// What another launch does when it finds the CA due: it writes a new pair.
+		if err := os.Remove(filepath.Join(caDir(projectPath), netca.KeyFile)); err != nil {
+			t.Fatal(err)
+		}
+		return "ccodolo:test", nil
+	}
+	err := f.launch()
+	if err == nil || !strings.Contains(err.Error(), "certificate authority changed") || !strings.Contains(err.Error(), "Launch again") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, c := range f.rec.calls {
+		if c == "proxy" || c == "run" || c == "net" {
+			t.Errorf("%q ran although the CA changed: %v", c, f.rec.calls)
+		}
+	}
+	f.assertNoSessionLogDir()
 }

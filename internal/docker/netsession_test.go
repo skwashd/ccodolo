@@ -91,7 +91,7 @@ func TestStartNetworkOrderAndArgv(t *testing.T) {
 		"run", "-d", "--rm", "--name", "ccodolosc-proxy-a1b2c3d4", "--network", "ccodolosc-net-a1b2c3d4",
 		"--label", "ccodolo.role=proxy", "--label", "ccodolo.session=a1b2c3d4",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "4096",
-		"--memory", "1g", "--read-only", "--user", "65532:65532",
+		"--memory", "2421m", "--read-only", "--user", "65532:65532",
 		"--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
 		"--publish", "127.0.0.1:3000:3000", "--publish", "127.0.0.1:8081:8080",
 		"--tmpfs", "/run/ccodolo:rw,noexec,nosuid,uid=65532,gid=65532,mode=0700",
@@ -727,5 +727,50 @@ func TestTheFakeRefusesASubnetInsideAnAllocatedPool(t *testing.T) {
 	_, err := f.run(ctx, Invocation{Args: insideNetworkCreateArgs("a1b2c3d4", netip.MustParsePrefix(testSubnet))})
 	if err == nil || !strings.Contains(err.Error(), "Pool overlaps with other one on this address space") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// The proxy's memory follows max_connections, and proxy_memory replaces the result, on
+// both runtimes. With neither the argv is what it was (the tests above and in
+// netapple_test.go hold the default of 2421m).
+func TestProxyMemoryFollowsMaxConnectionsOnBothRuntimes(t *testing.T) {
+	memory := func(argv []string) string {
+		for _, a := range argv {
+			if strings.HasPrefix(a, "run -d --rm --name ccodolosc-proxy-") || strings.HasPrefix(a, "run -d --name ccodolosc-proxy-") {
+				fields := strings.Fields(a)
+				if i := slices.Index(fields, "--memory"); i >= 0 {
+					return fields[i+1]
+				}
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		name        string
+		conns       int
+		proxyMemory string
+		want        string
+	}{
+		{"neither", 0, "", "2421m"},
+		{"16 connections", 16, "", "981m"},
+		{"32 connections", 32, "", "1461m"},
+		{"the default written out", 64, "", "2421m"},
+		{"proxy_memory replaces the formula", 16, "3g", "3g"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := netSpec(t, nil)
+			spec.MaxConnections, spec.ProxyMemory = tc.conns, tc.proxyMemory
+			f := newFakeDocker()
+			if _, err := f.backend().StartNetwork(context.Background(), spec); err != nil {
+				t.Fatal(err)
+			}
+			if got := memory(f.argvs()); got != tc.want {
+				t.Errorf("docker: --memory %q, want %q", got, tc.want)
+			}
+			fa, _ := startApple(t, spec)
+			if got := memory(fa.argvs()); got != tc.want {
+				t.Errorf("apple: --memory %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -517,7 +517,8 @@ func TestHeldValueRefusalNamesTheVariableAndOffersNoAllow(t *testing.T) {
 		t.Fatalf("decision = %+v", d)
 	}
 	msg := d.Message("proj")
-	if strings.Contains(msg, "net allow") || strings.Contains(msg, a) || strings.Contains(msg, "TOKEN_A") {
+	// The name is there, so the cause is one glance away, and the value is not.
+	if !strings.Contains(msg, "variable TOKEN_A") || !strings.Contains(msg, "[environment]") || strings.Contains(msg, "net allow") || strings.Contains(msg, a) {
 		t.Errorf("message = %q", msg)
 	}
 }
@@ -656,4 +657,68 @@ func pemLike(n int, seed int64) []byte {
 		out = append(out, '\n')
 	}
 	return out[:n]
+}
+
+// A reload cannot change what iron-proxy swaps, so after one the token is refused wherever the
+// policy in force now no longer covers the host, and nothing later lets it through: with unknown
+// "allow" a host that has left allow is still reachable, and must not get the real value. A host that
+// a reload adds is not swapped, because the set is the one from load.
+func TestReloadOnlyEverNarrowsWhereATokenGoes(t *testing.T) {
+	build := func(allow, deny []string) *Policy {
+		p, err := Build(Input{Agent: "claude", Unknown: "allow", Allow: allow, Deny: deny, Credentials: map[string][]string{"GH_TOKEN": {"github.com"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &p
+	}
+	loaded := build([]string{"github.com", "api.old.example", "api.kept.example"}, nil)
+	swap, _ := SwapPatterns(loaded)
+	set, err := NewSecretSet([]SecretInput{
+		{Name: "GH_TOKEN", Value: []byte(realGH), Credential: true, Placeholder: []byte(phGH), Hosts: []string{"github.com"}},
+		{Name: "NPM_TOKEN", Value: []byte(passVal), Placeholder: []byte(phNPM)},
+	}, WithSwapPatterns(swap))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(p *Policy, host, token string) Decision {
+		return Decide(Request{Method: "GET", URL: "/", Host: host, SNI: host, Headers: map[string][]string{"X-T": {token}}}, &State{Policy: p, Secrets: set})
+	}
+	// As loaded.
+	for _, host := range []string{"api.old.example", "api.kept.example"} {
+		if d := send(loaded, host, phNPM); !d.Allow {
+			t.Fatalf("as loaded, %s: %+v", host, d)
+		}
+	}
+	if d := send(loaded, "github.com", phGH); !d.Allow {
+		t.Fatalf("as loaded, the credential: %+v", d)
+	}
+	// After a reload that drops api.old.example from allow: unknown = "allow" still lets it through,
+	// but not with the token.
+	narrowed := build([]string{"github.com", "api.kept.example"}, nil)
+	if d := send(narrowed, "api.old.example", "x"); !d.Allow {
+		t.Fatalf("the host is not reachable by unknown, so the test says nothing: %+v", d)
+	}
+	if d := send(narrowed, "api.old.example", phNPM); d.Allow || d.Code != CodeSecretLeak || d.Secret != "NPM_TOKEN" {
+		t.Errorf("a host that left allow got the token: %+v", d)
+	}
+	if d := send(narrowed, "api.kept.example", phNPM); !d.Allow {
+		t.Errorf("a host that stayed: %+v", d)
+	}
+	// A host that a reload adds is allowed and not swapped.
+	widened := build([]string{"github.com", "api.old.example", "api.kept.example", "api.new.example"}, nil)
+	if d := send(widened, "api.new.example", phNPM); d.Allow || d.Code != CodeSecretLeak {
+		t.Errorf("a host that a reload added: %+v", d)
+	}
+	// A net deny of a credential's host, and of a held host: the token is refused there.
+	for _, tc := range []struct{ host, token, name string }{{"github.com", phGH, "GH_TOKEN"}, {"api.kept.example", phNPM, "NPM_TOKEN"}} {
+		denied := build([]string{"github.com", "api.old.example", "api.kept.example"}, []string{tc.host})
+		if d := send(denied, tc.host, tc.token); d.Allow || d.Secret != tc.name {
+			t.Errorf("%s after a deny: %+v", tc.host, d)
+		}
+	}
+	// A credential's host that has left allow, with unknown "allow", is refused for the token too.
+	gone := build([]string{"api.kept.example"}, nil)
+	if d := send(gone, "github.com", phGH); d.Allow || d.Code != CodeSecretLeak || d.Secret != "GH_TOKEN" {
+		t.Errorf("a credential's host that left allow: %+v", d)
+	}
 }

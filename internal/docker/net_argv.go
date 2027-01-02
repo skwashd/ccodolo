@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/skwashd/ccodolo/internal/config"
+	"github.com/skwashd/ccodolo/internal/proxymem"
 )
 
 // This file builds the argv of the calls that a launch with [network] makes on
@@ -309,60 +312,6 @@ const (
 	// port. https://docs.docker.com/reference/cli/docker/container/run/#sysctl
 	unprivilegedPortSysctl = "net.ipv4.ip_unprivileged_port_start=0"
 
-	// proxyMemory is the memory limit of the proxy. At the body limit of 8 MiB, 64
-	// requests in flight hold 512 MiB before copies, so 1 GiB.
-	//
-	// What the search for secrets adds, worst case (netpolicy, decide_secrets.go and
-	// stream.go), with the arithmetic. It holds a chunk of 64 KiB at a time and never a
-	// whole body, so it does not grow with the size of a body:
-	//
-	//   per request, on the body that is already held: 4 streams (the body and its
-	//   three percent decodings), each with a work buffer and an output buffer of
-	//   about one chunk, 4 x 2 x 64 KiB = 0.5 MiB, and a `seen` slice of one byte for
-	//   each pattern (at most 64 values x about 130 patterns = 8 KiB). 64 requests in
-	//   flight = 32 MiB.
-	//   unpacking gzip or deflate: at most 4 at once (netpolicy.MaxUnpacking), each a
-	//   decompressor of about 0.2 MiB, a read buffer of 64 KiB and its streams, 0.7 MiB:
-	//   4 x 0.7 = 3 MiB. The unpacked body, up to 32 MiB, is not held. Before this was
-	//   bounded, a request held its unpacked body (32 MiB) and up to three more copies
-	//   from decoding, so 64 requests could hold 64 x 4 x 32 MiB = 8 GiB.
-	//   the table: at most netpolicy.MaxTableBytes = 96 MiB, and about 0.3 MiB for each
-	//   window of 64 bytes, whatever the length of the value. Measured: 22 MiB for 20
-	//   credentials (84 windows with their placeholders) and 44 values of 50 KB.
-	//
-	//   Search total, worst case: 32 + 3 + 96 = 131 MiB, of the 1 GiB. The limit stays.
-	//
-	// What the bad site and repository lists add (blocklist, task 16). The most that they accept is
-	// MaxEntries = 1,000,000 entries, counted as they are read. Measured on Linux arm64 with the most
-	// the limits allow (internal/blocklist, memory_test.go, with the default collector and the heap
-	// sampled every millisecond, garbage included):
-	//   holding the set of 1,000,000 entries: 92 MiB.
-	//   a refresh, above the set that it already holds: a peak of 205 to 220 MiB, which is the
-	//   parsed lists while they are written (the copy that is there is checked as a stream) and then
-	//   the new set, made from the file as a stream, with a collection between them. So 92 + 220
-	//   = about 310 MiB at the moment of a swap. The limit was 2,000,000 before this was measured,
-	//   which scales to about 620 MiB, and was lowered because that did not leave room.
-	//   the first load, at launch, from a fetch: 155 MiB at the peak, on the host, which has no limit.
-	//   the first load in the proxy, which reads the copy as a stream into the maps: under that (not measured apart).
-	// The git gateway, which has 128 MiB, reads the same copy as a stream and keeps the repositories:
-	// 3 MiB at the peak for 500,000 hosts and 100,000 URLs.
-	//
-	// What the budget adds (task 17): counts for each registered domain and a hash for each header
-	// value that was sent, and each costs at least a byte of a budget of 64 KB in all, so at most
-	// about 64,000 entries of under 100 bytes. Under 10 MiB (estimated, not measured).
-	//
-	// One sum, for what the proxy holds apart from the bodies, at the most and at a swap:
-	//   search 131 MiB + lists 92 MiB (310 MiB at a swap) + budget 10 MiB = about 235 MiB (450 MiB).
-	// That leaves about 790 MiB (570 MiB at a swap) for bodies. iron-proxy holds each body, up to 8
-	// MiB, and copies it into the message for the decision service, which copies it again, about 40
-	// MiB for each body in flight: so about 19 bodies of the largest size, and 14 at a swap. 64
-	// bodies of 8 MiB at once, which is 2.5 GiB with the copies, does not fit in this limit with or
-	// without the lists. That was so before task 16, has not been measured, a real npm install never
-	// had more than 15 connections open and sent 181 KB, and the limit is not changed here. The
-	// lists, at the most they may be, fit beside the search and the typical load. The worst case of
-	// 64 large bodies does not fit, and a swap at that moment is one more reason that it does not.
-	proxyMemory = "1g"
-
 	proxyLogDir = "/var/log/ccodolo"
 )
 
@@ -384,4 +333,18 @@ func addrRunArgs(id, image, holder string, addrs []string) []string {
 		"--read-only", "--memory", holderMemory, "--pids-limit", "64",
 		"--entrypoint", helperEntrypoint, image, "addr")
 	return append(args, addrs...)
+}
+
+// ProxyMemory is the --memory value of the proxy sidecar, on both runtimes: the
+// [network] proxy_memory key, or else the memory that the formula gives for
+// [network] max_connections (conns, 0 for unset, which is proxymem.DefaultConns).
+// With neither key set it is proxymem.DefaultMiB. The sum and its parts are in
+// internal/proxymem, and the reader's version is in
+// docs/network.md#the-proxys-memory. It also returns the size in MiB.
+func ProxyMemory(configured string, conns int) (arg string, mib int64) {
+	if b, ok := config.MemoryBytes(configured); ok {
+		return configured, b / proxymem.MiB
+	}
+	d := proxymem.MiBFor(proxymem.Conns(conns))
+	return strconv.FormatInt(d, 10) + "m", d
 }
