@@ -336,7 +336,7 @@ func WatchEvents(ctx context.Context, fn func()) error {
 	}
 	sc := bufio.NewScanner(stdout)
 	for sc.Scan() {
-		if strings.HasPrefix(strings.TrimSpace(sc.Text()), containerNamePrefix) {
+		if isSessionName(sc.Text()) {
 			fn()
 		}
 	}

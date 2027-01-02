@@ -1,0 +1,7 @@
+[
+  {"id": "ccodolosc-git-cccc0003", "configuration": {"id": "ccodolosc-git-cccc0003", "labels": {"ccodolo.role": "git-gateway"}, "image": {"reference": "x"}},
+   "status": {"state": "running", "startedDate": "2026-12-27T11:00:05Z",
+     "networks": [{"network": "ccodolosc-net-cccc0003", "hostname": "ccodolosc-git-cccc0003", "ipv4Address": "192.168.67.2/24", "ipv4Gateway": "192.168.67.1"}]}},
+  {"id": "ccodolo-demo-src-202612270900", "configuration": {"id": "ccodolo-demo-src-202612270900", "labels": {"ccodolo.project": "demo"}, "image": {"reference": "y"}},
+   "status": {"state": "stopped", "networks": []}}
+]

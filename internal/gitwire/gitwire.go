@@ -4,6 +4,8 @@
 // host side can build the document without the SSH server.
 package gitwire
 
+import "encoding/json"
+
 // Version is the interface version. The gateway image carries it in the label
 // ccodolo.interface, and both sides refuse a document or a reply with another.
 const Version = 1
@@ -84,4 +86,60 @@ type LoadReply struct {
 	HostKey string `json:"host_key"`
 	// SigningKey is the public key that signs, empty when Sign is false.
 	SigningKey string `json:"signing_key,omitempty"`
+}
+
+// EncodeLoad returns the document that "load" reads, with the keys taken from
+// byte slices. A Go string cannot be cleared, so the launch keeps the key as
+// bytes, builds the document here, sends it and clears both. req.PrivateKey and
+// req.SigningKey are ignored, and signingKey may be nil for none.
+//
+// The result holds the key, so it goes to the standard input of "load" and
+// nowhere else: never a file, argv or the environment. The caller clears it
+// after use.
+func EncodeLoad(req LoadRequest, privateKey, signingKey []byte) ([]byte, error) {
+	wire := struct {
+		Version    int             `json:"version"`
+		Token      string          `json:"token"`
+		PrivateKey json.RawMessage `json:"private_key"`
+		SigningKey json.RawMessage `json:"signing_key,omitempty"`
+		Sign       bool            `json:"sign"`
+		Email      string          `json:"email,omitempty"`
+		Hosts      []Host          `json:"hosts"`
+	}{
+		Version:    req.Version,
+		Token:      req.Token,
+		PrivateKey: quoteBytes(privateKey),
+		Sign:       req.Sign,
+		Email:      req.Email,
+		Hosts:      req.Hosts,
+	}
+	if len(signingKey) > 0 {
+		wire.SigningKey = quoteBytes(signingKey)
+	}
+	out, err := json.Marshal(wire)
+	clear(wire.PrivateKey)
+	clear(wire.SigningKey)
+	return out, err
+}
+
+// quoteBytes is b as a JSON string. A private key in PEM form is base64, dashes,
+// spaces and line feeds, and the line feeds are the only bytes to escape. Any
+// other byte that JSON needs escaped makes the document wrong, which the
+// gateway then refuses, so it is not allowed through.
+func quoteBytes(b []byte) json.RawMessage {
+	out := make([]byte, 0, len(b)+len(b)/32+2)
+	out = append(out, '"')
+	for _, c := range b {
+		switch {
+		case c == '\n':
+			out = append(out, '\\', 'n')
+		case c == '\r':
+			out = append(out, '\\', 'r')
+		case c < 0x20 || c == '"' || c == '\\' || c >= 0x7f:
+			out = append(out, '?') // not in a key: the gateway refuses it
+		default:
+			out = append(out, c)
+		}
+	}
+	return append(out, '"')
 }

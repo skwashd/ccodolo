@@ -20,11 +20,38 @@ import (
 // when the config does not set one.
 const defaultAppleMemory = "4g"
 
+// RunExtras is what a session with sidecars adds to the agent container's run
+// command. A nil *RunExtras adds nothing, and the argv is then what it was
+// before sidecars. It is a plain struct: the code that starts the sidecars
+// fills it in, and runArgs only reads it.
+type RunExtras struct {
+	// Network is the network the agent joins, with the sidecars.
+	Network string
+	// Env are NAME=value entries for -e. They are never secret: they go in
+	// argv, where ps shows them.
+	Env []string
+	// Secrets reach the container as a bare -e NAME each, with the value in
+	// the environment of the CLI, exactly as the user's [secrets] do.
+	Secrets []secrets.Var
+}
+
 // Run launches a new container. secretVars are added to the environment
 // handed to the runtime CLI and reach the container through a bare
 // -e NAME each, so their values are never written to disk or put in argv.
 // The caller has already checked them with secrets.CheckConflicts.
 func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extraArgs []string, secretVars []secrets.Var) error {
+	return RunWith(rt, cfg, project, workdir, imageTag, extraArgs, secretVars, nil)
+}
+
+// RunWith is Run for a session with sidecars. extras is nil for none, and then
+// it is Run. Its secrets are handled as secretVars are, so they are never in
+// argv, a file or this process's environment. On Unix it does not return once
+// it has started the CLI, so the caller must have everything ready first. It
+// returns an error only when the CLI could not be started.
+func RunWith(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extraArgs []string, secretVars []secrets.Var, extras *RunExtras) error {
+	if extras != nil {
+		secretVars = append(slices.Clone(secretVars), extras.Secrets...)
+	}
 	a, err := agent.Parse(cfg.Agent)
 	if err != nil {
 		return err
@@ -41,7 +68,7 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 	containerWorkspace := WorkspacePath(project, workdir)
 	name := containerName(project, workdir, time.Now())
 
-	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, CPULimit(rt, cfg, os.Stderr), secrets.Names(secretVars), extraArgs)
+	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, CPULimit(rt, cfg, os.Stderr), secrets.Names(secretVars), extraArgs, extras)
 	if err != nil {
 		return err
 	}
@@ -252,6 +279,11 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 		if err := checkMountPath(rt, hostPath); err != nil {
 			return fmt.Errorf("volume host path %q: %w", v.Host, err)
 		}
+		if sidecarsInUse(cfg, projectPath) {
+			if err := checkSidecarMount(projectPath, hostPath, v.Host); err != nil {
+				return err
+			}
+		}
 		if err := checkMountPath(rt, v.Container); err != nil {
 			return fmt.Errorf("volume container path %q: %w", v.Container, err)
 		}
@@ -328,7 +360,8 @@ func passthroughArgs(cfg *config.Config) []string {
 // nondeterministic input). It still consults the filesystem for agent extra
 // file/dir mounts and the host environment for passthrough vars. secretNames
 // are names only: runArgs never sees a secret value, so it cannot put one
-// in argv.
+// in argv. extras is nil for a launch with no sidecar, which is the argv that
+// every launch had before sidecars.
 func runArgs(
 	rt Runtime,
 	cfg *config.Config,
@@ -337,6 +370,7 @@ func runArgs(
 	cpus int,
 	secretNames []string,
 	extraArgs []string,
+	extras *RunExtras,
 ) ([]string, error) {
 	args := []string{"run", "--rm", "-it"}
 
@@ -366,6 +400,11 @@ func runArgs(
 
 	// Labels identify the session to the dashboard (see sessions.go).
 	args = append(args, sessionLabelArgs(project, workdir, cfg.Agent, cfg.TmuxEnabled())...)
+
+	// A session with sidecars joins their network.
+	if extras != nil && extras.Network != "" {
+		args = append(args, "--network", extras.Network)
+	}
 
 	// Working directory.
 	args = append(args, "-w", containerWorkspace)
@@ -400,6 +439,11 @@ func runArgs(
 
 	// Config-defined environment variables.
 	args = append(args, environmentArgs(cfg)...)
+	if extras != nil {
+		for _, e := range extras.Env {
+			args = append(args, "-e", e)
+		}
+	}
 
 	// tmux = false: session.sh execs the agent directly, as before tmux.
 	if !cfg.TmuxEnabled() {
