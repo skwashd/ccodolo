@@ -87,6 +87,7 @@ and names the file.
 - `mcp`, `[mcp_servers]`: [MCP Servers](mcp-servers.md)
 - `plugins`: [Plugins](plugins.md)
 - `account_connectors`: [Account Connectors](account-connectors.md)
+- `[git]`: [Git Keys](git-keys.md)
 
 ## Merge Semantics (Global + Project)
 
@@ -114,6 +115,9 @@ and names the file.
 | Changing `command` or `url` | The project server starts afresh: nothing is inherited from the global entry, so a global credential is never sent to a different server. Restating the same `command` or `url` is not a change. |
 | A header or variable set in one field | Replaces the same name from any other global field of that server. For example, a project `env_headers` entry for `Authorization` replaces a global `bearer_token_env`, and a project `env` key replaces a global `env_vars` entry of the same name. |
 | `secrets` | Per provider key, global refs then project refs; a ref in both is fetched once. A project secret overrides a global secret of the same name. A project key with an empty list (`1password = []`) turns that provider off, including its global refs. |
+| `key`, `signing_key`, `name`, `email`, `sign`, `gateway_image`, `enabled` (in `[git]`) | Project overrides global. `enabled = false` in a project turns a global `[git]` off. See [Git Keys](git-keys.md). |
+| `hosts` (in `[git]`) | Union by host and port. For a host in both files, each field the project sets replaces the global one, and a field it leaves out keeps the global value. |
+| `push`, `fetch`, `public` (in a host) | The project value replaces the global one for that host. It is not a union, unlike `ports` and `mcp`. A repository that is still wanted has to be listed again. `push = []` means none. |
 
 ## Passthrough Env Vars
 

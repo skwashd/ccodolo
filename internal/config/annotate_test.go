@@ -28,6 +28,14 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		Environment:     map[string]string{"AWS_PROFILE": "dev", "REGION": "global"},
 		PassthroughVars: []string{"GITHUB_TOKEN"},
 		Secrets:         map[string]SecretRefs{"1password": {"global-ref", "shared-ref"}},
+		Git: &GitConfig{
+			Key: "op://Private/GitHub/private key", Name: "Global Name", Email: "global@example.com",
+			Sign: &tmuxOn, GatewayImage: "mirror.example.com/gateway",
+			Hosts: []GitHost{
+				{Host: "github.com", Push: []string{"me/app", "me/lib"}, Fetch: []string{"org/shared"}, Public: &tmuxOn},
+				{Host: "git.example.com", Port: 2222, HostKey: testHostKey},
+			},
+		},
 
 		MCP:               []string{"github", "shared"},
 		Plugins:           []string{"global-plugin"},
@@ -51,6 +59,13 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		Environment:     map[string]string{"REGION": "project", "has.dot": "x"},
 		PassthroughVars: []string{"GITHUB_TOKEN", "NPM_TOKEN"},
 		Secrets:         map[string]SecretRefs{"1password": {"shared-ref", "project-ref"}},
+		Git: &GitConfig{
+			Enabled: &tmuxOn, Name: "Project Name", SigningKey: "~/.ssh/sign", Sign: &tmuxOff,
+			Hosts: []GitHost{
+				{Host: "github.com", Push: []string{}, Public: &tmuxOff},
+				{Host: "gitlab.com", Fetch: []string{"grp/sub/repo"}},
+			},
+		},
 
 		MCP:               []string{"shared", "docs"},
 		Plugins:           []string{},
@@ -113,7 +128,7 @@ func TestWriteAnnotatedRoundTrip(t *testing.T) {
 	want.Build.CustomStepOrigins, want.Build.RootStepOrigins = nil, nil
 	want.EnvironmentOrigins, want.SecretOrigins = nil, nil
 	want.MCPOrigins, want.PluginOrigins, want.MCPServerOrigins = nil, nil, nil
-	want.ConnectorOrigins = nil
+	want.ConnectorOrigins, want.GitOrigins = nil, nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("round trip differs\n got: %+v\nwant: %+v\noutput:\n%s", got, want, b.String())
 	}
@@ -150,6 +165,23 @@ func TestWriteAnnotatedNotes(t *testing.T) {
 		`"has.dot" = "x"  # project`,
 		`  "global-ref",  # global`,
 		`  "shared-ref",  # project`,
+		`[git]`,
+		`key = "op://Private/GitHub/private key"  # global`,
+		`name = "Project Name"  # project (overrides global: "Global Name")`,
+		`email = "global@example.com"  # global`,
+		`signing_key = "~/.ssh/sign"  # project`,
+		`sign = false  # project (overrides global: true)`,
+		`enabled = true  # project`,
+		`gateway_image = "mirror.example.com/gateway"  # global`,
+		`[[git.hosts]]  # global and project`,
+		`push = []  # project (overrides global: ["me/app", "me/lib"])`,
+		`fetch = ["org/shared"]  # global`,
+		`public = false  # project (overrides global: true)`,
+		`[[git.hosts]]  # global`,
+		`port = 2222  # global`,
+		`host_key = "` + testHostKey + `"  # global`,
+		`[[git.hosts]]  # project`,
+		`fetch = ["grp/sub/repo"]  # project`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)

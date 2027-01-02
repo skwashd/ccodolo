@@ -22,6 +22,7 @@ ccodolo/
 │   ├── dashboard.go                 # dashboard subcommand; deprecated --dashboard flag warning
 │   ├── connectorlookup.go           # dockerLookup seam, lookupFor (per-agent lookup), prepareLookup (checks, image build) and lookupRun.run (lookup, parse, save the table)
 │   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
+│   ├── git.go                       # checkGitReady: the stop for a launch with [git] on, until the git sidecar launches
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
 │   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
 │   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
@@ -40,6 +41,7 @@ ccodolo/
 │   │   ├── config.go                # TOML struct, Load/Save, merge, validate
 │   │   ├── config_test.go
 │   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
+│   │   ├── git.go                   # [git]: types, merge, validation, Access (repository rules)
 │   │   ├── ports.go                 # Port parsing, validation and merge
 │   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
 │   │   └── migrate_test.go

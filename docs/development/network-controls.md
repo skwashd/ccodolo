@@ -500,8 +500,30 @@ host_key = "ssh-ed25519 AAAA..."
   be listed. `public = true` adds any public repository.
 - **Push:** only the repositories in `push`. Setup suggests the current remote and
   you confirm it.
-- **Global and project:** a project's `push`, `fetch` and `public` for a host replace the
-  global ones. They are not a union, unlike `allow`. A repository that is still wanted has to be listed again.
+- **Global and project:** a host is its name and port. For a host in both files, each field
+  the project sets replaces the global one, and a field it leaves out keeps the global
+  value, as does a host it does not mention. A project's `push`, `fetch` and `public` are not
+  a union, unlike `allow`. A repository that is still wanted has to be listed again, and
+  `push = []` means none.
+- **Repository names** are compared by `config.NormalizeRepository`, with `config.KnownForge` saying which rule applies. Gateway and decision service call them and do not copy the rule. On github.com, gitlab.com, bitbucket.org and codeberg.org at port 22: drop one leading `/` and a trailing `.git`, and ignore ASCII case. On any other host, or another port: drop only a trailing `.git` and compare exactly. A request that is not a valid repository name is refused.
+- **Config is checked per file** by `config.ValidateGitFiles`, which `Load` and `dump` call before merging, because the merge folds a host that one file lists twice. Errors about `key` and `signing_key` never show the value.
+- **The rule for a repository** is one function, `(*GitConfig).Access`, used for SSH by the
+  gateway and for HTTPS by the decision service. A repository in `push` can be fetched and
+  pushed. One only in `fetch` can be fetched. Any other can be fetched only if the host
+  has `public = true` and the repository is public, which the caller checks. Nothing else
+  is allowed.
+- **Switches:** `key` is a 1Password reference or a path that is absolute or starts with
+  `~/`. `enabled = false` turns a global section off for one project. `signing_key` takes
+  the same forms, and `key` signs when it is not set. `sign` defaults to true.
+- **Checked when config loads:** `name` and `email` are required and cannot hold a newline,
+  `<` or `>`. A host is a plain name or IP address, and a `host_key` looks like
+  `<type> <base64>`. A repository is `owner/repository`, with more levels for GitLab groups,
+  and never has `..`, a wildcard, a leading `/` or a trailing `.git`. One file cannot list a
+  host and port twice. A section that is on with no `[[git.hosts]]` and `sign = false`
+  would do nothing, so it stops. A `host_key` that is missing for a host not in the list
+  of known forges is checked later, where that list is used.
+- **Until the launch is built,** a launch with `[git]` on stops with
+  "[git] is not ready in this version of ccodolo". `--build-only`, `--exec` and `dump` still work.
 - **Refused:** shells, other commands, port forwarding, agent forwarding and
   SFTP. Git LFS over SSH is refused as well at first, because it hands the agent an
   HTTPS token that skips the repository rules. LFS over HTTPS is not affected.

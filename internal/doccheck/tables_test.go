@@ -746,6 +746,33 @@ var mergeTable = []mergeRow{
 			t.Errorf("an empty project list should turn the provider off: %v", m.Secrets)
 		}
 	}},
+	{"`key`, `signing_key`, `name`, `email`, `sign`, `gateway_image`, `enabled` (in `[git]`)", "Project overrides global", func(t *testing.T) {
+		g := config.Config{Git: &config.GitConfig{Key: "g", SigningKey: "g", Name: "g", Email: "g", Sign: bp(true), GatewayImage: "g", Enabled: bp(true)}}
+		p := config.Config{Git: &config.GitConfig{Key: "p", SigningKey: "p", Name: "p", Email: "p", Sign: bp(false), GatewayImage: "p", Enabled: bp(false)}}
+		m := config.Merge(&g, &p).Git
+		expect(t, "overridden", [6]string{m.Key, m.SigningKey, m.Name, m.Email, m.GatewayImage, fmt.Sprint(*m.Sign, *m.Enabled)}, [6]string{"p", "p", "p", "p", "p", "false false"})
+		m = config.Merge(&g, &config.Config{Git: &config.GitConfig{Name: "p"}}).Git
+		expect(t, "kept", [3]string{m.Key, m.Email, m.Name}, [3]string{"g", "g", "p"})
+	}},
+	{"`hosts` (in `[git]`)", "Union by host and port. For a host in both files, each field the project sets replaces the global one", func(t *testing.T) {
+		g := config.Config{Git: &config.GitConfig{Hosts: []config.GitHost{{Host: "a.example.com", HostKey: "g"}, {Host: "b.example.com", Port: 2222}}}}
+		p := config.Config{Git: &config.GitConfig{Hosts: []config.GitHost{{Host: "a.example.com", Push: []string{"p/r"}}, {Host: "b.example.com"}, {Host: "c.example.com"}}}}
+		hosts := config.Merge(&g, &p).Git.Hosts
+		expect(t, "count", len(hosts), 4)
+		expect(t, "host in both keeps the global host_key", [2]string{hosts[0].HostKey, hosts[0].Push[0]}, [2]string{"g", "p/r"})
+		expect(t, "another port is another host", [2]int{hosts[1].Port, hosts[2].Port}, [2]int{2222, 0})
+	}},
+	{"`push`, `fetch`, `public` (in a host)", "The project value replaces the global one for that host. It is not a union", func(t *testing.T) {
+		host := func(push, fetch []string, public *bool) *config.Config {
+			return &config.Config{Git: &config.GitConfig{Hosts: []config.GitHost{{Host: "github.com", Push: push, Fetch: fetch, Public: public}}}}
+		}
+		h := config.Merge(host([]string{"a/b"}, []string{"a/c"}, bp(true)), host([]string{"x/y"}, nil, bp(false))).Git.Hosts[0]
+		expect(t, "push replaced", h.Push, []string{"x/y"})
+		expect(t, "fetch kept", h.Fetch, []string{"a/c"})
+		expect(t, "public replaced", *h.Public, false)
+		h = config.Merge(host([]string{"a/b"}, nil, nil), host([]string{}, nil, nil)).Git.Hosts[0]
+		expect(t, "empty list means none", h.Push, []string{})
+	}},
 }
 
 // The merge table of the docs has the code table's rows, in order, with the

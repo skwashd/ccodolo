@@ -1,0 +1,173 @@
+# Git Keys
+
+> **Not ready.** This page describes a feature that ccodolo reads and checks but
+> does not run yet. A launch with `[git]` turned on stops with
+> `[git] is not ready in this version of ccodolo`. `--build-only`, `--exec` and
+> `ccodolo dump` still work. Nothing here limits the agent today.
+
+`[git]` is for an agent that has to push to a forge or sign its commits with your
+SSH key, without holding the key. The plan is a small sidecar container, the
+git gateway, that keeps the key and lets the agent fetch and push only the
+repositories you list. The design is in
+[Network Controls and Git Keys](development/network-controls.md#git-over-ssh).
+
+What works today is the config: ccodolo reads `[git]`, merges the global and
+project files, checks it, saves it and prints it with `ccodolo dump`. The tests
+cover that. They do not cover a launch, a key, a gateway or a forge.
+
+## Turning It On
+
+`key` is the switch. A `[git]` section with no `key` is off.
+
+```toml
+[git]
+key = "op://Private/GitHub/private key"
+name = "Dave Example"
+email = "dave@example.com"
+sign = true
+
+[[git.hosts]]
+host = "github.com"
+push = ["skwashd/ccodolo"]
+fetch = ["skwashd/shared-library"]
+public = false
+
+[[git.hosts]]
+host = "git.example.com"
+port = 2222
+host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExampleE"
+```
+
+A switch in the global file applies to every project. A project leaves with
+`enabled = false` in its own `[git]` section:
+
+```toml
+[git]
+enabled = false
+```
+
+Any other `[git]` setting without a `key` in the merged config stops ccodolo
+with a message, so nobody thinks they are protected when they are not. The one
+exception is `gateway_image`, which turns nothing on. A company can set it once
+in the global file without changing any project.
+
+```toml
+# ~/.ccodolo/ccodolo.toml
+[git]
+gateway_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-git-gateway"
+```
+
+## Keys
+
+| Key | Meaning |
+|-----|---------|
+| `enabled` | Only `false` is useful. It turns a global `[git]` off for one project. |
+| `key` | The SSH key. An `op://...` reference to 1Password, or a path that is absolute or starts with `~/`. **This turns `[git]` on.** |
+| `signing_key` | A second key for signing, in the same forms. Optional. `key` signs when this is not set. |
+| `name`, `email` | The identity on the agent's commits. Both are required when `[git]` is on. They cannot hold a newline, `<` or `>`. |
+| `sign` | Sign commits. The default is `true`. |
+| `gateway_image` | Where to get the gateway image, for example an internal mirror. An image reference with an optional tag or digest. It cannot have a space or start with `-`. |
+| `[[git.hosts]]` | The forges the agent may reach, one table for each. See the next table. |
+
+Each `[[git.hosts]]` table takes these keys:
+
+| Key | Meaning |
+|-----|---------|
+| `host` | A plain host name or IP address. No scheme, user, port or path. A name whose last part is a number, or that has a part starting with `0x`, is refused, because a resolver can read it as an address. |
+| `port` | The SSH port. The default is 22. A host name with another port is a different host. |
+| `host_key` | The forge's public host key, as `<type> <base64>`, for example from `ssh-keyscan`. |
+| `push` | Repositories the agent may fetch from and push to. Push includes fetch. |
+| `fetch` | Repositories the agent may fetch from, and not push to. |
+| `public` | `true` also lets the agent fetch any public repository on this host. The default is `false`. |
+
+A repository is `owner/repository`, or `group/subgroup/repository` on GitLab.
+ccodolo refuses `..`, wildcards, a leading `/` and a trailing `.git`. List each
+repository by name.
+
+An error about `key` or `signing_key` never shows the value, in case it is a private key.
+
+ccodolo stops with a message that names the key and the fix when:
+
+- a `[git]` setting other than `gateway_image` and `enabled` has no `key`;
+- `name` or `email` is missing, or has a newline, `<` or `>`;
+- a `host` is not a plain host name or IP address;
+- `gateway_image` is not an image reference;
+- a `push` or `fetch` entry is not a repository name in the form above;
+- a `host_key` is not `<type> <base64>`;
+- one file lists the same host and port twice. ccodolo checks each file on its own, because merging would hide it;
+- `[git]` is on, with no `[[git.hosts]]` and `sign = false`, because it would do nothing.
+
+A host key for an unknown forge is checked at launch, in a later release.
+
+## What the Agent Can Do With a Repository
+
+One rule decides, for SSH now and for HTTPS later:
+
+| Repository | Fetch | Push |
+|------------|-------|------|
+| In `push` | Yes | Yes |
+| Only in `fetch` | Yes | No |
+| Any other, with `public = true` | Only if it is public | No |
+| Any other | No | No |
+
+One key often covers several clients, so being able to read a repository is not
+enough. The agent can fetch only the repositories that are listed.
+
+On `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` on port 22, a name ignores upper and lower case, a leading `/` and a trailing `.git`. On any other host, and on those hosts with another port, only a trailing `.git` is ignored and case matters, because `Team/App` can be a different repository from `team/app` on a self hosted server. A repository name that is not valid, such as `acme/public/../private`, is refused even with `public = true`.
+
+Private submodules and private dependencies that git fetches count as
+repositories too. List each one in `fetch`, or the agent cannot fetch it.
+
+## Push and Fetch in Both Files
+
+`push`, `fetch` and `public` for a host are not a union, unlike `ports` and
+`mcp`. When a project sets one for a host, its value replaces the global one for
+that host. A field the project leaves out keeps the global value. So does a host
+the project does not mention.
+
+A repository that is still wanted has to be listed again. For example:
+
+```toml
+# ~/.ccodolo/ccodolo.toml
+[git]
+key = "~/.ssh/id_ed25519"
+name = "Dave Example"
+email = "dave@example.com"
+
+[[git.hosts]]
+host = "github.com"
+push = ["acme/tools", "acme/docs"]
+fetch = ["acme/shared-library"]
+
+# ~/.ccodolo/projects/website/ccodolo.toml
+[[git.hosts]]
+host = "github.com"
+push = ["acme/website"]
+```
+
+For the `website` project the result is:
+
+```text
+[[git.hosts]]  # global and project
+host = "github.com"
+push = ["acme/website"]  # project (overrides global: ["acme/tools", "acme/docs"])
+fetch = ["acme/shared-library"]  # global
+```
+
+The project can push to `acme/website` and fetch `acme/shared-library`. It
+cannot push to `acme/tools` or `acme/docs`, and cannot fetch them either. To keep
+them, the project's list must be `["acme/website", "acme/tools", "acme/docs"]`.
+`push = []` means none.
+
+## Seeing Where a Value Came From
+
+`ccodolo dump --project <name>` prints the merged config. Each `[git]` value
+and each host says which file it came from, and shows the global value that a
+project replaced. A host that came from the global file shows as `global`, so
+you can see what a project inherits without reading both files. A launch will
+list the same hosts once launching is built.
+
+## Not in This Version
+
+Reading the key, starting the gateway, signing, and a setup screen are not
+built. A launch with `[git]` on stops until they are.

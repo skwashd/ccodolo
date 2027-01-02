@@ -46,6 +46,7 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writeEnvironment(&b, global.Environment, merged)
 	writeSecrets(&b, global.Secrets, merged)
 	writeMCPServers(&b, global.MCPServers, project.MCPServers, merged)
+	writeGit(&b, global, project, merged)
 
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -460,4 +461,95 @@ func quote(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// writeGit writes the merged [git] section, then each host as a [[git.hosts]]
+// table, with the file each value came from. A value that a project set over
+// a global one shows the old value. A project list replaces the global list,
+// so the note shows the whole list it replaced.
+func writeGit(b *strings.Builder, global, project, merged *Config) {
+	g := merged.Git
+	if g == nil {
+		return
+	}
+	var gg, pg GitConfig
+	if global.Git != nil {
+		gg = *global.Git
+	}
+	if project.Git != nil {
+		pg = *project.Git
+	}
+	b.WriteString("\n[git]\n")
+
+	str := func(key, value, globalValue string) {
+		if value == "" {
+			return
+		}
+		origin := merged.GitOrigin(key)
+		writeLine(b, "", key+" = "+quote(value), overrideNote(origin, origin == OriginProject && globalValue != "", quote(globalValue)))
+	}
+	flag := func(key string, value, globalValue *bool) {
+		if value == nil {
+			return
+		}
+		origin := merged.GitOrigin(key)
+		prev := ""
+		if globalValue != nil {
+			prev = fmt.Sprint(*globalValue)
+		}
+		writeLine(b, "", key+" = "+fmt.Sprint(*value), overrideNote(origin, origin == OriginProject && globalValue != nil, prev))
+	}
+	flag("enabled", g.Enabled, gg.Enabled)
+	str("key", g.Key, gg.Key)
+	str("signing_key", g.SigningKey, gg.SigningKey)
+	str("name", g.Name, gg.Name)
+	str("email", g.Email, gg.Email)
+	flag("sign", g.Sign, gg.Sign)
+	str("gateway_image", g.GatewayImage, gg.GatewayImage)
+
+	find := func(hosts []GitHost, h GitHost) (GitHost, bool) {
+		for _, x := range hosts {
+			if gitHostKey(x) == gitHostKey(h) {
+				return x, true
+			}
+		}
+		return GitHost{}, false
+	}
+	for i, h := range g.Hosts {
+		gh, inGlobal := find(gg.Hosts, h)
+		_, inProject := find(pg.Hosts, h)
+		note := string(merged.GitHostOrigin(i, "host"))
+		if inGlobal && inProject {
+			note = "global and project"
+		}
+		b.WriteString("\n")
+		writeLine(b, "", "[[git.hosts]]", note)
+		writeLine(b, "", "host = "+quote(h.Host), "")
+		if h.Port != 0 {
+			origin := merged.GitHostOrigin(i, "port")
+			writeLine(b, "", "port = "+strconv.Itoa(h.Port), overrideNote(origin, origin == OriginProject && gh.Port != 0, strconv.Itoa(gh.Port)))
+		}
+		if h.HostKey != "" {
+			origin := merged.GitHostOrigin(i, "host_key")
+			writeLine(b, "", "host_key = "+quote(h.HostKey), overrideNote(origin, origin == OriginProject && gh.HostKey != "", quote(gh.HostKey)))
+		}
+		list := func(key string, value, globalValue []string) {
+			if value == nil {
+				return
+			}
+			origin := merged.GitHostOrigin(i, key)
+			prev := "[" + quoteList(globalValue) + "]"
+			writeLine(b, "", key+" = ["+quoteList(value)+"]", overrideNote(origin, origin == OriginProject && globalValue != nil, prev))
+		}
+		list("push", h.Push, gh.Push)
+		list("fetch", h.Fetch, gh.Fetch)
+		if h.Public != nil {
+			origin := merged.GitHostOrigin(i, "public")
+			prev := ""
+			if gh.Public != nil {
+				prev = fmt.Sprint(*gh.Public)
+			}
+			writeLine(b, "", "public = "+fmt.Sprint(*h.Public), overrideNote(origin, origin == OriginProject && gh.Public != nil, prev))
+		}
+	}
 }

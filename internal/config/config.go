@@ -57,6 +57,10 @@ type Config struct {
 	// same as an absent key: see Merge.
 	Secrets map[string]SecretRefs `toml:"secrets,omitempty"`
 
+	// Git is the [git] section. Nil when a file has none, so a config
+	// without it is saved, dumped and launched as it always was.
+	Git *GitConfig `toml:"git,omitempty"`
+
 	// EnvironmentOrigins records which config file each Environment key
 	// came from, so a secret that clashes with one can name the file.
 	// Populated by Merge; never serialised. Read it through
@@ -80,6 +84,10 @@ type Config struct {
 	// ConnectorOrigins runs parallel to AccountConnectors.Names. Populated by
 	// Merge; never serialised. Read it through ConnectorOrigin.
 	ConnectorOrigins []StepOrigin `toml:"-"`
+
+	// GitOrigins records the file each [git] value came from. Populated by
+	// Merge; never serialised. Read it through GitOrigin and GitHostOrigin.
+	GitOrigins *GitOrigins `toml:"-"`
 }
 
 // SecretProviderNames returns every secrets provider name that may appear
@@ -380,6 +388,11 @@ func Load(projectPath string) (*Config, error) {
 		}
 	}
 
+	// Merge folds a host that one file lists twice, so each file is
+	// checked on its own first.
+	if err := ValidateGitFiles(global, project); err != nil {
+		return nil, err
+	}
 	merged := Merge(global, project)
 	return merged, nil
 }
@@ -469,6 +482,7 @@ func Save(cfg *Config, path string) error {
 // - passthrough_vars: union (deduplicated, preserves order; global entries first)
 // - secrets: per provider, global refs then project refs (a ref in both kept once; an empty project list turns the provider off)
 // - mcp, plugins, account_connectors, mcp_servers: see mergeLists and mergeServer in mcp.go
+// - git: see mergeGit in git.go
 //
 // Merge copies what it keeps from its inputs and changes neither.
 func Merge(global, project *Config) *Config {
@@ -629,6 +643,8 @@ func Merge(global, project *Config) *Config {
 
 	result.MCPServers, result.MCPServerOrigins = mergeServers(global.MCPServers, project.MCPServers)
 
+	result.Git, result.GitOrigins = mergeGit(global.Git, project.Git)
+
 	return result
 }
 
@@ -712,6 +728,10 @@ func Validate(cfg *Config) error {
 			}
 			seenRefs[ref] = true
 		}
+	}
+
+	if err := validateGit(cfg.Git); err != nil {
+		return err
 	}
 
 	return validateMCP(cfg)

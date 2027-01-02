@@ -408,6 +408,14 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		return dockerExec(rt, flagProject, workdir)
 	}
 
+	// A launch that [git] would change stops here, before anything is planned
+	// or built. --build-only starts no container, so it is not stopped.
+	if !flagBuildOnly {
+		if err := checkGitReady(cfg); err != nil {
+			return err
+		}
+	}
+
 	// Work out the mcp, plugins and account_connectors launch before the
 	// slow image build, so every error it can raise comes first. This is
 	// after the last config.Save: what it adds (variables, mounts) goes to a
