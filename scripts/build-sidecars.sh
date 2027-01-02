@@ -37,6 +37,7 @@ esac
 out_name() {
   case "$1" in
     sidecar/agent-helper) echo ccodolo-agent ;;
+    sidecar/git-gateway) echo ccodolo-git-gateway ;;
     *) basename "$1" ;;
   esac
 }
@@ -48,6 +49,9 @@ build_image() {
   shift 2
   local ctx pkg
   ctx=$(mktemp -d)
+  # An image built from scratch has no directories. This empty one, mode 0700,
+  # is what a Dockerfile copies to make /run/ccodolo for the control socket.
+  mkdir -m 0700 "$ctx/run-ccodolo"
   for pkg in "$@"; do
     (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags "-s -w" -o "$ctx/$(out_name "$pkg")" "./$pkg")
   done

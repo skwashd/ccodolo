@@ -547,14 +547,14 @@ func TestKeyErrorsNeverShowTheValue(t *testing.T) {
 }
 
 func TestNumericHostNamesRefused(t *testing.T) {
-	for _, host := range []string{"127.1", "2130706433", "0x7f.1", "0x7f000001", "example.0x1.com", "host.123", "10.1.2", "1"} {
+	for _, host := range []string{"127.1", "2130706433", "0x7f.1", "0x7f000001", "017700000001", "host.123", "10.1.2", "1"} {
 		g := gitOn()
 		g.Hosts = []GitHost{{Host: host}}
 		if err := ValidateMerged(&Config{Git: g}); err == nil || !strings.Contains(err.Error(), "can be read as an address") {
 			t.Errorf("host %q: error = %v", host, err)
 		}
 	}
-	for _, host := range []string{"10.0.0.5", "::1", "github.com", "a1.example.com", "123.example.com", "x0x.example.com"} {
+	for _, host := range []string{"10.0.0.5", "::1", "github.com", "a1.example.com", "123.example.com", "x0x.example.com", "example.0x1.com", "api.0x.org", "0xacme.example.com", "host.123x"} {
 		g := gitOn()
 		g.Hosts = []GitHost{{Host: host}}
 		if err := ValidateMerged(&Config{Git: g}); err != nil {

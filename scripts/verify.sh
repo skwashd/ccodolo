@@ -192,6 +192,28 @@ mode_agents() {
   not_run "agents/antigravity" "Antigravity is not pinned and needs a login: its mcp_config.json was checked with 'antigravity mcp list' (no login), but not the cover, which needs a session. Steps: sign in, set mcp = [] in a project, put a server in the repository's .agents/mcp_config.json, run /mcp in the session"
 }
 
+# gateway_image_checks: the development gateway image has the interface label,
+# runs as a user that is not root, starts and stops when it is given no
+# settings, still exports ccodolo-agent the way a launch asks, and has the
+# socket directory.
+gateway_image_checks() {
+  local img=ccodolo-git-gateway:dev
+  check "container/gateway image has the interface label" \
+    bash -c "test \"\$(docker image inspect -f '{{index .Config.Labels \"ccodolo.interface\"}}' $img)\" = 1"
+  check "container/gateway image runs as a user that is not root" \
+    bash -c "u=\$(docker image inspect -f '{{.Config.User}}' $img); [ -n \"\$u\" ] && [ \"\${u%%:*}\" != root ] && [ \"\${u%%:*}\" != 0 ]"
+  if limit 30 docker run --rm "$img" -load-wait 1s >"$LOG" 2>&1; then
+    fail "container/gateway serve stops when it gets no settings" "it exited 0"
+  elif grep -q 'no settings arrived' "$LOG"; then
+    pass "container/gateway serve stops when it gets no settings"
+  else
+    fail "container/gateway serve stops when it gets no settings" "unexpected output"
+    tail -n 10 "$LOG" | sed 's/^/        /'
+  fi
+  check "container/gateway image exports ccodolo-agent as a launch asks" \
+    bash -c "docker run --rm --cap-drop ALL --pull never --network none --security-opt no-new-privileges --read-only --entrypoint /ccodolo-agent $img export | head -c 4 | grep -q ELF"
+}
+
 # sidecar_checks TMP: an image built with [git] on holds ccodolo-agent, the
 # lifeline holds a connection, session.sh is still PID 1, and docker stop is
 # still fast. It builds the development sidecar image first, which a
@@ -204,6 +226,7 @@ sidecar_checks() {
     return
   fi
   pass "container/sidecar images build"
+  gateway_image_checks
 
   # A project with [git] on. The key is never read: --build-only builds only.
   local home=$tmp/sidecar-home project=verify-sidecar

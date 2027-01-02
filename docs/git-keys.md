@@ -131,6 +131,10 @@ enough. The agent can fetch only the repositories that are listed.
 
 On `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` on port 22, a name ignores upper and lower case, a leading `/` and a trailing `.git`. On any other host, and on those hosts with another port, only a trailing `.git` is ignored and case matters, because `Team/App` can be a different repository from `team/app` on a self hosted server. A repository name that is not valid, such as `acme/public/../private`, is refused even with `public = true`.
 
+**URL forms on a host that is not one of those four.** Write the remote as `git@host:owner/repository`, or `[git@host:2222]:owner/repository` for a port. Do not use `ssh://git@host/owner/repository` or `ssh://git@host:2222/owner/repository`. Git sends a leading `/` for an `ssh://` URL, and on a plain `sshd` `/owner/repository` and `owner/repository` can be different repositories, so ccodolo refuses the name and the message says which form to use. On the four forges both forms work. A test pins what git sends for each form.
+
+**`public = true` is not instant.** ccodolo checks that a repository is public with a request that has no credential, and remembers a yes for ten minutes and a no for one minute. A repository that is made private stays fetchable with your key for up to ten minutes. The shipped gateway image has no certificate bundle yet, so the check cannot reach `https://` and `public = true` fetches nothing there: it fails closed. Until that changes, list the repositories you need in `fetch`.
+
 Private submodules and private dependencies that git fetches count as
 repositories too. List each one in `fetch`, or the agent cannot fetch it.
 

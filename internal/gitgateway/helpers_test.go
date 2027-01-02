@@ -356,3 +356,10 @@ func shippedLine(t *testing.T, host string) string {
 	}
 	return authorizedLine(keys[host][0])
 }
+
+func execGit(t testing.TB, dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = plainGitEnv(t)
+	return cmd
+}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +21,7 @@ var userRegexp = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // runExec decides one command and, if it is allowed, runs it at the forge.
 // It tells the client what happened and sends the exit status.
-func (g *Gateway) runExec(ch ssh.Channel, user string, t target, command, proto string) {
+func (g *Gateway) runExec(ch ssh.Channel, user string, t target, command, proto string, gone <-chan struct{}) {
 	refuse := func(e Entry, msg string) {
 		e.Result, e.Reason = ResultRefused, firstNonEmpty(e.Reason, "not allowed")
 		g.log.write(e)
@@ -58,6 +59,14 @@ func (g *Gateway) runExec(ch ssh.Channel, user string, t target, command, proto 
 	known := gitrules.KnownForge(rule.Address())
 	repo := gitrules.NormalizeRepository(known, cmd.Path)
 	if gitrules.CheckRepository(repo) != "" {
+		if !known && strings.HasPrefix(cmd.Path, "/") {
+			// ssh:// URLs send a leading /, which on a plain sshd is a
+			// different repository from the one without it.
+			entry.Reason = "leading / on a host that is not a known forge"
+			refuse(entry, fmt.Sprintf("ccodolo: a path that starts with / is not allowed on %s, because it can be a different repository.\n"+
+				"Use git@%s:owner/repository, or [git@%s:PORT]:owner/repository for a port, and not an ssh:// URL.\n", rule.Name, rule.Name, rule.Name))
+			return
+		}
 		entry.Reason = "not a valid repository name"
 		refuse(entry, "ccodolo: that is not a repository name that can be allowed.\n")
 		return
@@ -122,7 +131,7 @@ func (g *Gateway) runExec(ch ssh.Channel, user string, t target, command, proto 
 
 	entry.Result = ResultAllowed
 	g.log.write(entry)
-	status := relay(ch, client, upstream, proto)
+	status := relay(ch, client, upstream, proto, gone)
 	sendExit(ch, status)
 }
 
@@ -178,7 +187,7 @@ func (g *Gateway) dialUpstream(rule *gitrules.Host, user string, pins []ssh.Publ
 // goes up, standard output and standard error come back, and a half close
 // goes both ways. Nothing is held in memory beyond one copy buffer, so a
 // large push or clone streams. It returns the exit status to give the client.
-func relay(ch ssh.Channel, client *ssh.Client, command, proto string) int {
+func relay(ch ssh.Channel, client *ssh.Client, command, proto string, gone <-chan struct{}) int {
 	sess, err := client.NewSession()
 	if err != nil {
 		_, _ = io.WriteString(ch.Stderr(), "ccodolo: could not start the command at the forge.\n")
@@ -206,8 +215,31 @@ func relay(ch ssh.Channel, client *ssh.Client, command, proto string) int {
 	}()
 	var out sync.WaitGroup
 	out.Add(2)
-	go func() { defer out.Done(); _, _ = io.Copy(ch, stdout) }()
-	go func() { defer out.Done(); _, _ = io.Copy(ch.Stderr(), stderr) }()
+	// When the client side fails, or its connection ends, close the forge
+	// session at once. Otherwise the forge stays stuck writing into a full
+	// window, Wait never returns, and the slot and the connection stay taken.
+	abort := func() { _ = sess.Close() }
+	go func() {
+		defer out.Done()
+		if _, err := io.Copy(ch, stdout); err != nil {
+			abort()
+		}
+	}()
+	go func() {
+		defer out.Done()
+		if _, err := io.Copy(ch.Stderr(), stderr); err != nil {
+			abort()
+		}
+	}()
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-gone:
+			abort()
+		case <-finished:
+		}
+	}()
 
 	werr := sess.Wait()
 	out.Wait()

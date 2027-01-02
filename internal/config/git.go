@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/skwashd/ccodolo/internal/gitrules"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
 
 // GitConfig is the [git] section: the SSH key the agent uses without holding
@@ -325,15 +326,7 @@ func validateGitHost(h GitHost) error {
 	}
 	if net.ParseIP(h.Host) == nil {
 		// A resolver reads 127.1, 2130706433 and 0x7f.1 as addresses.
-		labels := strings.Split(h.Host, ".")
-		last := labels[len(labels)-1]
-		numeric := strings.Trim(last, "0123456789") == ""
-		for _, l := range labels {
-			if strings.HasPrefix(strings.ToLower(l), "0x") {
-				numeric = true
-			}
-		}
-		if numeric {
+		if netpolicy.AddressLike(strings.ToLower(h.Host)) {
 			return fmt.Errorf("invalid [[git.hosts]] host %q: a host name whose last part is a number, or has a part that starts with 0x, can be read as an address. Write an IP address in full, such as 10.0.0.5", h.Host)
 		}
 	}

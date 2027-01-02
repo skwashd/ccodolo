@@ -92,6 +92,9 @@ func dumpConfig(w io.Writer, name string) error {
 	if err := config.ValidateGitFiles(global, project); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
+	if err := config.ValidateNetworkFiles(global, project); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
+	}
 	if err := config.ValidateMerged(cfg); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}

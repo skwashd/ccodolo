@@ -58,6 +58,30 @@ type Meta struct {
 	Entrypoint []string          // container ENTRYPOINT
 	ExtraEnv   map[string]string // extra env vars for the container
 	DependsOn  []string          // tool names auto-included (e.g. "nodejs" for npm agents)
+
+	// Network says which hosts the agent contacts, for [network]. See NetworkHosts.
+	Network NetworkHosts
+}
+
+// NetworkHosts are the hosts an agent contacts, for the network rules of
+// [network]. Only the hosts that were seen in a real session are listed.
+//
+// Observed is false for an agent that nobody has watched. Its lists are empty
+// then, and mean "not known", not "none": the launch must not treat it as an
+// agent that needs nothing. Task 15 of plans/network-and-git fills them in.
+type NetworkHosts struct {
+	Observed bool
+	// Always are the hosts the model and the login need. They are allowed
+	// whenever [network] is on.
+	Always []string
+	// Connectors are the hosts of the account connectors. They are allowed
+	// only when account_connectors allows a connector.
+	Connectors []string
+	// Undecided were contacted, and are refused until a session with each
+	// refused shows whether the agent still works. They are not allowed.
+	Undecided []string
+	// Never were contacted and are never allowed, such as telemetry.
+	Never []string
 }
 
 var registry = map[Agent]Meta{
@@ -79,6 +103,15 @@ var registry = map[Agent]Meta{
 		InstallCmd: `RUN npm install -g @anthropic-ai/claude-code@v2.1.358 && node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs" && "$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" --version`,
 		Entrypoint: []string{"claude", "--dangerously-skip-permissions"},
 		DependsOn:  []string{"nodejs"},
+		// Seen in a login and a short session on OrbStack: see "What an Agent
+		// Contacts" in docs/development/network-controls.md.
+		Network: NetworkHosts{
+			Observed:   true,
+			Always:     []string{"api.anthropic.com", "platform.claude.com"},
+			Connectors: []string{"mcp-proxy.anthropic.com"},
+			Undecided:  []string{"downloads.claude.ai", "raw.githubusercontent.com", "registry.npmjs.org"},
+			Never:      []string{"http-intake.logs.us5.datadoghq.com"},
+		},
 	},
 	Codex: {
 		// Codex and Copilot find their platform package (an optional dependency)

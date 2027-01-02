@@ -57,7 +57,7 @@ fails to start. `dump` prints each copy and marks the repeats as
 `default`. Each name in `mcp` and `plugins`, and each field of a
 server in `mcp_servers`, is marked the same way; see
 [MCP servers](mcp-servers.md). The `[git]` section, and each
-`[[git.hosts]]` entry, is marked the same way; see [Git Keys](git-keys.md). If the merged
+`[[git.hosts]]` entry, is marked the same way; see [Git Keys](git-keys.md). The `[network]` section and each entry in it are marked the same way; see [Network Controls](network.md). If the merged
 config is invalid, `dump` still prints it, then reports the error and exits
 with a nonzero status. A project that still has an old `ccodolo.config` must
 be migrated first (see [Migration from

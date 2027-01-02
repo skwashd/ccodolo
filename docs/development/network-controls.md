@@ -3,9 +3,8 @@
 A design for limiting where a container can connect, and for letting an agent
 push and sign with your SSH key without holding it.
 
-**Status: a proposal. Nothing here is built.** The work is broken into tasks in
-[plans/network-and-git](../../plans/network-and-git/README.md). The config blocks show keys that
-ccodolo does not read yet. [What Was Checked](#what-was-checked) says what has
+**Status: a proposal. Nothing here is enforced.** The config for `[git]` and `[network]` is read and checked: see [Entries and the Policy](#entries-and-the-policy). The work is broken into tasks in
+[plans/network-and-git](../../plans/network-and-git/README.md). [What Was Checked](#what-was-checked) says what has
 been tried.
 
 ## What the Spike Found
@@ -306,13 +305,69 @@ connectors still do not work. Do the same for every agent that has them.
 Each agent needs a list like this, from a real session, before its preset is
 written. Then test the agent with every "To decide" host refused.
 
+### Entries and the Policy
+
+Task 08 built the config and the rules. They are in `internal/config/network.go` and
+`internal/netpolicy`, which imports only the standard library and `golang.org/x/net`, so the
+proxy sidecar can use it.
+
+- **One reader for each list.** `netpolicy.ParseAllow`, `ParseDeny`, `ParseTCP` and
+  `ParseCredentialHost` read an entry. The decision service calls `netpolicy.NormalizeHost` on
+  the host of a request, then `Pattern.Matches` (`allow`, where no port means 443 and 80) or
+  `Pattern.MatchesDeny` (`deny`, where no port means every port). A wildcard matches a host at any
+  depth below it and never the domain itself.
+- **Names are compared in ASCII.** Lower case, no trailing dot, international names as punycode
+  through `golang.org/x/net/idna`. A name that a resolver can read as an address is not a name: `netpolicy.AddressLike`, which
+  `[[git.hosts]]` uses too. That is one to four parts that are each an `inet_aton` number
+  (`127.1`, `2130706433`, `0x7f.1`, `017700000001`), or a last part of all digits. A part that
+  merely starts with `0x`, as in `api.0x.org`, is a name.
+- **Wildcards.** A wildcard on a public suffix is refused through
+  `golang.org/x/net/publicsuffix`. That list does not hold `amazonaws.com`, so
+  `netpolicy.SharedHosting` adds the domains where anyone can publish. A wildcard on one of them,
+  or below one, is refused. An exact host is not.
+- **`deny` takes an IPv4 address.** Task 08 added this to the task file, so that a project can
+  remove a global `tcp` entry that has no name. `allow` still refuses an address.
+- **`deny` wins over everything the user did not write in `deny`, the agent's hosts and the
+  hosts of `mcp` included.** A user who denies `api.anthropic.com` gets it denied, and
+  `Build` adds a warning for the launch to print. Task 16 protects the user from a bad blocklist,
+  and does not touch the user's own `deny`.
+- **The policy.** `netpolicy.Build(Input)` is pure. `(*config.Config).NetworkInput()` fills the
+  `Input` from the merged config: the agent's hosts from `agent.Meta.Network`, and the remote
+  servers of `mcp` already resolved, with a local server adding nothing. The result is
+  `netpolicy.Policy`, JSON with `"version": 1`, sorted, with the reason for each host (`allow`,
+  `@npm`, `agent`, `mcp`) and the whole of `deny`. A `deny` that covers a rule removes it from
+  `allow` and `tcp`, and the whole of `deny` stays in the policy, so a `deny` of one port or of
+  part of a wildcard still takes effect. `Policy.Denied`, `Allowed`, `AllowedTCP` and `AllowsHost`
+  are the checks the decision service starts from.
+- **The hosts of an agent.** `agent.Meta.Network` has `Always`, `Connectors`, `Undecided`
+  and `Never`, and `Observed`. `Build` allows `Always`, and `Connectors` when a connector is on.
+  It denies, with the reason `agent` and whatever `unknown` is, `Never`, `Connectors` when no
+  connector is on, and `Undecided`. The user's own `allow` or `mcp` host wins for `Undecided`,
+  so `@npm` still allows `registry.npmjs.org`. It does not win for `Never`: the host stays
+  denied and `Build` warns. Only Claude Code has them. The other five have `Observed = false`
+  and no hosts, and `Build` warns that nothing is allowed for them. Task 15 fills them in.
+- **A project removes a credential** with an empty list, in `mergeNetwork`, as `push = []` does
+  for a git host. `NetworkOrigins.RemovedCredentials` keeps what it removed, for `dump`.
+- **A URL in an MCP server that gives no host** is a warning from `Build` and never an error, so
+  that `--exec`, `--build-only` and the MCP screen do not stop. `ValidateMerged` runs `Build`
+  whenever the section is on.
+- **Errors never repeat a value that is not host shaped**: `netpolicy.shown`. The judge URL has no
+  user, query or fragment, and `dump` prints a marker for one that has.
+- **Credential hosts** must be covered by the policy after `deny`: that is checked in
+  `ValidateMerged`, with the same `Build`.
+- **The stop.** `cmd/network.go` has `checkNetworkReady`, beside `checkGitReady`. The check that
+  each credential has a value, `config.CheckCredentialValues`, takes names and a lookup, and
+  returns names. It is not called yet, because secrets are fetched after the stop. The launch that
+  starts the proxy calls it.
+
 ### Merging Global and Project Config
 
 | Key | Strategy |
 |-----|----------|
 | `allow`, `tcp`, `deny` | Union. `deny` always wins. |
 | `credentials` | By name. The project's hosts replace the global ones. |
-| `unknown`, `purpose`, `judge` | Project overrides global |
+| `unknown`, `purpose`, `proxy_image`, `allow_runtime_socket`, `enabled` | Project overrides global |
+| `judge` | Project overrides global, `url` and `threshold` each on their own |
 
 Nothing in the repository is read for this. A repository cannot widen its own
 sandbox.
@@ -510,7 +565,7 @@ host_key = "ssh-ed25519 AAAA..."
 
 - **Fetch:** only the repositories in `push` and `fetch`. One key often covers several clients,
   so being able to read a repository is not enough. Private submodules and dependencies have to
-  be listed. `public = true` adds any public repository.
+  be listed. `public = true` adds any public repository. The check for "public" is remembered for ten minutes (a no for one), so a repository made private can still be fetched with your key for up to ten minutes. The gateway image has no CA bundle at first, which makes the check fail closed. That choice avoids a base image that is not pinned. Add a pinned stage that copies `/etc/ssl/certs/ca-certificates.crt` when the Dependabot `docker` ecosystem is set up (task 07).
 - **Push:** only the repositories in `push`. Setup suggests the current remote and
   you confirm it.
 - **Global and project:** a host is its name and port. For a host in both files, each field
@@ -659,6 +714,7 @@ memory.
 
 ## The Sidecars Are Targets
 
+- **The lifeline port has no token.** The first connection to port 7000 is the lifeline. The helper makes it at container start, before any agent code runs, and the proxy shares that code. The agent already holds the session token, so a token on this port would not keep it out. Anything on the session network that connected first could hold the gateway open, or end it by closing. Ending it only removes access: it fails closed. A second connection is closed at once.
 - The CA key, the config, the audit log and the values in `[network.credentials]` are never in
   the agent container.
 - Each sidecar gets only its own secrets. The proxy never has the SSH key, and the

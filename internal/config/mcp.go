@@ -353,7 +353,10 @@ func ValidateMerged(cfg *Config) error {
 			return fmt.Errorf("mcp names %q, which is not defined under [mcp_servers] (defined: %s; %s needs no entry)", name, defined, GitHubMCPServer)
 		}
 	}
-	return validateGitMerged(cfg.Git)
+	if err := validateGitMerged(cfg.Git); err != nil {
+		return err
+	}
+	return validateNetworkMerged(cfg)
 }
 
 // validateMCP is the part of Validate for the new keys. It holds only checks

@@ -24,6 +24,7 @@ ccodolo/
 │   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
 │   ├── git.go                       # checkGitReady: the stop for a launch with [git] on, until the git sidecar launches
 │   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
+│   ├── network.go                   # checkNetworkReady: the stop for a launch with [network] on, until the proxy sidecar launches
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
 │   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
 │   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
@@ -43,6 +44,7 @@ ccodolo/
 │   │   ├── config_test.go
 │   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
 │   │   ├── git.go                   # [git]: types, merge, validation, Access (repository rules)
+│   │   ├── network.go               # [network]: types, merge, validation, the Input for netpolicy.Build, credential value check
 │   │   ├── ports.go                 # Port parsing, validation and merge
 │   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
 │   │   └── migrate_test.go
@@ -108,6 +110,11 @@ ccodolo/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
 │   │   ├── copy_test.go
 │   │   └── replace.go               # BackupAndReplace: .bak.<UTC time> beside the file, atomic write
+│   ├── netpolicy/                  # The rules of [network]: entries, presets, the Policy for the proxy sidecar. Imports nothing heavy
+│   │   ├── entry.go                 # ParseAllow, ParseDeny, ParseTCP, NormalizeHost, AddressLike, Pattern matching
+│   │   ├── presets.go               # @github, @npm and the rest, each host with how it was found
+│   │   ├── policy.go                # Input, Build, Policy (the JSON wire format), Denied, Allowed
+│   │   └── testdata/                # Golden policies: each agent, with and without connectors
 │   ├── project/
 │   │   ├── project.go               # Dir creation, template copying
 │   │   ├── project_test.go

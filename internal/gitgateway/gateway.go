@@ -202,7 +202,9 @@ func (g *Gateway) Run(ctx context.Context, ln net.Listener) error {
 	go func() { ctlErr <- ctlsock.Serve(ctx, ln, g.Load) }()
 	select {
 	case err := <-ctlErr:
-		if err != nil && ctx.Err() == nil {
+		// Any error ends the gateway, the context's included: Run would
+		// otherwise wait for a done that nothing closes.
+		if err != nil {
 			g.finish(err)
 		}
 	case <-g.done:
@@ -274,6 +276,12 @@ func (g *Gateway) Load(doc []byte) (any, error) {
 
 // acceptLifeline holds the first connection and refuses any other. The
 // gateway stops when the held one closes.
+//
+// There is no token on this port on purpose: see "The Sidecars Are Targets" in
+// docs/development/network-controls.md. The connection is made at container
+// start, before any agent code runs, and the agent holds the session token
+// already, so a token here would not keep it out. Whoever connected first could
+// end the gateway, which only ever removes access.
 func (g *Gateway) acceptLifeline(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
@@ -474,7 +482,9 @@ func (g *Gateway) session(nc ssh.NewChannel, sconn *ssh.ServerConn, t target) {
 					reply(r, false)
 				}
 			}()
-			g.runExec(ch, sconn.User(), t, p.Command, proto)
+			gone := make(chan struct{})
+			go func() { _ = sconn.Wait(); close(gone) }()
+			g.runExec(ch, sconn.User(), t, p.Command, proto, gone)
 			return
 		case "shell", "subsystem", "pty-req", "x11-req", "auth-agent-req@openssh.com":
 			g.log.write(Entry{Action: "session", Result: ResultRefused, Reason: "only git fetch and push are allowed"})

@@ -408,10 +408,14 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		return dockerExec(rt, flagProject, workdir)
 	}
 
-	// A launch that [git] would change stops here, before anything is planned
-	// or built. --build-only starts no container, so it is not stopped.
+	// A launch that [git] or [network] would change stops here, before
+	// anything is planned or built. --build-only starts no container, so it
+	// is not stopped.
 	if !flagBuildOnly {
 		if err := checkGitReady(cfg); err != nil {
+			return err
+		}
+		if err := checkNetworkReady(cfg); err != nil {
 			return err
 		}
 	}

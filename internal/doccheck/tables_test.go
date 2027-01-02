@@ -14,6 +14,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/agent"
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/extensions"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
 
 // docTable returns the rows of the first table of the page at path (from the
@@ -772,6 +773,44 @@ var mergeTable = []mergeRow{
 		expect(t, "public replaced", *h.Public, false)
 		h = config.Merge(host([]string{"a/b"}, nil, nil), host([]string{}, nil, nil)).Git.Hosts[0]
 		expect(t, "empty list means none", h.Push, []string{})
+	}},
+	{"`unknown`, `purpose`, `proxy_image`, `allow_runtime_socket`, `enabled` (in `[network]`)", "Project overrides global", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Unknown: "g", Purpose: "g", ProxyImage: "g", AllowRuntimeSocket: bp(true), Enabled: bp(true)}}
+		p := config.Config{Network: &config.NetworkConfig{Unknown: "p", Purpose: "p", ProxyImage: "p", AllowRuntimeSocket: bp(false), Enabled: bp(false)}}
+		m := config.Merge(&g, &p).Network
+		expect(t, "overridden", [5]string{m.Unknown, m.Purpose, m.ProxyImage, fmt.Sprint(*m.AllowRuntimeSocket), fmt.Sprint(*m.Enabled)}, [5]string{"p", "p", "p", "false", "false"})
+		m = config.Merge(&g, &config.Config{Network: &config.NetworkConfig{Purpose: "p"}}).Network
+		expect(t, "kept", [3]string{m.Unknown, m.ProxyImage, m.Purpose}, [3]string{"g", "g", "p"})
+	}},
+	{"`allow`, `tcp`, `deny` (in `[network]`)", "Union, global entries first", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Unknown: "deny", Allow: []string{"a.example.com"}, TCP: []string{"10.0.0.5:5432"}, Deny: []string{"d.example.com"}}}
+		p := config.Config{Network: &config.NetworkConfig{Allow: []string{"a.example.com", "b.example.com"}, TCP: []string{"db.example.com:5432"}, Deny: []string{"a.example.com"}}}
+		m := config.Merge(&g, &p).Network
+		expect(t, "allow", m.Allow, []string{"a.example.com", "b.example.com"})
+		expect(t, "tcp", m.TCP, []string{"10.0.0.5:5432", "db.example.com:5432"})
+		expect(t, "deny", m.Deny, []string{"d.example.com", "a.example.com"})
+		// deny wins: the policy of the merge has no a.example.com and no tcp entry for 10.0.0.5.
+		in, err := config.Merge(&g, &config.Config{Network: &config.NetworkConfig{Deny: []string{"a.example.com", "10.0.0.5"}}}).NetworkInput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol, err := netpolicy.Build(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expect(t, "deny wins", [3]bool{pol.AllowsHost("a.example.com"), pol.AllowedTCP("10.0.0.5", 5432), pol.Denied("a.example.com", 443)}, [3]bool{false, false, true})
+	}},
+	{"`credentials` (in `[network]`)", "By name", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Credentials: map[string][]string{"A": {"a.example.com", "b.example.com"}, "B": {"b.example.com"}}}}
+		p := config.Config{Network: &config.NetworkConfig{Credentials: map[string][]string{"A": {"c.example.com"}}}}
+		expect(t, "credentials", config.Merge(&g, &p).Network.Credentials, map[string][]string{"A": {"c.example.com"}, "B": {"b.example.com"}})
+	}},
+	{"`url`, `threshold` (in `[network.judge]`)", "Project overrides global, each on its own", func(t *testing.T) {
+		thr := func(f float64) *float64 { return &f }
+		g := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{URL: "http://g", Threshold: thr(0.5)}}}
+		p := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{Threshold: thr(1)}}}
+		j := config.Merge(&g, &p).Network.Judge
+		expect(t, "judge", [2]any{j.URL, *j.Threshold}, [2]any{"http://g", 1.0})
 	}},
 }
 

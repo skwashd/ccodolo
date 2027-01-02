@@ -49,6 +49,7 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	socket := fs.String("socket", gitwire.SocketPath, "control socket")
 	logDir := fs.String("log-dir", "", "write the log to DIR/git-gateway.log instead of standard output")
+	loadWait := fs.Duration("load-wait", 0, "how long to wait for settings, and then for the lifeline (default 2m)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -68,8 +69,10 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	gw := gitgateway.New(gitgateway.Options{
-		Log:    logw,
-		Public: &gitgateway.HTTPPublicChecker{},
+		Log:          logw,
+		Public:       &gitgateway.HTTPPublicChecker{},
+		LoadWait:     *loadWait,
+		LifelineWait: *loadWait,
 	})
 	err = gw.Run(ctx, ln)
 	if errors.Is(err, context.Canceled) {

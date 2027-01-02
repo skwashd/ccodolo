@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -47,6 +48,7 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writeSecrets(&b, global.Secrets, merged)
 	writeMCPServers(&b, global.MCPServers, project.MCPServers, merged)
 	writeGit(&b, global, project, merged)
+	writeNetwork(&b, global, project, merged)
 
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -552,4 +554,109 @@ func writeGit(b *strings.Builder, global, project, merged *Config) {
 			writeLine(b, "", "public = "+fmt.Sprint(*h.Public), overrideNote(origin, origin == OriginProject && gh.Public != nil, prev))
 		}
 	}
+}
+
+// writeNetwork writes the merged [network] section, then [network.credentials]
+// and [network.judge], with the file each value came from. A value that a
+// project set over a global one shows the old value. The lists are unions, so
+// each entry shows the file that listed it first.
+func writeNetwork(b *strings.Builder, global, project, merged *Config) {
+	n := merged.Network
+	if n == nil {
+		return
+	}
+	var gn, pn NetworkConfig
+	if global.Network != nil {
+		gn = *global.Network
+	}
+	if project.Network != nil {
+		pn = *project.Network
+	}
+	b.WriteString("\n[network]\n")
+
+	str := func(key, field, value, globalValue string) {
+		if value == "" {
+			return
+		}
+		origin := merged.NetworkOrigin(field)
+		writeLine(b, "", key+" = "+quote(value), overrideNote(origin, origin == OriginProject && globalValue != "", quote(globalValue)))
+	}
+	flag := func(key string, value, globalValue *bool) {
+		if value == nil {
+			return
+		}
+		origin := merged.NetworkOrigin(key)
+		prev := ""
+		if globalValue != nil {
+			prev = fmt.Sprint(*globalValue)
+		}
+		writeLine(b, "", key+" = "+fmt.Sprint(*value), overrideNote(origin, origin == OriginProject && globalValue != nil, prev))
+	}
+	flag("enabled", n.Enabled, gn.Enabled)
+	str("unknown", "unknown", n.Unknown, gn.Unknown)
+	for _, l := range []struct {
+		key          string
+		merged, g, p []string
+	}{{"allow", n.Allow, gn.Allow, pn.Allow}, {"tcp", n.TCP, gn.TCP, pn.TCP}, {"deny", n.Deny, gn.Deny, pn.Deny}} {
+		writeNameList(b, l.key, l.g, l.p, l.merged, func(i int) StepOrigin { return merged.NetworkListOrigin(l.key, i) })
+	}
+	flag("allow_runtime_socket", n.AllowRuntimeSocket, gn.AllowRuntimeSocket)
+	str("purpose", "purpose", n.Purpose, gn.Purpose)
+	str("proxy_image", "proxy_image", n.ProxyImage, gn.ProxyImage)
+
+	if len(n.Credentials) > 0 || len(merged.NetworkOrigins.removed()) > 0 {
+		b.WriteString("\n[network.credentials]\n")
+		for _, name := range sortedKeys(merged.NetworkOrigins.removed()) {
+			// A comment, because an empty list is not valid in a merged config.
+			writeLine(b, "", "# "+bareOrQuoted(name)+" removed by the project (global: ["+quoteList(merged.NetworkOrigins.removed()[name])+"])", "")
+		}
+		for _, name := range sortedKeys(n.Credentials) {
+			origin := merged.NetworkCredentialOrigin(name)
+			prev, inGlobal := gn.Credentials[name]
+			writeLine(b, "", bareOrQuoted(name)+" = ["+quoteList(n.Credentials[name])+"]",
+				overrideNote(origin, origin == OriginProject && inGlobal, "["+quoteList(prev)+"]"))
+		}
+	}
+	if j := n.Judge; j != nil {
+		var gj NetworkJudge
+		if gn.Judge != nil {
+			gj = *gn.Judge
+		}
+		b.WriteString("\n[network.judge]\n")
+		str("url", "judge.url", dumpJudgeURL(j.URL), dumpJudgeURL(gj.URL))
+		if j.Threshold != nil {
+			origin := merged.NetworkOrigin("judge.threshold")
+			prev := ""
+			if gj.Threshold != nil {
+				prev = formatFloat(*gj.Threshold)
+			}
+			writeLine(b, "", "threshold = "+formatFloat(*j.Threshold), overrideNote(origin, origin == OriginProject && gj.Threshold != nil, prev))
+		}
+	}
+}
+
+// formatFloat writes a float as TOML does: a whole number keeps its ".0".
+func formatFloat(f float64) string {
+	s := strconv.FormatFloat(f, 'g', -1, 64)
+	if !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	return s
+}
+
+// judgeURLHidden stands for a judge URL that dump will not print.
+const judgeURLHidden = "(hidden: the url has a user name, a query or a fragment)"
+
+// dumpJudgeURL returns the URL for dump, or judgeURLHidden when it has a user
+// part, a query or a fragment, where a key could be. dump writes before it
+// validates, so it cannot count on the URL having been refused.
+func dumpJudgeURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return judgeURLHidden
+	}
+	return raw
 }

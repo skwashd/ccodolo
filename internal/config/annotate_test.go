@@ -14,6 +14,7 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 	t.Helper()
 	tmuxOn, tmuxOff := true, false
 	cpus, moreCPUs := 2, 4
+	globalThreshold, projectThreshold := 0.9, 1.0
 	global = &Config{
 		Agent:           "claude",
 		Runtime:         "docker",
@@ -35,6 +36,13 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 				{Host: "github.com", Push: []string{"me/app", "me/lib"}, Fetch: []string{"org/shared"}, Public: &tmuxOn},
 				{Host: "git.example.com", Port: 2222, HostKey: testHostKey},
 			},
+		},
+		Network: &NetworkConfig{
+			Unknown: "deny", Allow: []string{"@github", "docs.example.com"}, TCP: []string{"10.20.0.15:5432"},
+			Deny: []string{"gist.github.com"}, Purpose: "Global purpose.", ProxyImage: "mirror.example.com/proxy",
+			AllowRuntimeSocket: &tmuxOff,
+			Credentials:        map[string][]string{"GH_TOKEN": {"github.com"}, "NPM_TOKEN": {"registry.npmjs.org"}},
+			Judge:              &NetworkJudge{URL: "http://host.docker.internal:8000", Threshold: &globalThreshold},
 		},
 
 		MCP:               []string{"github", "shared"},
@@ -65,6 +73,12 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 				{Host: "github.com", Push: []string{}, Public: &tmuxOff},
 				{Host: "gitlab.com", Fetch: []string{"grp/sub/repo"}},
 			},
+		},
+		Network: &NetworkConfig{
+			Enabled: &tmuxOn, Unknown: "judge", Allow: []string{"@npm", "docs.example.com"}, TCP: []string{"db.example.com:5432"},
+			Deny: []string{"*.evil.example.com"}, Purpose: "Project purpose.", AllowRuntimeSocket: &tmuxOn,
+			Credentials: map[string][]string{"GH_TOKEN": {"api.github.com"}},
+			Judge:       &NetworkJudge{Threshold: &projectThreshold},
 		},
 
 		MCP:               []string{"shared", "docs"},
@@ -128,7 +142,7 @@ func TestWriteAnnotatedRoundTrip(t *testing.T) {
 	want.Build.CustomStepOrigins, want.Build.RootStepOrigins = nil, nil
 	want.EnvironmentOrigins, want.SecretOrigins = nil, nil
 	want.MCPOrigins, want.PluginOrigins, want.MCPServerOrigins = nil, nil, nil
-	want.ConnectorOrigins, want.GitOrigins = nil, nil
+	want.ConnectorOrigins, want.GitOrigins, want.NetworkOrigins = nil, nil, nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("round trip differs\n got: %+v\nwant: %+v\noutput:\n%s", got, want, b.String())
 	}
@@ -182,6 +196,23 @@ func TestWriteAnnotatedNotes(t *testing.T) {
 		`host_key = "` + testHostKey + `"  # global`,
 		`[[git.hosts]]  # project`,
 		`fetch = ["grp/sub/repo"]  # project`,
+		`[network]`,
+		`enabled = true  # project`,
+		`unknown = "judge"  # project (overrides global: "deny")`,
+		`  "@github",  # global`,
+		`  "@npm",  # project`,
+		`  "docs.example.com",  # global`,
+		`  "10.20.0.15:5432",  # global`,
+		`  "db.example.com:5432",  # project`,
+		`  "*.evil.example.com",  # project`,
+		`allow_runtime_socket = true  # project (overrides global: false)`,
+		`purpose = "Project purpose."  # project (overrides global: "Global purpose.")`,
+		`proxy_image = "mirror.example.com/proxy"  # global`,
+		"[network.credentials]\n",
+		`GH_TOKEN = ["api.github.com"]  # project (overrides global: ["github.com"])`,
+		`NPM_TOKEN = ["registry.npmjs.org"]  # global`,
+		`url = "http://host.docker.internal:8000"  # global`,
+		`threshold = 1.0  # project (overrides global: 0.9)`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)

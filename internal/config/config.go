@@ -61,6 +61,10 @@ type Config struct {
 	// without it is saved, dumped and launched as it always was.
 	Git *GitConfig `toml:"git,omitempty"`
 
+	// Network is the [network] section. Nil when a file has none, so a config
+	// without it is saved, dumped and launched as it always was.
+	Network *NetworkConfig `toml:"network,omitempty"`
+
 	// EnvironmentOrigins records which config file each Environment key
 	// came from, so a secret that clashes with one can name the file.
 	// Populated by Merge; never serialised. Read it through
@@ -88,6 +92,11 @@ type Config struct {
 	// GitOrigins records the file each [git] value came from. Populated by
 	// Merge; never serialised. Read it through GitOrigin and GitHostOrigin.
 	GitOrigins *GitOrigins `toml:"-"`
+
+	// NetworkOrigins records the file each [network] value came from. Populated
+	// by Merge; never serialised. Read it through NetworkOrigin and the other
+	// Network accessors.
+	NetworkOrigins *NetworkOrigins `toml:"-"`
 }
 
 // SecretProviderNames returns every secrets provider name that may appear
@@ -393,6 +402,9 @@ func Load(projectPath string) (*Config, error) {
 	if err := ValidateGitFiles(global, project); err != nil {
 		return nil, err
 	}
+	if err := ValidateNetworkFiles(global, project); err != nil {
+		return nil, err
+	}
 	merged := Merge(global, project)
 	return merged, nil
 }
@@ -483,6 +495,7 @@ func Save(cfg *Config, path string) error {
 // - secrets: per provider, global refs then project refs (a ref in both kept once; an empty project list turns the provider off)
 // - mcp, plugins, account_connectors, mcp_servers: see mergeLists and mergeServer in mcp.go
 // - git: see mergeGit in git.go
+// - network: see mergeNetwork in network.go
 //
 // Merge copies what it keeps from its inputs and changes neither.
 func Merge(global, project *Config) *Config {
@@ -645,6 +658,8 @@ func Merge(global, project *Config) *Config {
 
 	result.Git, result.GitOrigins = mergeGit(global.Git, project.Git)
 
+	result.Network, result.NetworkOrigins = mergeNetwork(global, project)
+
 	return result
 }
 
@@ -731,6 +746,10 @@ func Validate(cfg *Config) error {
 	}
 
 	if err := validateGit(cfg.Git); err != nil {
+		return err
+	}
+
+	if err := validateNetwork(cfg.Network); err != nil {
 		return err
 	}
 

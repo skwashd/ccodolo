@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -26,7 +27,8 @@ type forge struct {
 	root    string
 	signer  ssh.Signer
 	allowed ssh.PublicKey
-	fold    bool // lower case the path, as the large forges do
+	fold    bool         // lower case the path, as the large forges do
+	active  atomic.Int32 // connections now open
 
 	mu       sync.Mutex
 	commands []string
@@ -100,6 +102,8 @@ func (f *forge) snapshot() (commands, users, keys, protos []string) {
 var forgeCommand = regexp.MustCompile(`^(git-upload-pack|git-receive-pack) '(/?[A-Za-z0-9._/-]+)'$`)
 
 func (f *forge) handle(c net.Conn) {
+	f.active.Add(1)
+	defer f.active.Add(-1)
 	defer func() { _ = c.Close() }()
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
