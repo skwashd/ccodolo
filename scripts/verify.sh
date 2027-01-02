@@ -72,11 +72,13 @@ is_allowed() {
 check() {
   local name=$1
   shift
-  if "$@" >"$LOG" 2>&1; then
+  local rc=0
+  "$@" >"$LOG" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then
     pass "$name"
     return 0
   fi
-  fail "$name" "exit $?"
+  fail "$name" "exit $rc"
   tail -n 20 "$LOG" | sed 's/^/        /'
   return 1
 }
