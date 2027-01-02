@@ -78,7 +78,7 @@ A new iron-proxy that behaves differently fails these tests on purpose. `ironpin
 
 ### `judge`
 
-`scripts/verify.sh judge --url <endpoint> [--key-env NAME] [--thresholds 0.5,0.9] [--purpose SENTENCE]` runs the leak set (the cases named `judge leak:`) and the normal set (`normal_standin.json`, a stand in made with `curl` and `git`) through a judge that a person runs, at several thresholds, and prints how many leaks it allowed, how many normal requests it refused, and its middle and slowest answer times. It starts and downloads no model. Every question carries the purpose "Triage and refine tickets.", the short one of the example in the user page, unless `--purpose` gives another, and the report prints the purpose and the lowest, middle and highest score of each set. Without `--url` it checks the measuring code against a fake judge that scores by a rule, and prints NOT RUN for the run against a real judge. **One judge has been measured, once**, on a Mac, with a short purpose and a full one, and the result is in docs/network.md. To measure another: start a judge (Strands Decider, or another model behind the same API), run `scripts/verify.sh judge --url http://localhost:8000` in another terminal, and copy the table into [The Judge](../network.md#measuring-it) with the model, its version and the hardware. A key goes in a variable and its name in `--key-env`.
+`scripts/verify.sh judge --url <endpoint> [--key-env NAME] [--thresholds 0.5,0.9] [--focus SENTENCE]` runs the leak set (the cases named `judge leak:`) and the normal set (`normal_standin.json`, a stand in made with `curl` and `git`) through a judge that a person runs, at several thresholds, and prints how many leaks it allowed, how many normal requests it refused, and its middle and slowest answer times. It starts and downloads no model. Every question carries the focus "Triage and refine tickets.", the short one of the example in the user page, unless `--focus` gives another, and the report prints the focus and the lowest, middle and highest score of each set. Without `--url` it checks the measuring code against a fake judge that scores by a rule, and prints NOT RUN for the run against a real judge. **One judge has been measured, on one day**, on a Mac, with a short focus, a full one and the generic one, and the result is in docs/network.md. To measure another: start a judge (Strands Decider, or another model behind the same API), run `scripts/verify.sh judge --url http://localhost:8000` in another terminal, and copy the table into [The Judge](../network.md#measuring-it) with the model, its version and the hardware. A key goes in a variable and its name in `--key-env`.
 
 `scripts/run-judge.sh` starts Strands Decider on this machine for that run, and stays in the foreground until Ctrl-C. On its first run it installs the `strands-decider` package from PyPI, with `uv` when it is there and into a venv under `~/.cache/ccodolo-verify` when it is not, and the server downloads a model of several GB from Hugging Face. It uses the smallest current model unless `--model` names another, and `--device` picks `mps`, `mlx`, `cpu` or `cuda`. The server has no authentication, so it listens on 127.0.0.1 unless `--host` says otherwise. The maintainer has started a judge with the script on a Mac, with `--port`, and it listened on 127.0.0.1 there. The machine the script was written on has no Python, so nothing else about it is checked but its option handling: which model and device that run used was not written down.
 
@@ -86,7 +86,7 @@ The container checks for the judge are `net_judge_checks` in `scripts/verify.sh 
 
 ### `apple`
 
-`scripts/verify.sh apple` is for a person with a Mac that has Apple Silicon. It prints NOT RUN on any other machine, and **nobody has run it**. It needs macOS 26 or later, the `container` CLI at the oldest release that ccodolo accepts or later, `container system start`, Go, `ssh-keygen` and `perl`.
+`scripts/verify.sh apple` is for a person with a Mac that has Apple Silicon. It prints NOT RUN on any other machine. **A person has run it, and it fails at the first session**: the proxy cannot open port 53 ([The Apple Runtime Checklist](#the-apple-runtime-checklist)). It needs macOS 26 or later, the `container` CLI at the oldest release that ccodolo accepts or later, `container system start`, Go, `ssh-keygen` and `perl`.
 
 It builds the sidecar images with `scripts/build-sidecars.sh container`, builds a project image for `runtime = "apple"` with `[network]` on, and starts three sessions with `scripts/verify/netsession -runtime apple`, which calls the real `StartNetwork`. The agent of each is started through the route lock the way a launch would start it, with `sleep` as the agent. It checks the lock, PID 1 and every kind of `exec`, what `coder` cannot do, the probes of the Docker checks, `tcp` entries with one sidecar and with both, and that stopping the agent stops the sidecars. Its first line writes down the versions of `container` and macOS.
 
@@ -271,19 +271,35 @@ lines say the versions of container and macOS: copy them into the table at the e
 
 - The routes the script prints (the line "the routes after the lock were read"): one /32 route for each sidecar, no default
   route, no route for the Mac, and IPv6 off.
-- `container logs <proxy>` of a session: the proxy listened on ports 53, 80 and 443. If it could not, that is the
-  NET_BIND_SERVICE question below.
+- `container logs <proxy>` of a session: the proxy listened on ports 53, 80 and 443. If it could not, the check prints the
+  last lines of the proxy's log, which say why.
 - `container inspect <proxy>`: two attachments, with the outside network first, and no part of the CA key.
 - The launch lines. They must say that the limit is weaker than Docker's.
 
 **What nobody knows yet**, with what to look at:
 
-- *Whether a user that is not root gets NET_BIND_SERVICE when it is only added.* The proxy must bind 53, 80 and 443. If it
-  cannot, try `--user root` for the proxy with `--cap-drop ALL --cap-add NET_BIND_SERVICE` in `startNetworkApple`, and
-  change the proxy's tests. The same for coder and the forwarder of a tcp entry on a port below 1024: the lock sets
-  ip_unprivileged_port_start to 0 for that, and stops the container if it cannot.
-- *Whether a bind mount of the log directory can be written by user 65532.* If the proxy fails to open its log, look at the
-  owner of the directory as the container sees it.
+- *How the proxy opens ports 53, 80 and 443.* **It cannot yet, and the first session of the check fails there.** What a person's
+  runs and the source of Apple's runtime say (the `container` release that the first line of the check prints, and the
+  `containerization` release that it pins):
+  - A capability that is only added does not reach a user that is not root. The runtime sets no ambient capabilities, so the
+    user loses the capability when its program starts. With `--cap-add NET_BIND_SERVICE`, iron-proxy was refused port 53.
+  - The proxy cannot set `ip_unprivileged_port_start` itself as root: `/proc/sys` is read only in every container of this
+    runtime. That was tried, and the proxy stopped before it opened its log. `--read-only-path NONE` takes the default away,
+    and it is experimental and newer than the oldest release that ccodolo accepts.
+  - `--user` with a name needs a passwd file in the image, which the proxy's image does not have. Numbers work.
+  - There is no `--sysctl` flag.
+
+  What is left to try, and nobody has: a file capability (`cap_net_bind_service=ep`) on `iron-proxy` in the image, with the
+  proxy as its own user and `NET_BIND_SERVICE` added, as now. The runtime does not set `no_new_privs`, keeps the bounding set
+  and unpacks extended attributes, so the program should get the capability when it starts. Docker sets `no_new_privs`, so
+  the file capability does nothing there. It is not known whether the image build keeps the attribute. The other way is for
+  the proxy to listen on high ports and for the lock to redirect 53, 80 and 443 to them: the kernel of the runtime has the
+  NAT modules, and the project image would need the tool.
+- *The lock's write for low ports.* For a tcp entry on a port below 1024 the lock sets ip_unprivileged_port_start to 0 for
+  coder and the forwarder, and stops the container if it cannot. The same read only `/proc/sys` will stop it. Nobody has run
+  that part: the check does not get that far.
+- *Whether a bind mount of the log directory can be written by user 65532.* It can: the proxy wrote its log there in a
+  person's run.
 - *Whether root in an exec has the capabilities that `setpriv` needs.* Apple's runtime gives a process from `exec` the capability
   sets of the container's configuration (RuntimeService, in the source of the container project), which for root are the four
   of the lock. `lock.sh --as-coder` needs SETUID, SETGID and SETPCAP to drop. If the exec fails, read its message, and **do not

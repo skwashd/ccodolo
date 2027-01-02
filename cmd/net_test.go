@@ -61,8 +61,10 @@ type netCmdFixture struct {
 
 type fakeProxy struct {
 	digest, agent string
-	failReload    string
-	failStatus    string
+	// focus is the focus that --focus gave the session, as status reports it.
+	focus      string
+	failReload string
+	failStatus string
 	// project is the label ccodolo.project of the proxy: empty for one that was
 	// started before the label.
 	project  string
@@ -129,7 +131,7 @@ func (f *netCmdFixture) policy(agent string) netpolicy.Policy {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	pol, err := p.policyFor(agent)
+	pol, err := p.policyFor(agent, "")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -173,7 +175,7 @@ func (f *netCmdFixture) run(_ context.Context, inv docker.Invocation) ([]byte, e
 			if px.failStatus != "" {
 				return nil, &docker.CLIError{What: "exec", Err: errors.New("exit status 1"), Stderr: "ccodolo-proxy: " + px.failStatus}
 			}
-			return []byte(fmt.Sprintf(`{"version":1,"policy":%q,"agent":%q}`, px.digest, px.agent)), nil
+			return []byte(fmt.Sprintf(`{"version":1,"policy":%q,"agent":%q,"session_focus":%q}`, px.digest, px.agent, px.focus)), nil
 		case "reload":
 			if px.failReload != "" {
 				return nil, &docker.CLIError{What: "exec", Err: errors.New("exit status 1"), Stderr: "ccodolo-proxy: " + px.failReload}

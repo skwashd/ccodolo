@@ -2,7 +2,7 @@
   "version": 1,
   "agent": "opencode",
   "unknown": "judge",
-  "purpose": "Triage and refine tickets.",
+  "focus": "Triage and refine tickets.",
   "allow": [
     {
       "host": "api.example.com",

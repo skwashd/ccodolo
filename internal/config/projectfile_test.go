@@ -52,7 +52,7 @@ unknown = "deny"
 allow = ["@github", "docs.example.com"]
 tcp = ["10.1.1.1:5432"]
 deny = ["gist.github.com"]
-purpose = "Triage."
+focus = "Triage."
 
 [network.credentials]
 GH_TOKEN = ["github.com"]

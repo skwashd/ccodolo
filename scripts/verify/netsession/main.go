@@ -12,8 +12,8 @@
 //	                       agent that starts through the route lock, and LOCK_ARGS the arguments
 //	                       of the lock up to its "--", for scripts/verify.sh apple
 //	    -unknown deny|judge|allow
-//	    -judge-url URL -purpose TEXT -judge-key-env NAME   with -unknown judge: the judge, as [network.judge] url, the
-//	                       purpose, and the variable that holds the key (read from the environment, and sent to the
+//	    -judge-url URL -focus TEXT -judge-key-env NAME   with -unknown judge: the judge, as [network.judge] url, the
+//	                       focus, and the variable that holds the key (read from the environment, and sent to the
 //	                       proxy only). A judge on host.docker.internal gives the proxy --add-host, as a launch does.
 //	    -allow a,b         entries of allow
 //	    -tcp a:1,b:2       entries of tcp
@@ -108,7 +108,7 @@ func start(args []string) error {
 	listHost := fs.String("list-host", "", "hosts on the bad site list")
 	listURL := fs.String("list-url", "", "URL keys on the bad site list")
 	judgeURL := fs.String("judge-url", "", "the judge's URL, with -unknown judge")
-	purpose := fs.String("purpose", "Triage and refine tickets.", "the purpose, with -unknown judge")
+	focus := fs.String("focus", "Triage and refine tickets.", "the focus, with -unknown judge")
 	judgeKeyEnv := fs.String("judge-key-env", "", "the variable that holds the judge's key")
 	var creds credFlags
 	fs.Var(&creds, "cred", "NAME=host+host, a credential: the value is read from the variable NAME")
@@ -125,7 +125,7 @@ func start(args []string) error {
 
 	in := netpolicy.Input{Agent: "claude", Unknown: *unknown, Allow: split(*allow), TCP: split(*tcp), Credentials: creds.m}
 	if *unknown == "judge" {
-		in.JudgeURL, in.Purpose = *judgeURL, *purpose
+		in.JudgeURL, in.Focus = *judgeURL, *focus
 	}
 	policy, err := netpolicy.Build(in)
 	if err != nil {

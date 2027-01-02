@@ -18,9 +18,9 @@ type Change struct {
 	// every host that no rule names, so what is remembered about such hosts
 	// does not hold.
 	UnknownChanged bool
-	// PurposeChanged and JudgeChanged are true when the purpose or the judge
+	// FocusChanged and JudgeChanged are true when the focus or the judge
 	// changed, which the judge's memory depends on.
-	PurposeChanged, JudgeChanged bool
+	FocusChanged, JudgeChanged bool
 }
 
 // Diff compares two policies. Either may be nil, and is then an empty one.
@@ -49,7 +49,7 @@ func Diff(old, next *Policy) Change {
 	}
 	slices.Sort(c.Hosts)
 	c.UnknownChanged = old.Unknown != next.Unknown
-	c.PurposeChanged = old.Purpose != next.Purpose
+	c.FocusChanged = old.Focus != next.Focus
 	c.JudgeChanged = (old.Judge == nil) != (next.Judge == nil) || (old.Judge != nil && *old.Judge != *next.Judge)
 	return c
 }

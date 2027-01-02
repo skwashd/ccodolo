@@ -52,6 +52,7 @@ ccodolo/
 │   │   ├── config_test.go
 │   │   ├── mcp.go                   # MCPServer, list/server merge, ValidateMerged
 │   │   ├── git.go                   # [git]: types, merge, validation, Access (repository rules)
+│   │   ├── focus.go                 # The focus of one session: --focus (ApplyFocus), then focus in [network], then GenericFocus (EffectiveFocus)
 │   │   ├── network.go               # [network]: types, merge, validation, the Input for netpolicy.Build, credential value check
 │   │   ├── projectfile.go           # ProjectFile: a project's ccodolo.toml as read, and Save, which writes by rename and stops if the file changed. Save itself writes by rename too
 │   │   ├── ports.go                 # Port parsing, validation and merge

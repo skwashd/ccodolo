@@ -66,7 +66,7 @@ func score(s string) func(int64, http.ResponseWriter, *http.Request) {
 }
 
 func ask(url string) *netpolicy.Ask {
-	return &netpolicy.Ask{Purpose: "Triage.", Method: "GET", URL: url, Threshold: 0.9}
+	return &netpolicy.Ask{Focus: "Triage.", Method: "GET", URL: url, Threshold: 0.9}
 }
 
 func client(t *testing.T, f *fake, cfg Config) *Client {
@@ -161,7 +161,7 @@ func TestWhatIsSent(t *testing.T) {
 	if len(req.Questions) != 1 || !ok || q.Type != "noul" || q.Instructions != netpolicy.JudgeQuestion {
 		t.Errorf("questions = %+v", req.Questions)
 	}
-	if !strings.HasPrefix(req.State, "Purpose of this session, written by the user: Triage.\n") || !strings.Contains(req.State, "url: https://example.com/a?b=c\n") {
+	if !strings.HasPrefix(req.State, "Focus of this session, written by the user: Triage.\n") || !strings.Contains(req.State, "url: https://example.com/a?b=c\n") {
 		t.Errorf("state = %q", req.State)
 	}
 	if f.auth.Load().(string) != "Bearer sekret-judge-key" {
@@ -219,13 +219,13 @@ func TestMemory(t *testing.T) {
 	if f.calls.Load() != 1 {
 		t.Errorf("calls = %d", f.calls.Load())
 	}
-	// A different method, URL (a longer path, a query, another host), purpose or header is a new question.
+	// A different method, URL (a longer path, a query, another host), focus or header is a new question.
 	for name, mut := range map[string]func(*netpolicy.Ask){
 		"method":   func(a *netpolicy.Ask) { a.Method = "HEAD" },
 		"path":     func(a *netpolicy.Ask) { a.URL = "https://example.com/a/b?b=c" },
 		"query":    func(a *netpolicy.Ask) { a.URL = "https://example.com/a?b=d" },
 		"host":     func(a *netpolicy.Ask) { a.URL = "https://www.example.com/a?b=c" },
-		"purpose":  func(a *netpolicy.Ask) { a.Purpose = "Something else." },
+		"focus":    func(a *netpolicy.Ask) { a.Focus = "Something else." },
 		"a header": func(a *netpolicy.Ask) { a.Headers = []netpolicy.JudgeHeader{{Name: "x-a", Value: "b"}} },
 	} {
 		before := f.calls.Load()

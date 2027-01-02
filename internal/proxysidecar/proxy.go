@@ -148,6 +148,8 @@ type Proxy struct {
 	conns     ConnSet
 	digest    string
 	agent     string
+	// focus is the focus of the loaded policy when --focus gave it, for status.
+	focus string
 
 	life     *lifeline.Holder
 	done     chan struct{}
@@ -319,6 +321,17 @@ func (p *Proxy) Run(ctx context.Context, ln net.Listener) error {
 			p.finish(err)
 		}
 	case <-p.done:
+		// The proxy stopped by itself, and a load may be waiting for its answer: iron-proxy
+		// that stops while it starts is one. The control socket sends the refusal and then
+		// waits, so that the client can print it before this process, and with it the
+		// container, ends. Without the wait the launch saw a killed command and no reason.
+		if p.Err() != nil {
+			select {
+			case err := <-ctlErr:
+				_ = err // the proxy has its reason already: this only waits for the reply to be sent
+			case <-time.After(2 * ctlsock.RefusalGrace):
+			}
+		}
 	case <-ctx.Done():
 		p.finish(ctx.Err())
 	}
@@ -358,7 +371,8 @@ func (p *Proxy) Load(doc []byte) (any, error) {
 	p.mu.Unlock()
 	reply, err := p.load(doc)
 	if err != nil {
-		p.finish(err)
+		// The proxy stops, and Run does it: the control socket returns this error once the
+		// client has been sent it. Stopping here would end the process before the reply left.
 		return nil, err
 	}
 	return reply, nil
@@ -498,7 +512,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 		carved[a] = true
 	}
 	p.mu.Lock()
-	p.digest, p.agent = pol.Digest(), pol.Agent
+	p.digest, p.agent, p.focus = pol.Digest(), pol.Agent, focusOf(&pol)
 	p.cfg = loadedState{ok: true, tcp: entries, https: https, carved: carved, project: req.Project, carvedList: private.Addresses, credentials: pol.Credentials, judgeURL: judgeURLOf(&pol, judgeClient)}
 	p.mu.Unlock()
 
@@ -836,7 +850,7 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 
 	digest := pol.Digest()
 	p.mu.Lock()
-	p.digest, p.agent = digest, pol.Agent
+	p.digest, p.agent, p.focus = digest, pol.Agent, focusOf(&pol)
 	p.mu.Unlock()
 	p.log.SetPolicy(&pol)
 	p.log.Event("reloaded")
@@ -846,7 +860,7 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	srv.Budget().Apply(change)
 	// What the judge answered was for the policy of before. It is dropped on every reload,
 	// whatever changed, because a rule can make an answer wrong in ways that the memory
-	// cannot see (a host that is now in deny, a new purpose, a new threshold).
+	// cannot see (a host that is now in deny, a new focus, a new threshold).
 	if p.judge != nil {
 		p.judge.Reset()
 	}
@@ -854,6 +868,14 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 		p.o.OnReload(change)
 	}
 	return &proxywire.ReloadReply{Version: proxywire.Version, Warnings: private.Warnings, Connections: report, Policy: digest}, nil
+}
+
+// focusOf is the focus of a policy that --focus gave, and empty for any other.
+func focusOf(pol *netpolicy.Policy) string {
+	if !pol.FocusFromFlag {
+		return ""
+	}
+	return pol.Focus
 }
 
 // status answers a document of the status kind.
@@ -866,10 +888,10 @@ func (p *Proxy) status(doc []byte) (any, error) {
 		return nil, errors.New("the settings are not a status document of this version")
 	}
 	p.mu.Lock()
-	digest, agent, ok := p.digest, p.agent, p.cfg.ok
+	digest, agent, focus, ok := p.digest, p.agent, p.focus, p.cfg.ok
 	p.mu.Unlock()
 	if !ok {
 		return nil, errors.New(proxywire.NotLoadedMessage)
 	}
-	return &proxywire.StatusReply{Version: proxywire.Version, Policy: digest, Agent: agent, LogFull: p.log.Full(), Lists: p.Lists()}, nil
+	return &proxywire.StatusReply{Version: proxywire.Version, Policy: digest, Agent: agent, SessionFocus: focus, LogFull: p.log.Full(), Lists: p.Lists()}, nil
 }

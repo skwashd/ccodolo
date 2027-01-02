@@ -177,6 +177,9 @@ type StatusReply struct {
 	// --agent has another one than the project's ccodolo.toml names, and a
 	// reload has to be built for the session's.
 	Agent string `json:"agent"`
+	// Focus is the focus of the loaded policy when the session was started with --focus,
+	// and empty otherwise. The config files do not hold it, so a reload is built with it.
+	SessionFocus string `json:"session_focus,omitempty"`
 	// LogFull is true when the log file reached its size limit. Requests are
 	// decided as before.
 	LogFull bool `json:"log_full,omitempty"`

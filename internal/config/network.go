@@ -45,13 +45,18 @@ type NetworkConfig struct {
 	// a value.
 	Credentials map[string][]string `toml:"credentials,omitempty"`
 
-	// Purpose says what the session is for. The judge needs it.
 	// Blocklists are HTTPS URLs of lists of bad sites and repositories. They do not
 	// turn the section on: with [network] off they apply to Git alone. See
 	// internal/blocklist for the formats.
 	Blocklists []string `toml:"blocklists,omitempty"`
 
-	Purpose string `toml:"purpose,omitempty"`
+	// Focus says what the sessions of the project are for. The judge compares each request
+	// with it. --focus gives one run another: SessionFocus.
+	Focus string `toml:"focus,omitempty"`
+
+	// SessionFocus is the focus that --focus gave this run. It is never read from a
+	// file or saved. See ApplyFocus.
+	SessionFocus string `toml:"-"`
 
 	// ProxyImage names where the proxy sidecar image comes from. It does not
 	// turn the section on.
@@ -167,7 +172,7 @@ func CheckCredentialValues(names []string, hasValue func(name string) bool) erro
 // NetworkOrigins records which config file each [network] value came from.
 // Merge fills it in. It is never saved.
 type NetworkOrigins struct {
-	// Fields is keyed by TOML key: "unknown", "purpose", "enabled" and so on,
+	// Fields is keyed by TOML key: "unknown", "focus", "enabled" and so on,
 	// and "judge.url" and "judge.threshold".
 	Fields map[string]StepOrigin
 	// Allow, TCP and Deny run parallel to the lists of the merged section. An
@@ -311,7 +316,7 @@ func mergeNetwork(global, project *Config) (*NetworkConfig, *NetworkOrigins) {
 		}
 	}
 	str("unknown", &m.Unknown, g.Unknown, p.Unknown)
-	str("purpose", &m.Purpose, g.Purpose, p.Purpose)
+	str("focus", &m.Focus, g.Focus, p.Focus)
 	str("proxy_image", &m.ProxyImage, g.ProxyImage, p.ProxyImage)
 	str("proxy_memory", &m.ProxyMemory, g.ProxyMemory, p.ProxyMemory)
 	num("max_connections", &m.MaxConnections, g.MaxConnections, p.MaxConnections)
@@ -469,11 +474,8 @@ func validateNetwork(n *NetworkConfig) error {
 			return err
 		}
 	}
-	if strings.IndexFunc(n.Purpose, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
-		return fmt.Errorf("invalid [network] purpose: it cannot hold a newline or a control character")
-	}
-	if len(n.Purpose) > 2000 {
-		return fmt.Errorf("invalid [network] purpose: it is longer than 2000 bytes")
+	if err := validateFocus("[network] focus", n.Focus); err != nil {
+		return err
 	}
 	if j := n.Judge; j != nil {
 		if j.URL != "" {
@@ -590,6 +592,7 @@ func (cfg *Config) NetworkInput() (netpolicy.Input, error) {
 	if n == nil {
 		n = &NetworkConfig{}
 	}
+	focus, source := n.EffectiveFocus()
 	in := netpolicy.Input{
 		Agent: a,
 		Hosts: netpolicy.AgentHosts{
@@ -604,7 +607,8 @@ func (cfg *Config) NetworkInput() (netpolicy.Input, error) {
 		Allow:              slices.Clone(n.Allow),
 		TCP:                slices.Clone(n.TCP),
 		Deny:               slices.Clone(n.Deny),
-		Purpose:            n.Purpose,
+		Focus:              focus,
+		FocusFromFlag:      source == FocusFlag,
 		AllowRuntimeSocket: n.RuntimeSocketAllowed(),
 		Credentials:        make(map[string][]string, len(n.Credentials)),
 	}
@@ -649,7 +653,7 @@ func validateNetworkMerged(cfg *Config) error {
 			{"deny", len(n.Deny) > 0},
 			{"allow_runtime_socket", n.AllowRuntimeSocket != nil},
 			{"credentials", len(n.Credentials) > 0},
-			{"purpose", n.Purpose != ""},
+			{"focus", n.Focus != ""},
 			{"judge", n.Judge != nil},
 			// blocklists is not here, on purpose: it does not turn [network] on, so it needs no
 			// unknown. With [network] off it applies to Git alone.
@@ -666,9 +670,6 @@ func validateNetworkMerged(cfg *Config) error {
 	if n.Unknown == "judge" {
 		if n.Judge == nil || n.Judge.URL == "" {
 			return fmt.Errorf(`[network] has unknown = "judge" but no [network.judge] url: set url to the endpoint of your judge, or use unknown = "deny"`)
-		}
-		if n.Purpose == "" {
-			return fmt.Errorf(`[network] has unknown = "judge" but no purpose: the judge compares each request with it. Set purpose = "what this session is for"`)
 		}
 	}
 

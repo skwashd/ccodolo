@@ -19,7 +19,7 @@ func (j *yesJudge) Ask(context.Context, *netpolicy.Ask) netpolicy.Verdict {
 
 // The whole leak set through the worst judge, one that says yes to everything.
 // Each single request case is decided twice, with the policy of its file changed
-// to unknown = "deny" and to unknown = "judge" (and a purpose and a judge). The
+// to unknown = "deny" and to unknown = "judge" (and a focus and a judge). The
 // two policies differ in one step only: what a host that no rule names gets. So:
 //
 //   - a request that unknown = "deny" refused for any reason except that no rule
@@ -41,7 +41,7 @@ func TestLeakSetThroughAJudgeThatSaysYes(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			deny, judged := *p, *p
 			deny.Unknown = "deny"
-			judged.Unknown, judged.Purpose = "judge", "Triage and refine tickets."
+			judged.Unknown, judged.Focus = "judge", "Triage and refine tickets."
 			judged.Judge = &netpolicy.Judge{URL: "http://judge.test", Threshold: 0.9}
 			mk := func(pol *netpolicy.Policy) *netpolicy.State {
 				st := &netpolicy.State{Policy: pol, Project: "triage", BodyLimit: c.State.BodyLimit, DeferConnect: c.State.DeferConnect}

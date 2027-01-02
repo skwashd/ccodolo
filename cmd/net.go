@@ -182,10 +182,17 @@ func (p *netProject) logsDir() string { return filepath.Join(docker.SidecarDir(p
 // policyFor is the policy that a launch of this project makes for agent. A
 // session that was started with --agent has another agent than the file names,
 // and its proxy says which.
-func (p *netProject) policyFor(agent string) (netpolicy.Policy, error) {
+func (p *netProject) policyFor(agent, focus string) (netpolicy.Policy, error) {
 	c := *p.merged
 	if agent != "" {
 		c.Agent = agent
+	}
+	if focus != "" && c.Network != nil {
+		// The session was started with --focus. The files do not hold that focus, and a
+		// reload must not put the focus of the files in its place.
+		n := *c.Network
+		n.SessionFocus = focus
+		c.Network = &n
 	}
 	plan, err := planNetwork(&c)
 	if err != nil {
@@ -486,7 +493,7 @@ func runNetChange(ctx context.Context, w io.Writer, name, entry string, deny boo
 		if err := p.remerge(); err != nil {
 			return fmt.Errorf("adding %s to %s would make %s invalid, so nothing was changed: %w", canonical, list, config.ProjectConfigPath(p.path), err)
 		}
-		if _, err := p.policyFor(""); err != nil {
+		if _, err := p.policyFor("", ""); err != nil {
 			return fmt.Errorf("adding %s to %s would be refused at the next launch, so nothing was changed: %w", canonical, list, err)
 		}
 		if err := p.file.Save(); err != nil {
@@ -534,7 +541,7 @@ func (p *netProject) reloadAll(ctx context.Context, w io.Writer, proxies []proxy
 			failed = append(failed, s.ID)
 			continue
 		}
-		pol, err := p.policyFor(st.Agent)
+		pol, err := p.policyFor(st.Agent, st.SessionFocus)
 		if err != nil {
 			failed = append(failed, s.ID)
 			_, _ = fmt.Fprintf(w, "Session %s: the rules could not be built: %v\n", s.ID, err)

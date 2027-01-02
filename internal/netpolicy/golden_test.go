@@ -31,7 +31,7 @@ func goldenConfig(a agent.Agent, connectors bool) *config.Config {
 			Allow:       []string{"@github", "@npm", "docs.example.com", "api.example.com:8443", "*.example.org"},
 			TCP:         []string{"primary.db.example.com:5432", "10.20.0.15:5432"},
 			Deny:        []string{"codeload.github.com", "private.example.org"},
-			Purpose:     "Triage and refine tickets.",
+			Focus:       "Triage and refine tickets.",
 			Credentials: map[string][]string{"GH_TOKEN": {"github.com", "api.github.com"}},
 			Judge:       &config.NetworkJudge{URL: "http://host.docker.internal:8000"},
 		},

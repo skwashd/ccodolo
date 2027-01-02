@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/skwashd/ccodolo/internal/blocklist"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
 
 // WriteAnnotated writes merged as TOML, with a comment on each entry naming
@@ -502,8 +505,9 @@ func writeGit(b *strings.Builder, global, project, merged *Config) {
 		writeLine(b, "", key+" = "+fmt.Sprint(*value), overrideNote(origin, origin == OriginProject && globalValue != nil, prev))
 	}
 	flag("enabled", g.Enabled, gg.Enabled)
-	str("key", g.Key, gg.Key)
-	str("signing_key", g.SigningKey, gg.SigningKey)
+	// A reference or a path, and a private key when one was pasted here.
+	str("key", dumpValue(g.Key, validGitKeyRef), dumpValue(gg.Key, validGitKeyRef))
+	str("signing_key", dumpValue(g.SigningKey, validGitKeyRef), dumpValue(gg.SigningKey, validGitKeyRef))
 	str("name", g.Name, gg.Name)
 	str("email", g.Email, gg.Email)
 	flag("sign", g.Sign, gg.Sign)
@@ -597,12 +601,16 @@ func writeNetwork(b *strings.Builder, global, project, merged *Config) {
 	for _, l := range []struct {
 		key          string
 		merged, g, p []string
-	}{{"allow", n.Allow, gn.Allow, pn.Allow}, {"tcp", n.TCP, gn.TCP, pn.TCP}, {"deny", n.Deny, gn.Deny, pn.Deny}, {"blocklists", n.Blocklists, gn.Blocklists, pn.Blocklists}} {
-		writeNameList(b, l.key, l.g, l.p, l.merged, func(i int) StepOrigin { return merged.NetworkListOrigin(l.key, i) })
+		ok           func(string) bool
+	}{
+		{"allow", n.Allow, gn.Allow, pn.Allow, netpolicy.Showable}, {"tcp", n.TCP, gn.TCP, pn.TCP, netpolicy.Showable},
+		{"deny", n.Deny, gn.Deny, pn.Deny, netpolicy.Showable}, {"blocklists", n.Blocklists, gn.Blocklists, pn.Blocklists, validBlocklistSource},
+	} {
+		writeNameList(b, l.key, dumpValues(l.g, l.ok), dumpValues(l.p, l.ok), dumpValues(l.merged, l.ok), func(i int) StepOrigin { return merged.NetworkListOrigin(l.key, i) })
 	}
 	flag("allow_runtime_socket", n.AllowRuntimeSocket, gn.AllowRuntimeSocket)
-	str("purpose", "purpose", n.Purpose, gn.Purpose)
-	str("proxy_image", "proxy_image", n.ProxyImage, gn.ProxyImage)
+	str("focus", "focus", n.Focus, gn.Focus)
+	str("proxy_image", "proxy_image", dumpValue(n.ProxyImage, validImageRef), dumpValue(gn.ProxyImage, validImageRef))
 	str("proxy_memory", "proxy_memory", n.ProxyMemory, gn.ProxyMemory)
 	if n.MaxConnections != 0 {
 		origin := merged.NetworkOrigin("max_connections")
@@ -617,13 +625,14 @@ func writeNetwork(b *strings.Builder, global, project, merged *Config) {
 		b.WriteString("\n[network.credentials]\n")
 		for _, name := range sortedKeys(merged.NetworkOrigins.removed()) {
 			// A comment, because an empty list is not valid in a merged config.
-			writeLine(b, "", "# "+bareOrQuoted(name)+" removed by the project (global: ["+quoteList(merged.NetworkOrigins.removed()[name])+"])", "")
+			writeLine(b, "", "# "+bareOrQuoted(dumpValue(name, validEnvVarName))+" removed by the project (global: ["+quoteList(dumpValues(merged.NetworkOrigins.removed()[name], netpolicy.Showable))+"])", "")
 		}
 		for _, name := range sortedKeys(n.Credentials) {
 			origin := merged.NetworkCredentialOrigin(name)
 			prev, inGlobal := gn.Credentials[name]
-			writeLine(b, "", bareOrQuoted(name)+" = ["+quoteList(n.Credentials[name])+"]",
-				overrideNote(origin, origin == OriginProject && inGlobal, "["+quoteList(prev)+"]"))
+			// A name is a variable's name, and a value when one was pasted here.
+			writeLine(b, "", bareOrQuoted(dumpValue(name, validEnvVarName))+" = ["+quoteList(dumpValues(n.Credentials[name], netpolicy.Showable))+"]",
+				overrideNote(origin, origin == OriginProject && inGlobal, "["+quoteList(dumpValues(prev, netpolicy.Showable))+"]"))
 		}
 	}
 	if j := n.Judge; j != nil {
@@ -633,8 +642,8 @@ func writeNetwork(b *strings.Builder, global, project, merged *Config) {
 		}
 		b.WriteString("\n[network.judge]\n")
 		str("url", "judge.url", dumpJudgeURL(j.URL), dumpJudgeURL(gj.URL))
-		// A name and never a value, so it is safe to print.
-		str("key", "judge.key", j.Key, gj.Key)
+		// The name of a variable, and a key when one was pasted here.
+		str("key", "judge.key", dumpValue(j.Key, validEnvVarName), dumpValue(gj.Key, validEnvVarName))
 		if j.Threshold != nil {
 			origin := merged.NetworkOrigin("judge.threshold")
 			prev := ""
@@ -658,16 +667,52 @@ func formatFloat(f float64) string {
 // judgeURLHidden stands for a judge URL that dump will not print.
 const judgeURLHidden = "(hidden: the url has a user name, a query or a fragment)"
 
+// dumpHidden stands for a value that dump will not print.
+const dumpHidden = "(hidden: it is not valid here, so it may be a pasted secret)"
+
+// dumpValue returns a value for dump, or dumpHidden when it is not what its key takes. dump writes
+// before it validates, so that an invalid config can still be read, and validation does not show
+// such a value either: a key pasted where a name or a path goes must not reach a terminal or a
+// bug report. Every value whose validation message says that it is not shown goes through here.
+func dumpValue(v string, ok func(string) bool) string {
+	if v == "" || ok(v) {
+		return v
+	}
+	return dumpHidden
+}
+
+// dumpValues is dumpValue for a list. A nil list stays nil, which dump tells from an empty one.
+func dumpValues(vs []string, ok func(string) bool) []string {
+	if vs == nil {
+		return nil
+	}
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = dumpValue(v, ok)
+	}
+	return out
+}
+
+func validEnvVarName(s string) bool { return envVarNameRegexp.MatchString(s) }
+
+func validBlocklistSource(s string) bool {
+	_, err := blocklist.ParseSource(s)
+	return err == nil
+}
+
 // dumpJudgeURL returns the URL for dump, or judgeURLHidden when it has a user
-// part, a query or a fragment, where a key could be. dump writes before it
-// validates, so it cannot count on the URL having been refused.
+// part, a query or a fragment, where a key could be, or dumpHidden when it is
+// not a URL that the judge can have.
 func dumpJudgeURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || strings.ContainsAny(raw, "?#") {
+	if err == nil && (u.User != nil || strings.ContainsAny(raw, "?#")) {
 		return judgeURLHidden
+	}
+	if validateJudgeURL(raw) != nil {
+		return dumpHidden
 	}
 	return raw
 }

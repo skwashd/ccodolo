@@ -1,5 +1,5 @@
 // Package judge asks an endpoint that the user chose whether a request fits the
-// purpose of the session. It is the network side of unknown = "judge": the
+// focus of the session. It is the network side of unknown = "judge": the
 // question is built by netpolicy (BuildJudgeState, a pure function), and the
 // final decision is made by netpolicy.Resolve, which applies the threshold. This
 // package sends the question and keeps what makes it safe to depend on: a time
@@ -237,7 +237,7 @@ func (c *Client) URLMAC(u string) string {
 }
 
 // memoKey is what an answer is remembered for: the exact request, which is the
-// method, the whole URL, the purpose and the headers that are not standard.
+// method, the whole URL, the focus and the headers that are not standard.
 // There is no body in it, because a request with a body is never remembered.
 //
 // The standard headers that the judge was shown are kept beside the answer (stdSeen), and an
@@ -247,7 +247,7 @@ func (c *Client) URLMAC(u string) string {
 // headers of its last one shows none and is answered from memory, and a Referer or a User-Agent
 // that the judge has not seen with this URL is asked again.
 func (c *Client) memoKey(a *netpolicy.Ask) [32]byte {
-	parts := []string{"memo", a.Method, a.URL, a.Purpose}
+	parts := []string{"memo", a.Method, a.URL, a.Focus}
 	for _, h := range a.Headers {
 		parts = append(parts, h.Name, h.Value)
 	}
@@ -548,7 +548,7 @@ func describe(ctx context.Context, err error) string {
 // never the key.
 func (c *Client) Probe(ctx context.Context) error {
 	a := &netpolicy.Ask{
-		Purpose: "Check that the judge answers.", Method: "GET", URL: "https://example.com/", Threshold: 1,
+		Focus: "Check that the judge answers.", Method: "GET", URL: "https://example.com/", Threshold: 1,
 	}
 	state, err := netpolicy.BuildJudgeState(a, "0123456789abcdef")
 	if err != nil {

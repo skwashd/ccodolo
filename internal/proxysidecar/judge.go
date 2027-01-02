@@ -76,7 +76,7 @@ func judgeURLOf(pol *netpolicy.Policy, c *judge.Client) string {
 
 // checkJudgeReload refuses a reload that needs another judge than the one the session
 // was loaded with. The client and its key were made at load, and a reload carries no key.
-// A change of the threshold or the purpose is fine: both are read from the policy for
+// A change of the threshold or the focus is fine: both are read from the policy for
 // each question.
 func checkJudgeReload(pol *netpolicy.Policy, loaded string) error {
 	if pol.Unknown != "judge" {

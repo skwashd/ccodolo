@@ -329,7 +329,7 @@ func TestListenUnixClosesItsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = l2.Close() }()
-	if fi, _ := os.Stat(filepath.Dir(fresh)); fi.Mode().Perm() != 0o700 {
+	if fi, _ := os.Stat(filepath.Dir(fresh)); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Fatalf("new directory mode %v", fi.Mode().Perm())
 	}
 }
@@ -361,7 +361,9 @@ func TestReviewCanRefuseAnAllowedRequestAndNeverAllowsARefusedOne(t *testing.T) 
 	if len(observed) != 3 {
 		t.Fatalf("observed %d decisions", len(observed))
 	}
-	if observed[1].Decision.Code != netpolicy.CodePrivateAddress || observed[0].Method != "GET" || observed[0].Duration <= 0 {
+	// The clock of Windows is coarse, and a decision there can take no time that it shows.
+	timed := observed[0].Duration > 0 || (runtime.GOOS == "windows" && observed[0].Duration == 0)
+	if observed[1].Decision.Code != netpolicy.CodePrivateAddress || observed[0].Method != "GET" || !timed {
 		t.Errorf("observations: %+v", observed)
 	}
 }
@@ -439,7 +441,7 @@ func (a *scoreAsker) Ask(ctx context.Context, q *netpolicy.Ask) netpolicy.Verdic
 }
 
 func judgePolicy(t *testing.T) *netpolicy.Policy {
-	return policy(t, netpolicy.Input{Unknown: "judge", Purpose: "Triage.", JudgeURL: "http://judge.test:8000", Allow: []string{"example.com"}})
+	return policy(t, netpolicy.Input{Unknown: "judge", Focus: "Triage.", JudgeURL: "http://judge.test:8000", Allow: []string{"example.com"}})
 }
 
 // The service resolves a question with the judge it was given, applies the

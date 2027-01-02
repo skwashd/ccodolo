@@ -24,6 +24,7 @@ ccodolo --project <project-name> [OPTIONS] [-- extra-agent-args]
 | `--build-only` | Build image without launching | — |
 | `--secrets <provider>:<ref>` | Fetch secrets from this source for this run, instead of the sources in `[secrets]`. Repeatable. Never saved to `ccodolo.toml`. See [Secrets](secrets.md) | From configuration |
 | `--no-secrets` | Skip the sources in `[secrets]` for this run | — |
+| `--focus <sentence>` | What this session is for, in a sentence or two, for this run. The judge of `[network]` compares each request with it, in place of the `focus` key. Never saved to `ccodolo.toml`. See [The Focus of a Session](network.md#the-focus-of-a-session) | `focus` from configuration, or a generic focus |
 
 ## Subcommands
 
@@ -85,6 +86,10 @@ The `completion` subcommand prints a shell completion script: see
 `--secrets` cannot combine with `--exec`, `--build-only`, or `--no-secrets`.
 Secrets are set when a container starts: `--exec` attaches to one that is
 already running, and `--build-only` never starts one.
+
+`--focus` cannot combine with `--exec` or `--build-only`, for the same reason: the
+focus is given to the proxy when a session starts. It is refused for a project
+whose `[network]` does not have `unknown = "judge"`.
 
 `--reconfigure` cannot combine with `--create-new`, `--exec`, or
 `--build-only`. If you run `--reconfigure` with no terminal attached, for

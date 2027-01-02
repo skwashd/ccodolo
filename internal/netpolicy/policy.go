@@ -40,7 +40,10 @@ type Policy struct {
 	// Unknown is what happens to a host that no rule names: "deny", "judge"
 	// or "allow".
 	Unknown string `json:"unknown"`
-	Purpose string `json:"purpose,omitempty"`
+	Focus   string `json:"focus,omitempty"`
+	// Focus is true when Focus was given to this one session with --focus. A reload that is
+	// built from the config files has to keep that focus: the files do not hold it.
+	FocusFromFlag bool `json:"focus_flag,omitempty"`
 	// Allow is the inspected web traffic: the entries of allow, the presets
 	// in it, and the hosts of the agent and of the MCP servers. A rule that
 	// Deny covers entirely is not here.
@@ -142,9 +145,11 @@ type Input struct {
 	// MCPServers are the servers in `mcp`.
 	MCPServers []MCPServer
 
-	Unknown            string
-	Allow, TCP, Deny   []string
-	Purpose            string
+	Unknown          string
+	Allow, TCP, Deny []string
+	Focus            string
+	// Focus is true when Focus came from --focus and not from the config.
+	FocusFromFlag      bool
 	AllowRuntimeSocket bool
 	// Credentials maps a variable name to its hosts.
 	Credentials map[string][]string
@@ -180,7 +185,8 @@ func Build(in Input) (Policy, error) {
 		Version:            WireVersion,
 		Agent:              in.Agent,
 		Unknown:            in.Unknown,
-		Purpose:            in.Purpose,
+		Focus:              in.Focus,
+		FocusFromFlag:      in.FocusFromFlag && in.Focus != "",
 		AllowRuntimeSocket: in.AllowRuntimeSocket,
 		Allow:              []Rule{},
 		TCP:                []TCPRule{},

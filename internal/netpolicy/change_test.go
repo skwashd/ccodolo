@@ -44,7 +44,7 @@ func TestDiffNamesTheHostsThatChanged(t *testing.T) {
 	if !slices.Equal(c.Hosts, want) {
 		t.Errorf("hosts: %v, want %v", c.Hosts, want)
 	}
-	if c.UnknownChanged || c.PurposeChanged || c.JudgeChanged {
+	if c.UnknownChanged || c.FocusChanged || c.JudgeChanged {
 		t.Errorf("%+v", c)
 	}
 	if got := Diff(&old, &old); len(got.Hosts) != 0 {

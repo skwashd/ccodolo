@@ -228,7 +228,7 @@ func runNetStatus(ctx context.Context, w io.Writer, name string) error {
 	if err := p.requireNetwork(); err != nil {
 		return err
 	}
-	saved, err := p.policyFor("")
+	saved, err := p.policyFor("", "")
 	if err != nil {
 		return fmt.Errorf("the saved rules cannot be built: %w", err)
 	}
@@ -255,8 +255,8 @@ func runNetStatus(ctx context.Context, w io.Writer, name string) error {
 			continue
 		}
 		want := saved.Digest()
-		if st.Agent != "" && st.Agent != p.merged.Agent {
-			if sp, perr := p.policyFor(st.Agent); perr == nil {
+		if (st.Agent != "" && st.Agent != p.merged.Agent) || st.SessionFocus != "" {
+			if sp, perr := p.policyFor(st.Agent, st.SessionFocus); perr == nil {
 				want = sp.Digest()
 			}
 		}
@@ -270,6 +270,9 @@ func runNetStatus(ctx context.Context, w io.Writer, name string) error {
 		}
 		if st.Agent != "" && st.Agent != p.merged.Agent {
 			_, _ = fmt.Fprintf(w, "  It was started with --agent %s, so it is compared with the rules for that agent.\n", logline.Clean(st.Agent, 40))
+		}
+		if st.SessionFocus != "" {
+			_, _ = fmt.Fprintf(w, "  It was started with --focus, so it keeps that focus and not the one of the file: %s\n", logline.Clean(st.SessionFocus, 200))
 		}
 		for _, ss := range have {
 			if ss.ID != s.ID {

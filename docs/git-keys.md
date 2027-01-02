@@ -428,7 +428,8 @@ file. Verify on your host, or on the forge.
 and each host says which file it came from, and shows the global value that a
 project replaced. A host that came from the global file shows as `global`, so
 you can see what a project inherits without reading both files. The launch line
-lists the same hosts.
+lists the same hosts. A `key` or `signing_key` that is not a reference or a path is
+printed as `(hidden: ...)`, because it may be a private key that was pasted there.
 
 ## Not in This Version
 

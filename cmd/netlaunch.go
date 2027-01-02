@@ -362,6 +362,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	nl := &netLaunch{session: s, token: token, policy: policy, lists: lists}
 	if judgeOn(cfg) {
 		nl.judge = &judgeLaunchInfo{URL: cfg.Network.Judge.URL, Threshold: cfg.Network.JudgeThreshold(), Remote: reach.Remote}
+		nl.judge.Focus, nl.judge.Source = cfg.Network.EffectiveFocus()
 	}
 	nl.certEnv, nl.warnings = certVars(cfg)
 	nl.agentVars = bundle.AgentVars(vars)

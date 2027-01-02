@@ -59,9 +59,12 @@ import (
 //     locks its own routes (embedded/scripts/lock.sh).
 //   - No read back of "isolated". The read back checks what exists: the mode of each
 //     network, and that it has a subnet and a gateway.
-//   - No --sysctl, so the proxy opens ports 53, 80 and 443 with NET_BIND_SERVICE as
-//     a user that is not root. Whether that gives the process the capability is for
-//     scripts/verify.sh apple to say.
+//   - No --sysctl, so the proxy is given NET_BIND_SERVICE as a user that is not root. That
+//     does NOT work: Apple's runtime sets no ambient capabilities, so the user loses the
+//     capability when its program starts, and iron-proxy was refused port 53 (a person's run
+//     of scripts/verify.sh apple, container 1.8.0). /proc/sys is read only there, so the proxy
+//     cannot set the sysctl itself as root either. What is left to try is in
+//     docs/development/testing.md, The Apple Runtime Checklist. The launch stays stopped.
 //   - No holder. A tcp entry's IP address is added to lo by the lock, and its
 //     forwarder starts from the lock as coder.
 //   - No --subnet choice. The runtime picks the agent's subnet. A listed address in
@@ -257,9 +260,10 @@ func (n appleNet) check(want, mode string) error {
 
 // --- the session ---
 
-// appleProxyCap lets the proxy, which is not root, listen on ports 53, 80 and 443.
-// Docker does it with a sysctl, which Apple's runtime has no flag for. Whether a
-// user that is not root gets a capability that is only added is checked on a Mac.
+// appleProxyCap is meant to let the proxy, which is not root, listen on ports 53, 80 and 443.
+// Docker does it with a sysctl, which Apple's runtime has no flag for. On its own the capability
+// is not enough there: see the list above. It stays in the bounding set, which a file
+// capability on iron-proxy would need.
 const appleProxyCap = "NET_BIND_SERVICE"
 
 // startNetworkApple is StartNetwork for Apple's runtime. In this order, removing

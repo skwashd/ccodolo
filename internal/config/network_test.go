@@ -44,18 +44,18 @@ func TestMergeNetworkAbsentStaysAbsent(t *testing.T) {
 
 func TestMergeNetworkSingleValuesAndUnions(t *testing.T) {
 	g := &Config{Network: &NetworkConfig{
-		Unknown: "deny", Purpose: "global", ProxyImage: "mirror.example.com/proxy",
+		Unknown: "deny", Focus: "global", ProxyImage: "mirror.example.com/proxy",
 		Allow: []string{"@github", "Docs.Example.com"}, TCP: []string{"10.20.0.15:5432"}, Deny: []string{"gist.github.com"},
 		AllowRuntimeSocket: bptr(true), Judge: &NetworkJudge{URL: "http://global:8000", Threshold: fptr(0.8)},
 	}}
 	p := &Config{Network: &NetworkConfig{
-		Unknown: "judge", Purpose: "project",
+		Unknown: "judge", Focus: "project",
 		Allow: []string{"docs.example.com.", "@npm"}, TCP: []string{"10.20.0.15:5432", "db.example.com:5432"}, Deny: []string{"*.evil.example.com"},
 		AllowRuntimeSocket: bptr(false), Judge: &NetworkJudge{Threshold: fptr(1)},
 	}}
 	m := Merge(g, p)
 	n := m.Network
-	if n.Unknown != "judge" || n.Purpose != "project" || n.ProxyImage != "mirror.example.com/proxy" {
+	if n.Unknown != "judge" || n.Focus != "project" || n.ProxyImage != "mirror.example.com/proxy" {
 		t.Errorf("single values: %+v", n)
 	}
 	if n.RuntimeSocketAllowed() {
@@ -159,7 +159,7 @@ func TestValidateNetwork(t *testing.T) {
 		"credential ip":         {NetworkConfig{Unknown: "deny", Credentials: map[string][]string{"T": {"10.0.0.5"}}}, "IP address"},
 		"bad image":             {NetworkConfig{ProxyImage: "bad image"}, "proxy_image"},
 		"image with dash":       {NetworkConfig{ProxyImage: "-v"}, "proxy_image"},
-		"purpose newline":       {NetworkConfig{Unknown: "deny", Purpose: "a\nb"}, "purpose"},
+		"focus newline":         {NetworkConfig{Unknown: "deny", Focus: "a\nb"}, "focus"},
 		"threshold zero":        {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{Threshold: fptr(0)}}, "over 0"},
 		"threshold over one":    {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{Threshold: fptr(1.01)}}, "over 0"},
 		"threshold one":         {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{Threshold: fptr(1)}}, ""},
@@ -217,7 +217,7 @@ func TestValidateNetworkWithoutUnknown(t *testing.T) {
 		want string
 	}{
 		"allow":              {&NetworkConfig{Allow: []string{"a.example.com"}}, "sets allow but has no unknown"},
-		"several":            {&NetworkConfig{TCP: []string{"a.example.com:5432"}, Deny: []string{"b.example.com"}, Purpose: "x"}, "tcp, deny, purpose"},
+		"several":            {&NetworkConfig{TCP: []string{"a.example.com:5432"}, Deny: []string{"b.example.com"}, Focus: "x"}, "tcp, deny, focus"},
 		"credentials":        {&NetworkConfig{Credentials: map[string][]string{"T": {"a.example.com"}}}, "credentials"},
 		"judge":              {&NetworkConfig{Judge: &NetworkJudge{URL: "http://x.example.com"}}, "judge"},
 		"runtime socket":     {&NetworkConfig{AllowRuntimeSocket: bptr(true)}, "allow_runtime_socket"},
@@ -259,20 +259,20 @@ func TestValidateNetworkJudge(t *testing.T) {
 		n    *NetworkConfig
 		want string
 	}{
-		"no judge":    {&NetworkConfig{Unknown: "judge", Purpose: "x"}, "no [network.judge] url"},
-		"no url":      {&NetworkConfig{Unknown: "judge", Purpose: "x", Judge: &NetworkJudge{Threshold: fptr(0.5)}}, "no [network.judge] url"},
-		"no purpose":  {&NetworkConfig{Unknown: "judge", Judge: &NetworkJudge{URL: "http://j.example.com"}}, "no purpose"},
-		"complete":    {&NetworkConfig{Unknown: "judge", Purpose: "x", Judge: &NetworkJudge{URL: "http://j.example.com"}}, ""},
-		"deny, extra": {&NetworkConfig{Unknown: "deny", Purpose: "x", Judge: &NetworkJudge{URL: "http://j.example.com"}}, ""},
+		"no judge":    {&NetworkConfig{Unknown: "judge", Focus: "x"}, "no [network.judge] url"},
+		"no url":      {&NetworkConfig{Unknown: "judge", Focus: "x", Judge: &NetworkJudge{Threshold: fptr(0.5)}}, "no [network.judge] url"},
+		"no focus":    {&NetworkConfig{Unknown: "judge", Judge: &NetworkJudge{URL: "http://j.example.com"}}, ""},
+		"complete":    {&NetworkConfig{Unknown: "judge", Focus: "x", Judge: &NetworkJudge{URL: "http://j.example.com"}}, ""},
+		"deny, extra": {&NetworkConfig{Unknown: "deny", Focus: "x", Judge: &NetworkJudge{URL: "http://j.example.com"}}, ""},
 	} {
 		err := ValidateMerged(&Config{Network: tc.n})
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: error = %v, want %q", name, err, tc.want)
 		}
 	}
-	// The url may come from the global file and the purpose from the project.
+	// The url may come from the global file and the focus from the project.
 	g := &Config{Network: &NetworkConfig{Judge: &NetworkJudge{URL: "http://j.example.com"}}}
-	p := &Config{Network: &NetworkConfig{Unknown: "judge", Purpose: "x"}}
+	p := &Config{Network: &NetworkConfig{Unknown: "judge", Focus: "x"}}
 	if err := ValidateMerged(Merge(g, p)); err != nil {
 		t.Error(err)
 	}
@@ -457,7 +457,7 @@ func TestNetworkSaveAndLoad(t *testing.T) {
 	cfg := &Config{Agent: "claude", Network: &NetworkConfig{
 		Enabled: bptr(true), Unknown: "judge",
 		Allow: []string{"@github", "docs.example.com"}, TCP: []string{"10.20.0.15:5432"}, Deny: []string{"gist.github.com"},
-		AllowRuntimeSocket: bptr(false), Purpose: "Triage and refine tickets.",
+		AllowRuntimeSocket: bptr(false), Focus: "Triage and refine tickets.",
 		ProxyImage:  "artifactory.example.com/docker-remote/skwashd/ccodolo-proxy",
 		Credentials: map[string][]string{"GH_TOKEN": {"github.com", "api.github.com"}},
 		Judge:       &NetworkJudge{URL: "http://host.docker.internal:8000", Threshold: fptr(1)},
@@ -513,7 +513,7 @@ unknown = "judge"
 allow = ["@github", "docs.example.com", "api.example.com:8443"]
 tcp = ["primary.db.example.com:5432", "10.20.0.15:5432"]
 deny = ["gist.github.com"]
-purpose = "Triage and refine tickets."
+focus = "Triage and refine tickets."
 proxy_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-proxy"
 
 [network.credentials]
@@ -731,7 +731,7 @@ func TestDumpJudgeURL(t *testing.T) {
 // hand the key to it, and the error names the variable and the list, never a value.
 func TestJudgeKeyClashes(t *testing.T) {
 	judge := func() *NetworkConfig {
-		return &NetworkConfig{Unknown: "judge", Purpose: "x", Judge: &NetworkJudge{URL: "https://judge.example.com", Key: "JUDGE_API_KEY"}}
+		return &NetworkConfig{Unknown: "judge", Focus: "x", Judge: &NetworkJudge{URL: "https://judge.example.com", Key: "JUDGE_API_KEY"}}
 	}
 	for name, tc := range map[string]struct {
 		cfg  Config

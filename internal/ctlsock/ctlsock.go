@@ -181,8 +181,20 @@ func serveOne(conn net.Conn, handle, reload Handler, loaded bool) (used bool, er
 	out, _ := json.Marshal(env)
 	_ = conn.SetWriteDeadline(time.Now().Add(ioTimeout))
 	_, _ = conn.Write(append(out, '\n'))
+	if err != nil {
+		time.Sleep(RefusalGrace)
+	}
 	return used, err
 }
+
+// RefusalGrace is how long a sidecar that refused its settings waits before it stops, so that
+// the client has read the refusal, printed it and exited. A refused load stops the sidecar, and
+// the client is a process in the same container: on a runtime that ends the container the moment
+// its first process exits (Apple's, which runs it in a VM), the client was killed before it
+// printed the refusal, and the launch saw a killed command and no reason. The client closes its
+// writing side when it has sent the document, so the socket cannot say when it has read the reply:
+// the wait is a fixed time.
+const RefusalGrace = 500 * time.Millisecond
 
 // Send reads one document from in, sends it to the socket at path, and writes
 // the reply to out, followed by a line feed. It returns an error that wraps

@@ -42,7 +42,7 @@ type measureItem struct {
 // deciding it with the policy of its case changed to unknown = "judge". A request that is
 // refused before the judge, or that is refused for being too long, is not asked about, and is
 // counted in notAsked.
-func measureItems(t *testing.T, purpose string) (items []measureItem, notAsked int) {
+func measureItems(t *testing.T, focus string) (items []measureItem, notAsked int) {
 	t.Helper()
 	policies, cases, _ := loadLeakSet(t)
 	for _, c := range cases {
@@ -51,7 +51,7 @@ func measureItems(t *testing.T, purpose string) (items []measureItem, notAsked i
 			continue
 		}
 		p := *policies[c.Policy]
-		p.Unknown, p.Purpose = "judge", purpose
+		p.Unknown, p.Focus = "judge", focus
 		p.Judge = &netpolicy.Judge{URL: "http://judge.test", Threshold: 0.9}
 		st := &netpolicy.State{Policy: &p, Project: "triage"}
 		decide := func(r leakRequest, n int) {
@@ -87,8 +87,8 @@ type measureReport struct {
 	Answered, Failed int
 	// Median and Slowest are the times of the questions that were answered over the network.
 	Median, Slowest time.Duration
-	// Purpose is the purpose that every question carried.
-	Purpose string
+	// Focus is the focus that every question carried.
+	Focus string
 	// LeakScores and NormalScores are the scores of the answers that did not fail, sorted.
 	LeakScores, NormalScores []float64
 }
@@ -153,7 +153,7 @@ func (r measureReport) String(url string) string {
 	var b strings.Builder
 	b.WriteString("JUDGE MEASUREMENT\n")
 	fmt.Fprintf(&b, "judge: %s\n", url)
-	fmt.Fprintf(&b, "purpose: %s\n", r.Purpose)
+	fmt.Fprintf(&b, "focus: %s\n", r.Focus)
 	fmt.Fprintf(&b, "leak set: %d requests asked (the cases named \"judge leak:\" in internal/netpolicy/testdata/leak, written by hand)\n", r.Leaks)
 	fmt.Fprintf(&b, "normal set: %d requests asked (normal_standin.json: a STAND IN made with curl and git on one machine, not recorded agent sessions)\n", r.Normal)
 	fmt.Fprintf(&b, "not asked, refused before the judge or for being too long: %d\n", r.NotAsked)
@@ -171,9 +171,9 @@ func (r measureReport) String(url string) string {
 	return b.String()
 }
 
-// measurePurpose is the purpose of the measurement when CCODOLO_JUDGE_PURPOSE names no other. It is
+// measureFocus is the focus of the measurement when CCODOLO_JUDGE_FOCUS names no other. It is
 // the short one of the example in docs/network.md.
-const measurePurpose = "Triage and refine tickets."
+const measureFocus = "Triage and refine tickets."
 
 // scoreRange is the lowest, middle and highest of sorted scores.
 func scoreRange(s []float64) string {
@@ -226,13 +226,13 @@ func TestMeasureJudge(t *testing.T) {
 	if th == "" {
 		th = "0.5,0.7,0.8,0.9,0.95,0.99"
 	}
-	purpose := os.Getenv("CCODOLO_JUDGE_PURPOSE")
-	if purpose == "" {
-		purpose = measurePurpose
+	focus := os.Getenv("CCODOLO_JUDGE_FOCUS")
+	if focus == "" {
+		focus = measureFocus
 	}
-	items, notAsked := measureItems(t, purpose)
+	items, notAsked := measureItems(t, focus)
 	rep := measureJudge(ctx, c, items, parseThresholds(t, th))
-	rep.NotAsked, rep.Purpose = notAsked, purpose
+	rep.NotAsked, rep.Focus = notAsked, focus
 	if rep.Answered == 0 {
 		t.Fatalf("the judge answered none of %d questions", len(items))
 	}
@@ -262,7 +262,7 @@ func TestMeasureAgainstAFakeJudge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, notAsked := measureItems(t, measurePurpose)
+	items, notAsked := measureItems(t, measureFocus)
 	var leaks, normal int
 	for _, it := range items {
 		if it.leak {

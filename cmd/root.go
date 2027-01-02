@@ -44,6 +44,7 @@ var (
 	flagDashboard   bool
 	flagSecrets     []string
 	flagNoSecrets   bool
+	flagFocus       string
 	flagMCPs        string
 	flagConnectors  string
 )
@@ -94,6 +95,7 @@ func init() {
 	rootCmd.Flags().StringVar(&flagConnectors, "connectors", "", "Comma-separated account connectors to turn on, saved as the project's account_connectors; names may contain spaces. Empty means none. For a new project or with --reconfigure")
 	rootCmd.Flags().StringArrayVar(&flagSecrets, "secrets", nil, "Secrets source as <provider>:<ref>, for this run only; repeatable. Replaces [secrets] from config")
 	rootCmd.Flags().BoolVar(&flagNoSecrets, "no-secrets", false, "Skip the secrets sources in config for this run")
+	rootCmd.Flags().StringVar(&flagFocus, "focus", "", "What this session is for, in a sentence or two, for this run only. The judge of [network] compares each request with it, in place of focus in config")
 	// Deprecated in favour of the dashboard subcommand; hidden from help but
 	// still accepted so existing scripts and aliases keep working.
 	rootCmd.Flags().BoolVar(&flagDashboard, "dashboard", false, "Deprecated: use `ccodolo dashboard`")
@@ -400,6 +402,20 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	}
 	if err := rt.CheckHost(); err != nil {
 		return err
+	}
+
+	// --focus is the focus of this run, for the judge. The proxy is given it when the
+	// session starts, so it means nothing on a run that starts none.
+	if flagFocus != "" {
+		switch {
+		case flagExec:
+			return fmt.Errorf("--focus cannot be used with --exec: the focus is set when the session starts; --exec attaches to a running one")
+		case flagBuildOnly:
+			return fmt.Errorf("--focus cannot be used with --build-only: the focus is set when the session starts, and a build has none")
+		}
+		if err := cfg.ApplyFocus(flagFocus); err != nil {
+			return err
+		}
 	}
 
 	// Handle --exec mode. [secrets] from config is ignored: the running

@@ -39,7 +39,7 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		},
 		Network: &NetworkConfig{
 			Unknown: "deny", Allow: []string{"@github", "docs.example.com"}, TCP: []string{"10.20.0.15:5432"},
-			Deny: []string{"gist.github.com"}, Purpose: "Global purpose.", ProxyImage: "mirror.example.com/proxy", ProxyMemory: "3g", MaxConnections: 16,
+			Deny: []string{"gist.github.com"}, Focus: "Global focus.", ProxyImage: "mirror.example.com/proxy", ProxyMemory: "3g", MaxConnections: 16,
 			AllowRuntimeSocket: &tmuxOff,
 			Credentials:        map[string][]string{"GH_TOKEN": {"github.com"}, "NPM_TOKEN": {"registry.npmjs.org"}},
 			Judge:              &NetworkJudge{URL: "http://host.docker.internal:8000", Threshold: &globalThreshold},
@@ -76,7 +76,7 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		},
 		Network: &NetworkConfig{
 			Enabled: &tmuxOn, Unknown: "judge", Allow: []string{"@npm", "docs.example.com"}, TCP: []string{"db.example.com:5432"},
-			Deny: []string{"*.evil.example.com"}, Purpose: "Project purpose.", AllowRuntimeSocket: &tmuxOn, MaxConnections: 32,
+			Deny: []string{"*.evil.example.com"}, Focus: "Project focus.", AllowRuntimeSocket: &tmuxOn, MaxConnections: 32,
 			Credentials: map[string][]string{"GH_TOKEN": {"api.github.com"}},
 			Judge:       &NetworkJudge{Threshold: &projectThreshold},
 		},
@@ -206,7 +206,7 @@ func TestWriteAnnotatedNotes(t *testing.T) {
 		`  "db.example.com:5432",  # project`,
 		`  "*.evil.example.com",  # project`,
 		`allow_runtime_socket = true  # project (overrides global: false)`,
-		`purpose = "Project purpose."  # project (overrides global: "Global purpose.")`,
+		`focus = "Project focus."  # project (overrides global: "Global focus.")`,
 		`proxy_image = "mirror.example.com/proxy"  # global`,
 		`proxy_memory = "3g"  # global`,
 		`max_connections = 32  # project (overrides global: 16)`,

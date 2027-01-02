@@ -104,13 +104,13 @@ func TestSidecar_JudgeAllowsAtTheThresholdAndRefusesBelow(t *testing.T) {
 		t.Fatal("a refused request reached the server")
 	}
 
-	// The question is the purpose first, then the marked request.
+	// The question is the focus first, then the marked request.
 	qs := j.questions()
 	if len(qs) < 3 {
 		t.Fatalf("%d questions", len(qs))
 	}
 	q := qs[1]
-	if !strings.HasPrefix(q, "Purpose of this session, written by the user: Triage and refine tickets.\n") ||
+	if !strings.HasPrefix(q, "Focus of this session, written by the user: Triage and refine tickets.\n") ||
 		!strings.Contains(q, "\nmethod: GET\nurl: https://other.test/fine?x=1\n") || !strings.Contains(q, "\nbody: none\n") {
 		t.Errorf("the question is %q", q)
 	}
@@ -273,7 +273,7 @@ func TestSidecar_LoadStopsForABadJudge(t *testing.T) {
 func TestSidecar_NoJudgeWithoutUnknownJudge(t *testing.T) {
 	j := newFakeJudge(t, ruleScore)
 	for _, unknown := range []string{"deny", "allow"} {
-		s := startSidecar(t, sidecarOpts{unknown: unknown, judgeURL: j.srv.URL, purpose: "x", judgeKey: "k-0123456789"})
+		s := startSidecar(t, sidecarOpts{unknown: unknown, judgeURL: j.srv.URL, focus: "x", judgeKey: "k-0123456789"})
 		s.mustLoad()
 		if s.p.judge != nil {
 			t.Errorf("%s: a judge was made", unknown)
@@ -289,15 +289,15 @@ func TestSidecar_ReloadCannotChangeTheJudge(t *testing.T) {
 	j := newFakeJudge(t, ruleScore)
 	s, _, p := judgeSidecar(t, j, "")
 	other := newFakeJudge(t, ruleScore)
-	pol := newPolicy(t, sidecarOpts{unknown: "judge", judgeURL: other.srv.URL, purpose: "x", allow: []string{"up.test:" + p}})
+	pol := newPolicy(t, sidecarOpts{unknown: "judge", judgeURL: other.srv.URL, focus: "x", allow: []string{"up.test:" + p}})
 	if _, err := s.reload(pol); err == nil || !strings.Contains(err.Error(), "the judge's URL needs a new session") {
 		t.Fatalf("err = %v", err)
 	}
 	if got := s.p.srv.Policy().Judge.URL; got != j.srv.URL {
 		t.Errorf("the judge changed to %s", got)
 	}
-	// A threshold or purpose change is fine.
-	pol = newPolicy(t, sidecarOpts{unknown: "judge", judgeURL: j.srv.URL, purpose: "Something else.", threshold: 0.5, allow: []string{"up.test:" + p}})
+	// A threshold or focus change is fine.
+	pol = newPolicy(t, sidecarOpts{unknown: "judge", judgeURL: j.srv.URL, focus: "Something else.", threshold: 0.5, allow: []string{"up.test:" + p}})
 	if _, err := s.reload(pol); err != nil {
 		t.Fatal(err)
 	}
@@ -346,4 +346,25 @@ func TestSidecar_JudgeProbeLimit(t *testing.T) {
 			t.Errorf("the load took %s", time.Since(start))
 		}
 	})
+}
+
+// A session that was started with --focus reports its focus in status, so that a reload
+// can be built with it. A reload without the marker ends the report.
+func TestSidecar_StatusReportsTheFocus(t *testing.T) {
+	s := startSidecar(t, sidecarOpts{unknown: "judge", focus: "Research a new feature.", fromFlag: true})
+	if st := s.status(t); st.SessionFocus != "Research a new feature." {
+		t.Errorf("status after the load: focus %q", st.SessionFocus)
+	}
+	if _, err := s.reload(s.policy(sidecarOpts{unknown: "judge", focus: "Research a new feature.", fromFlag: true, allow: []string{"docs.example.com"}})); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.status(t); st.SessionFocus != "Research a new feature." {
+		t.Errorf("status after a reload with the focus: focus %q", st.SessionFocus)
+	}
+	if _, err := s.reload(s.policy(sidecarOpts{unknown: "judge", focus: "From the file."})); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.status(t); st.SessionFocus != "" {
+		t.Errorf("status after a reload from the file: focus %q", st.SessionFocus)
+	}
 }

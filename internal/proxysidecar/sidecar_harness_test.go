@@ -54,9 +54,11 @@ type sidecarOpts struct {
 	noIron bool
 	// judge is the judge for unknown = "judge". Nil makes one that scores every question 0.1.
 	judge *fakeJudge
-	// judgeURL, purpose and threshold are what the policy says about the judge. startSidecar fills the URL.
-	judgeURL, purpose string
-	threshold         float64
+	// judgeURL, focus and threshold are what the policy says about the judge. startSidecar fills the URL.
+	judgeURL, focus string
+	// fromFlag is true when the focus was given with --focus.
+	fromFlag  bool
+	threshold float64
 	// judgeKey is the key in the load document.
 	judgeKey string
 	// maxConns is max_connections in the load document, 0 for none.
@@ -68,7 +70,7 @@ func newPolicy(t *testing.T, o sidecarOpts) netpolicy.Policy {
 	if o.unknown == "" {
 		o.unknown = "deny"
 	}
-	p, err := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: o.unknown, Allow: o.allow, TCP: o.tcp, Deny: o.deny, Credentials: o.credentials, Purpose: o.purpose, JudgeURL: o.judgeURL, JudgeThreshold: o.threshold})
+	p, err := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: o.unknown, Allow: o.allow, TCP: o.tcp, Deny: o.deny, Credentials: o.credentials, Focus: o.focus, FocusFromFlag: o.fromFlag, JudgeURL: o.judgeURL, JudgeThreshold: o.threshold})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +90,8 @@ func startSidecar(t *testing.T, o sidecarOpts) *sidecar {
 		}
 		s.judge = o.judge
 		o.judgeURL = o.judge.srv.URL
-		if o.purpose == "" {
-			o.purpose = "Triage and refine tickets."
+		if o.focus == "" {
+			o.focus = "Triage and refine tickets."
 		}
 	}
 	s.dns = startTestDNS(t, testNames)
@@ -196,8 +198,8 @@ func (s *sidecar) policy(o sidecarOpts) netpolicy.Policy {
 	s.t.Helper()
 	if o.unknown == "judge" && s.judge != nil {
 		o.judgeURL = s.judge.srv.URL
-		if o.purpose == "" {
-			o.purpose = "Triage and refine tickets."
+		if o.focus == "" {
+			o.focus = "Triage and refine tickets."
 		}
 	}
 	return newPolicy(s.t, o)

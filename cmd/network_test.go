@@ -92,7 +92,7 @@ func TestDumpShowsNetworkOrigins(t *testing.T) {
 [network]
 unknown = "judge"
 allow = ["@npm", "docs.example.com"]
-purpose = "Triage tickets."
+focus = "Triage tickets."
 
 [network.credentials]
 GH_TOKEN = ["api.github.com"]
@@ -114,7 +114,7 @@ key = "JUDGE_API_KEY"
 		`  "docs.example.com",  # global`,
 		`  "10.20.0.15:5432",  # global`,
 		`  "gist.github.com",  # global`,
-		`purpose = "Triage tickets."  # project`,
+		`focus = "Triage tickets."  # project`,
 		"[network.credentials]\n",
 		`GH_TOKEN = ["api.github.com"]  # project (overrides global: ["github.com"])`,
 		"[network.judge]\n",

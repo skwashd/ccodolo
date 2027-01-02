@@ -210,7 +210,7 @@ func TestBuildUnobservedAgentWarns(t *testing.T) {
 
 func TestBuildCredentialsAndJudge(t *testing.T) {
 	in := base()
-	in.Unknown, in.Purpose = "judge", "Triage."
+	in.Unknown, in.Focus = "judge", "Triage."
 	in.Credentials = map[string][]string{"NPM_TOKEN": {"registry.npmjs.org"}, "GH_TOKEN": {"github.com", "API.github.com", "github.com"}}
 	in.JudgeURL = "http://host.docker.internal:8000"
 	p := mustBuild(t, in)

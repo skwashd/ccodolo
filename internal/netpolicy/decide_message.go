@@ -45,7 +45,7 @@ func (d Decision) Message(project string) string {
 	case CodeJudgeUnavailable:
 		fmt.Fprintf(&sb, "%s is not allowed for this project, and the judge was not asked.%s", name, noRoute)
 	case CodeJudgeRefused:
-		fmt.Fprintf(&sb, "the judge of this project looked at that request to %s and refused it: it does not fit the purpose of the project, or it may carry private data. Ask the user to add %s to allow if it should pass.%s", name, name, noRoute)
+		fmt.Fprintf(&sb, "the judge of this project looked at that request to %s and refused it: it does not fit the focus of the project, or it may carry private data. Ask the user to add %s to allow if it should pass.%s", name, name, noRoute)
 	case CodeJudgeFailed:
 		fmt.Fprintf(&sb, "the judge of this project did not answer for that request to %s, so it was refused. It may pass if you try again later.%s", name, noRoute)
 	case CodeJudgeTooLong:

@@ -15,7 +15,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
-const judgeNet = "\n[network]\nunknown = \"judge\"\npurpose = \"Triage and refine tickets.\"\nallow = [\"docs.example.com\"]\n[network.judge]\nurl = \"http://host.docker.internal:8000\"\nkey = \"JUDGE_API_KEY\"\n"
+const judgeNet = "\n[network]\nunknown = \"judge\"\nfocus = \"Triage and refine tickets.\"\nallow = [\"docs.example.com\"]\n[network.judge]\nurl = \"http://host.docker.internal:8000\"\nkey = \"JUDGE_API_KEY\"\n"
 
 const judgeKeyValueForTest = "jk-9f8e7d6c5b4a3210"
 
@@ -50,7 +50,7 @@ func TestJudgeOnTheHostLaunch(t *testing.T) {
 	if !strings.Contains(load, `"judge_key":"`+b64+`"`) {
 		t.Errorf("the key is not in the load document")
 	}
-	if !strings.Contains(load, `"judge":{"url":"http://host.docker.internal:8000","threshold":0.9}`) || !strings.Contains(load, `"purpose":"Triage and refine tickets."`) {
+	if !strings.Contains(load, `"judge":{"url":"http://host.docker.internal:8000","threshold":0.9}`) || !strings.Contains(load, `"focus":"Triage and refine tickets."`) {
 		t.Errorf("the policy in the load document: %s", load)
 	}
 	// The key is in no argv, no environment of the agent, no output.
@@ -187,7 +187,7 @@ func TestJudgeAddressRule(t *testing.T) {
 	}
 	t.Cleanup(func() { judgeResolver = old })
 	mk := func(url string) *config.Config {
-		return &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "judge", Purpose: "x", Judge: &config.NetworkJudge{URL: url}}}
+		return &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "judge", Focus: "x", Judge: &config.NetworkJudge{URL: url}}}
 	}
 	for url, want := range map[string]string{
 		"http://judge.example.com:8000":    "use https",
@@ -246,11 +246,11 @@ func TestJudgeStopsOnAppleWhateverElse(t *testing.T) {
 	}
 }
 
-// judge without a url, or without a purpose, still stops the launch.
-func TestJudgeWithoutURLOrPurposeStopsTheLaunch(t *testing.T) {
+// judge without a url still stops the launch. Without a focus it does not: the judge is
+// given the generic one (TestFocus in internal/config).
+func TestJudgeWithoutURLStopsTheLaunch(t *testing.T) {
 	for name, tc := range map[string]struct{ net, want string }{
-		"no url":     {"\n[network]\nunknown = \"judge\"\npurpose = \"x\"\n", "no [network.judge] url"},
-		"no purpose": {"\n[network]\nunknown = \"judge\"\n[network.judge]\nurl = \"http://host.docker.internal:8000\"\n", "no purpose"},
+		"no url": {"\n[network]\nunknown = \"judge\"\nfocus = \"x\"\n", "no [network.judge] url"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := setupNet(t, "", projectClaude+tc.net)
@@ -265,7 +265,7 @@ func TestJudgeWithoutURLOrPurposeStopsTheLaunch(t *testing.T) {
 	}
 }
 
-const judgeNetProject = "# a comment\nagent = \"claude\"\n\n[network]\nunknown = \"judge\"\npurpose = \"Triage.\"\nallow = [\"docs.example.com\"]\n\n[network.judge]\nurl = \"http://judge.example.com:8000\"\nkey = \"JUDGE_API_KEY\"\n"
+const judgeNetProject = "# a comment\nagent = \"claude\"\n\n[network]\nunknown = \"judge\"\nfocus = \"Triage.\"\nallow = [\"docs.example.com\"]\n\n[network.judge]\nurl = \"http://judge.example.com:8000\"\nkey = \"JUDGE_API_KEY\"\n"
 
 // Building a policy never touches the network. net allow, net deny, net log and net status build
 // one, and a judge at a name that needs a lookup must not make them look it up, or fail when the
@@ -296,7 +296,7 @@ func TestNetCommandsMakeNoLookupOfTheJudge(t *testing.T) {
 		t.Errorf("the judge's host was looked up: %v", lookups)
 	}
 	// The same config stops a launch, which is where the lookup belongs.
-	cfg := &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "judge", Purpose: "x", Judge: &config.NetworkJudge{URL: "http://judge.example.com:8000"}}}
+	cfg := &config.Config{Agent: "claude", Network: &config.NetworkConfig{Unknown: "judge", Focus: "x", Judge: &config.NetworkJudge{URL: "http://judge.example.com:8000"}}}
 	if err := checkNetworkLoad(cfg); err == nil || !strings.Contains(err.Error(), "could not be looked up") {
 		t.Errorf("the launch check: %v", err)
 	}

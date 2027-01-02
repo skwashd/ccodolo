@@ -200,13 +200,20 @@ func ParseCredentialHost(s string) (string, error) {
 	return p.Host, nil
 }
 
+// Showable reports whether an entry of allow, tcp, deny or a credential's hosts looks like a host
+// name, a host and port, a wildcard or a preset name, so that a message or `ccodolo dump` may
+// repeat it.
+func Showable(s string) bool {
+	return len(s) <= 100 && hostLike.MatchString(s)
+}
+
 // shown returns s for an error message, quoted, only when it looks like a
 // host name, a host and port, a wildcard or a preset name. Anything else is
 // described and not quoted: an entry is meant to be a host name, so a value
 // that is not one may be a token or a URL with a password, pasted into the
 // wrong place. The reason that follows says what is wrong.
 func shown(s string) string {
-	if len(s) > 100 || !hostLike.MatchString(s) {
+	if !Showable(s) {
 		return "(not shown: it is not a host name, so it may be a value pasted into the wrong place)"
 	}
 	return strconv.Quote(s)

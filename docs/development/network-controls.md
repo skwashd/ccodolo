@@ -485,7 +485,8 @@ for `scripts/verify.sh apple` to say.
 
 **The sidecars.** Each is started on the outside network and the agent's network at once, in that order
 (`SidecarSpec.Networks`): the source gives the default route to the first interface only
-(`IsolatedInterfaceStrategy`). The proxy has `--cap-add NET_BIND_SERVICE` and publishes `ports` with `--publish`. A tcp
+(`IsolatedInterfaceStrategy`). The proxy has `--cap-add NET_BIND_SERVICE`, which is **not enough** for a user that is not root to open ports 53, 80 and 443 there
+([Testing](testing.md#the-apple-runtime-checklist)), and publishes `ports` with `--publish`. A tcp
 entry has no holder here: its address goes on `lo` and its forwarder starts in the lock.
 
 **What Apple's runtime does not have, and what the code does.**
@@ -496,7 +497,7 @@ entry has no holder here: its address goes on `lo` and its forwarder starts in t
 | `--ip` | Reads each address with `container inspect`. No address plan, and no fixed address for the agent. A sidecar at a tcp entry's address stops the launch. A tcp entry at the Mac's address (the network's first), or anywhere in the subnet of the agent's network or of the outside network, stops it too: the lock puts a listed address on `lo`, and the proxy would look for the real host on the network it is on. An address elsewhere is allowed, and whether the proxy reaches it through the outside network's NAT is unknown. | The shape of `inspect`. Whether a tcp address elsewhere works. |
 | A subnet choice | The runtime picks it. A tcp address inside it is not a problem, because an address on `lo` wins. | |
 | An isolated mode | The read back checks `mode` (`hostOnly` for the agent's network, `nat` for the other), a subnet and a gateway, from `container network inspect`. The gateway is the Mac, and is the proof's first address. | Whether the proof, which cannot tell "no route" from "nothing listens", passes beside a listener on the Mac. The script has one. |
-| `--sysctl` | NET_BIND_SERVICE for the proxy, and the lock's write for `coder`. | Whether a user that is not root gets a capability that is only added. |
+| `--sysctl` | NET_BIND_SERVICE for the proxy, and the lock's write for `coder`. | Neither works: a capability that is only added does not reach a user that is not root, and `/proc/sys` is read only. A file capability on iron-proxy is what is left to try. |
 | `host.docker.internal` | Nothing yet. | [Judge Candidates](testing.md#judge-candidates) has three to try. |
 
 **What the first spike left.** The spike ran one sidecar. The lock takes a list, and the tests run it with one and with
@@ -565,7 +566,7 @@ unknown = "judge"                      # "deny", "judge" or "allow"
 allow = ["@github", "@npm", "docs.aws.amazon.com", "api.example.com:8443"]
 tcp = ["primary.db.example.com:5432", "10.20.0.15:5432"]
 deny = ["gist.github.com"]
-purpose = "Triage and refine tickets. Reads public docs and issues."
+focus = "Triage and refine tickets. Reads public docs and issues."
 
 [network.judge]
 url = "http://host.docker.internal:8000"
@@ -690,8 +691,14 @@ proxy sidecar can use it.
 |-----|----------|
 | `allow`, `tcp`, `deny` | Union. `deny` always wins. |
 | `credentials` | By name. The project's hosts replace the global ones. |
-| `unknown`, `purpose`, `proxy_image`, `proxy_memory`, `allow_runtime_socket`, `enabled` | Project overrides global |
+| `unknown`, `focus`, `proxy_image`, `proxy_memory`, `allow_runtime_socket`, `enabled` | Project overrides global |
 | `judge` | Project overrides global, `url` and `threshold` each on their own |
+
+The focus of a session is not always the merged `focus`. `--focus` gives one run its own
+(`Config.ApplyFocus`, in `internal/config/focus.go`), and a judge with neither is given
+`config.GenericFocus`. `NetworkConfig.EffectiveFocus` is the one place that picks. The policy marks a
+focus from `--focus` (`Policy.FocusFromFlag`), the proxy reports it in `status`, and `policyFor` in
+`cmd/net.go` builds a reload with it, because the files do not hold it.
 
 Nothing in the repository is read for this. A repository cannot widen its own
 sandbox.
@@ -1080,14 +1087,14 @@ shape is an error, a number outside 0 to 1 is an error, and a key is sent as `Au
 for a gateway in front of the server, which is ccodolo's choice. The models read 32,768 tokens, and
 a question is under 20 KB. The wire types are in `internal/judge/judge.go` with the same note.
 
-- `unknown = "judge"` with no `url` or no `purpose` stops the launch, and so does a key
+- `unknown = "judge"` with no `url` stops the launch, and so does a key
   (`[network.judge] key`, the name of a variable) with no value.
 - The proxy asks one test question when it loads its settings. A judge with no useful answer stops
   the launch, with its address and the problem. During a session an error or a timeout is a refusal.
 - It sees placeholders, never real credentials: the decision service is before the swap. A remote judge
   does see the URLs and request bodies it is asked about, and the launch says so.
-- `purpose` is required with a judge. The proxy cannot see the conversation, so
-  the judge has nothing else to compare a request with.
+- The judge always has a focus: `--focus`, or `focus` in `[network]`, or the generic one. The proxy cannot
+  see the conversation, so the judge has nothing else to compare a request with.
 
 **Where it sits.** `Decide` is pure, and a call to a judge is not, so the judge is not a check that
 runs the call. `checkJudge` is the last check. It builds an `Ask` and returns a refusal, `judge_unavailable`, that
@@ -1097,7 +1104,7 @@ is returned as it is, so the judge can only allow what every earlier check passe
 that has no `Asker` refuses. The `Asker` of the proxy sidecar is `internal/judge.Client`, which is the only code that
 links an HTTP client for the judge. `go list -deps .` still shows no gRPC, and the fuzz test and the leak set run with a fake.
 
-**The question.** The agent writes the request, and may write text that is meant to persuade the judge. The purpose
+**The question.** The agent writes the request, and may write text that is meant to persuade the judge. The focus
 comes first. The request follows between two marker lines that hold a code made for each question. The agent's
 text is escaped (line breaks, control characters, characters that do not print and the backslash), so it cannot begin a line. Every part has a cap: 2 KB of URL, 16 headers
 of 200 bytes, 4 KB of body. A request over a cap is refused with `judge_too_long` and never cut. A header that looks like a credential is shown by name only. `BuildJudgeState` is the one
@@ -1113,7 +1120,7 @@ seconds with no question, and then one failure reopens it. A failure is an error
 answer that cannot be used, and a low score is not one. Four questions at once, and the rest wait for the
 20 second limit. A redirect is never followed.
 
-**Memory.** An answer is remembered for ten minutes for the exact request: method, whole URL, purpose and the
+**Memory.** An answer is remembered for ten minutes for the exact request: method, whole URL, focus and the
 headers that the judge saw, and never a body, so a request with a body is always asked. The key is an HMAC with a
 key made for the session, so the table holds no URL. 1000 entries, and the oldest goes first. A reload drops all of it. A low score is remembered too: a
 refusal that is kept saves a question and cannot leak. A failure is not. One approved page does not open the
@@ -1663,7 +1670,7 @@ memory.
   Ports 53, 80 and 443 need the right to open a low port with no capability: on Docker, the sysctl
   `net.ipv4.ip_unprivileged_port_start=0`, which a container with a network of its own has by default and a
   launch sets again. A capability added to a user that is not root does not help on Docker (Docker sets no
-  ambient capabilities). On Apple's runtime this is **not known**: the spike used `NET_BIND_SERVICE`. Task 12 settles it.
+  ambient capabilities). On Apple's runtime it does not help either: with `NET_BIND_SERVICE` added, iron-proxy was refused port 53, and the proxy cannot write the sysctl as root because `/proc/sys` is read only. That is why the launch there is still stopped.
 - The proxy's log goes to its standard output, or to `proxy.log` in the directory given with `-log-dir`. Each
   line is JSON with a `kind`: `decision` (host, port, method, code, rule, time in milliseconds, and
   `not_fully_checked`), `tcp` (entry, host, port, result, bytes each way, time), `upstream_error` (host, status and the
