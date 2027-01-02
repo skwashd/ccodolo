@@ -77,10 +77,17 @@ type IronTransform struct {
 	Name    string         `json:"name"`
 	Config  IronGRPCConfig `json:"config"`
 	Secrets []IronSecret   `json:"-"`
+	AWS     *IronAWSAuth   `json:"-"`
 }
 
 // MarshalJSON writes the config of the transform that the name says.
 func (t IronTransform) MarshalJSON() ([]byte, error) {
+	if t.Name == "aws_auth" && t.AWS != nil {
+		return json.Marshal(struct {
+			Name   string      `json:"name"`
+			Config IronAWSAuth `json:"config"`
+		}{Name: t.Name, Config: *t.AWS})
+	}
 	if t.Name == "secrets" {
 		return json.Marshal(struct {
 			Name   string `json:"name"`
@@ -93,6 +100,19 @@ func (t IronTransform) MarshalJSON() ([]byte, error) {
 	}
 	type plain IronTransform
 	return json.Marshal(plain(t))
+}
+
+// IronAWSAuth is the config of iron-proxy's aws_auth transform, with static keys. It was read in
+// internal/transform/awsauth of the pinned iron-proxy, and run: see iron_aws_test.go. The AWS SDK
+// in the container signs with placeholder keys, and the transform reads the region and service from
+// the credential scope, takes the placeholder signature off and signs again with the real pair,
+// which it reads from variables of its own environment, like the secrets transform. It has no
+// session token in this mode. Each rule is one exact host that the user allowed, with its port,
+// over TLS only: a request to any other host is left as it is, signature and all.
+type IronAWSAuth struct {
+	AccessKeyID     IronSource `json:"access_key_id"`
+	SecretAccessKey IronSource `json:"secret_access_key"`
+	Rules           []IronRule `json:"rules"`
 }
 
 // IronSecret is one entry of the secrets transform, in replace mode. iron-proxy
@@ -187,6 +207,8 @@ type ConfigParams struct {
 	// Carved are the addresses of private web hosts that the user listed with
 	// their port. They come out of the refused ranges.
 	Carved []netip.Addr
+	// AWS, when set, is the key pair that iron-proxy signs AWS requests with.
+	AWS *AWSSign
 	// Swaps are the credentials that iron-proxy swaps. With none, the config has no
 	// secrets transform, and is what it was before credentials.
 	Swaps []Swap
@@ -246,6 +268,13 @@ func BuildConfig(p ConfigParams) IronConfig {
 		// After the decision service, so that it sees the placeholder and never the
 		// real value. Transforms run in this order.
 		cfg.Transforms = append(cfg.Transforms, swapTransform(p.Swaps))
+	}
+	if p.AWS != nil && len(p.AWS.Patterns) > 0 {
+		// After the decision service, which decides whether the host is allowed before
+		// anything is signed, and after the secrets transform, so that a token that it swaps
+		// into a header is signed with the rest. aws_auth takes the Authorization header off
+		// and writes its own, so the two never write the same header.
+		cfg.Transforms = append(cfg.Transforms, awsTransform(*p.AWS))
 	}
 	for _, r := range p.Records {
 		cfg.DNS.Records = append(cfg.DNS.Records, IronRecord{Name: r.Name, Type: "A", Value: r.IP})
@@ -307,4 +336,24 @@ func swapTransform(swaps []Swap) IronTransform {
 		t.Secrets = append(t.Secrets, e)
 	}
 	return t
+}
+
+// AWSSign is the key pair that iron-proxy signs AWS requests with: the variables of its
+// environment that hold the real key ID and secret access key (not the user's names, see
+// SwapVar), and the hosts that it signs for: netpolicy.SigningPatterns.
+type AWSSign struct {
+	KeyIDVar, SecretVar string
+	Patterns            []netpolicy.Pattern
+}
+
+// awsTransform makes the aws_auth transform of iron-proxy for s.
+func awsTransform(s AWSSign) IronTransform {
+	a := &IronAWSAuth{
+		AccessKeyID:     IronSource{Type: "env", Var: s.KeyIDVar},
+		SecretAccessKey: IronSource{Type: "env", Var: s.SecretVar},
+	}
+	for _, p := range s.Patterns {
+		a.Rules = append(a.Rules, IronRule{Host: p.Host, RequireTLS: true, Ports: []int{p.Port}})
+	}
+	return IronTransform{Name: "aws_auth", AWS: a}
 }

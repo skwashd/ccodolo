@@ -2248,7 +2248,7 @@ EOT
   fi
 }
 
-# mode_network_agents: the recording kit for [network]. Task 15 of plans/network-and-git.
+# mode_network_agents: the recording kit for [network].
 # It starts a session of one agent with [network] on, prints the steps for the
 # person, and when the session ends turns the log into a table of host names and
 # counts (scripts/verify/netagentlog). It needs Docker, a terminal and a real login, so

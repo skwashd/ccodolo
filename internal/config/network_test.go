@@ -841,22 +841,22 @@ func TestMemoryBytes(t *testing.T) {
 	}
 }
 
-// max_connections is a whole number from 8 to 256, with 0 (unset) meaning the default of 64. It
+// max_connections is a whole number from 8 to 128, with 0 (unset) meaning the default of 64. It
 // replaces the global value, shows its origin in dump, does not turn [network] on, and can
 // be set with no unknown.
 func TestMaxConnections(t *testing.T) {
-	for _, ok := range []int{0, 8, 16, 64, 256} {
+	for _, ok := range []int{0, 8, 16, 64, 128} {
 		if err := Validate(&Config{Network: &NetworkConfig{MaxConnections: ok}}); err != nil {
 			t.Errorf("max_connections %d: %v", ok, err)
 		}
 	}
-	for _, bad := range []int{-64, -1, 1, 7, 257, 100000} {
+	for _, bad := range []int{-64, -1, 1, 7, 129, 256, 100000} {
 		err := Validate(&Config{Network: &NetworkConfig{MaxConnections: bad}})
 		if err == nil || !strings.Contains(err.Error(), "max_connections") {
 			t.Errorf("max_connections %d: error %v", bad, err)
 		}
 	}
-	if err := Validate(&Config{Network: &NetworkConfig{MaxConnections: 7}}); err == nil || !strings.Contains(err.Error(), "from 8 to 256") || !strings.Contains(err.Error(), "proxy_memory") {
+	if err := Validate(&Config{Network: &NetworkConfig{MaxConnections: 7}}); err == nil || !strings.Contains(err.Error(), "from 8 to 128") {
 		t.Errorf("a number under the least: %v", err)
 	}
 	// It is read from TOML, and does not turn [network] on or need unknown.
@@ -895,18 +895,21 @@ func TestMaxConnections(t *testing.T) {
 	}
 }
 
-// Only the names that sign and are never sent are refused as credentials. A bearer token is not.
-func TestSigningOnlyVars(t *testing.T) {
+// Only the names that sign and are never sent are refused as credentials, and the message says
+// where the key pair can go. A bearer token is not.
+func TestAWSSigningVars(t *testing.T) {
 	for _, n := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
-		if !IsSigningOnlyVar(n) {
+		if !IsAWSSigningVar(n) {
 			t.Errorf("%s is not refused", n)
 		}
 		if err := Validate(&Config{Network: &NetworkConfig{Unknown: "deny", Allow: []string{"a.example.com"}, Credentials: map[string][]string{n: {"a.example.com"}}}}); err == nil {
 			t.Errorf("%s was accepted as a credential", n)
+		} else if !strings.Contains(err.Error(), "[secrets]") || !strings.Contains(err.Error(), "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") {
+			t.Errorf("the message for %s does not point to [secrets] for the key pair: %v", n, err)
 		}
 	}
 	for _, n := range []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_PROFILE"} {
-		if IsSigningOnlyVar(n) {
+		if IsAWSSigningVar(n) {
 			t.Errorf("%s is refused", n)
 		}
 	}

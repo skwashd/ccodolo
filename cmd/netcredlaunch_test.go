@@ -335,13 +335,128 @@ func TestAShortFetchedSecretStopsBeforeAnyContainer(t *testing.T) {
 	}
 }
 
-// An AWS key signs requests and is never sent, so a replacement token would break every
-// call. The launch stops and points to passthrough_vars.
-func TestAnAWSSecretStopsBeforeAnyContainer(t *testing.T) {
+// The AWS key pair from [secrets] is held by the proxy, which signs AWS requests with it. The
+// agent gets placeholders in the shape of AWS keys, the real pair is only in the load document,
+// and the launch says so, without a value.
+func TestTheAWSKeyPairIsHeldAndTheProxySignsWithIt(t *testing.T) {
+	realID, realSecret := "AKIA"+"REALVALUE0123456", "RealSecret+abcdefghijklmnop/qrstuv0123456789"
+	f := setupNet(t, secretsGlobal, projectClaude+"\n[network]\nunknown = \"deny\"\nallow = [\"docs.example.com\", \"sts.amazonaws.com\", \"s3.us-east-1.amazonaws.com\"]\n")
+	f.rec.resolved = []secrets.Var{
+		{Name: "AWS_ACCESS_KEY_ID", Value: realID, Source: "1password:acct/env"},
+		{Name: "AWS_SECRET_ACCESS_KEY", Value: realSecret, Source: "1password:acct/env"},
+		{Name: "AWS_REGION", Value: "ap-southeast-2", Source: "1password:acct/env"},
+	}
+	var err error
+	stderr := captureStderr(t, func() { err = f.launch() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := map[string]string{}
+	for _, v := range f.runVars {
+		agent[v.Name] = v.Value
+	}
+	if id := agent["AWS_ACCESS_KEY_ID"]; len(id) != 20 || !strings.HasPrefix(id, "AKIA") || id == realID {
+		t.Errorf("the agent's key ID has the wrong shape: %d characters", len(id))
+	}
+	if s := agent["AWS_SECRET_ACCESS_KEY"]; len(s) != 40 || s == realSecret {
+		t.Errorf("the agent's secret access key has the wrong shape: %d characters", len(s))
+	}
+	for i, where := range everywhereExceptTheLoad(f) {
+		if strings.Contains(where, realID) || strings.Contains(where, realSecret) {
+			t.Errorf("a real value is in place %d: %.80s", i, where)
+		}
+	}
+	doc := f.proxyLoad(t)
+	got := map[string]proxywire.SecretValue{}
+	for _, s := range doc.Secrets {
+		got[s.Name] = s
+	}
+	for name, real := range map[string]string{"AWS_ACCESS_KEY_ID": realID, "AWS_SECRET_ACCESS_KEY": realSecret} {
+		s, ok := got[name]
+		if !ok || string(s.Value) != real || s.Credential || string(s.Placeholder) != agent[name] {
+			t.Errorf("%s in the load: %+v", name, s)
+		}
+	}
+	for _, c := range f.net.calls {
+		if f.net.label(c.Args) == "load-proxy" && (bytes.Contains(c.Stdin, []byte(realID)) || bytes.Contains(c.Stdin, []byte(realSecret))) {
+			t.Error("a real value is in plain text in the load document")
+		}
+	}
+	for _, w := range []string{
+		"The proxy holds the real value of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, from [secrets]",
+		"Requests over HTTPS to s3.us-east-1.amazonaws.com:443, sts.amazonaws.com:443, which you named in allow, are signed by the proxy",
+		"AWS_REGION from [secrets] is held by the proxy",
+	} {
+		if !strings.Contains(stderr, w) {
+			t.Errorf("stderr lacks %q:\n%s", w, stderr)
+		}
+	}
+	if strings.Contains(stderr, realID) || strings.Contains(stderr, realSecret) || strings.Contains(stderr, "AWS_ACCESS_KEY_ID from [secrets] is held") {
+		t.Errorf("stderr shows a value, or names the pair as swapped:\n%s", stderr)
+	}
+}
+
+// With no AWS host in allow nothing is signed, and the launch says so by name.
+func TestTheAWSKeyPairWithNoAWSHostInAllowWarnsThatNothingIsSigned(t *testing.T) {
 	f := setupNet(t, secretsGlobal, projectClaude+netDeny)
-	f.rec.resolved = []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-secret-key-value-0123456789"}}
+	f.rec.resolved = []secrets.Var{
+		{Name: "AWS_ACCESS_KEY_ID", Value: "AKIA" + "REALVALUE0123456", Source: "1password:acct/env"},
+		{Name: "AWS_SECRET_ACCESS_KEY", Value: "RealSecret+abcdefghijklmnop/qrstuv0123456789", Source: "1password:acct/env"},
+	}
+	var err error
+	stderr := captureStderr(t, func() { err = f.launch() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "Warning: the proxy holds the real value of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") || !strings.Contains(stderr, "nothing will be signed") {
+		t.Errorf("no warning:\n%s", stderr)
+	}
+}
+
+// One of the pair, or a session token, stops the launch before any container, naming the name
+// and never a value.
+func TestAnIncompleteAWSKeyPairOrASessionTokenStopsBeforeAnyContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		vars []secrets.Var
+		want []string
+	}{
+		{"id alone", []secrets.Var{{Name: "AWS_ACCESS_KEY_ID", Value: "AKIA" + "REALVALUE0123456"}}, []string{"AWS_ACCESS_KEY_ID", "no AWS_SECRET_ACCESS_KEY"}},
+		{"secret alone", []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-secret-key-value-0123456789"}}, []string{"AWS_SECRET_ACCESS_KEY", "no AWS_ACCESS_KEY_ID"}},
+		{"session token", []secrets.Var{
+			{Name: "AWS_ACCESS_KEY_ID", Value: "ASIA" + "REALVALUE0123456"}, {Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-secret-key-value-0123456789"},
+			{Name: "AWS_SESSION_TOKEN", Value: "aws-session-token-value-0123456789"},
+		}, []string{"AWS_SESSION_TOKEN", "session token", "temporary credentials", "passthrough_vars"}},
+	} {
+		f := setupNet(t, secretsGlobal, projectClaude+netDeny)
+		f.rec.resolved = tc.vars
+		err := f.launch()
+		if err == nil {
+			t.Errorf("%s: no error", tc.name)
+			continue
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: err lacks %q: %v", tc.name, w, err)
+			}
+		}
+		for _, v := range tc.vars {
+			if strings.Contains(err.Error(), v.Value) {
+				t.Errorf("%s: the error shows a value", tc.name)
+			}
+		}
+		if len(f.net.calls) != 0 {
+			t.Errorf("%s: the runtime was called: %v", tc.name, f.net.calls)
+		}
+	}
+}
+
+// A name in [network.credentials] that is one of the three still stops the launch, and the
+// message points to [secrets] for the key pair.
+func TestAnAWSNameInNetworkCredentialsStillStops(t *testing.T) {
+	f := setupNet(t, secretsGlobal, projectClaude+"\n[network]\nunknown = \"deny\"\nallow = [\"s3.amazonaws.com\"]\n\n[network.credentials]\nAWS_SECRET_ACCESS_KEY = [\"s3.amazonaws.com\"]\n")
 	err := f.launch()
-	if err == nil || !strings.Contains(err.Error(), "AWS_SECRET_ACCESS_KEY") || !strings.Contains(err.Error(), "passthrough_vars") || strings.Contains(err.Error(), "aws-secret-key-value") {
+	if err == nil || !strings.Contains(err.Error(), "AWS_SECRET_ACCESS_KEY") || !strings.Contains(err.Error(), "[secrets]") || !strings.Contains(err.Error(), "AWS_ACCESS_KEY_ID") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(f.net.calls) != 0 {

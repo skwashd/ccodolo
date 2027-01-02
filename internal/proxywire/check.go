@@ -26,7 +26,7 @@ func CheckConnections(n int) error {
 	if n == 0 || (n >= proxymem.MinConns && n <= proxymem.MaxConnsLimit) {
 		return nil
 	}
-	return fmt.Errorf("max_connections is %d, and it has to be from %d to %d. Under %d a session stalls, because it needs several connections at once and one that finds no free slot is refused after two seconds. Over %d the proxy's memory, which is sized for half of them to carry a full size body, is more than a machine gives a container: set proxy_memory if you know better",
+	return fmt.Errorf("max_connections is %d, and it has to be from %d to %d. Under %d a session stalls, because it needs several connections at once and one that finds no free slot is refused after two seconds. Over %d is more than an agent needs",
 		n, proxymem.MinConns, proxymem.MaxConnsLimit, proxymem.MinConns, proxymem.MaxConnsLimit)
 }
 

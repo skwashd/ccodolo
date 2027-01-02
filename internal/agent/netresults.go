@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// The record of what was run with [network] on, for each agent. Task 15 of
-// plans/network-and-git. A person fills it in by editing the one table named
+// The record of what was run with [network] on, for each agent. A person fills it in by editing the one table named
 // recorded, below, after the steps in "Recording an Agent" in
 // docs/development/testing.md.
 //

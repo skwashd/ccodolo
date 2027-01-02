@@ -68,7 +68,7 @@ type Meta struct {
 //
 // Observed is false for an agent that nobody has watched. Its lists are empty
 // then, and mean "not known", not "none": the launch must not treat it as an
-// agent that needs nothing. Task 15 of plans/network-and-git fills them in.
+// agent that needs nothing. A recording fills them in.
 type NetworkHosts struct {
 	Observed bool
 	// Spike says that the lists come from the spike's session, which was made

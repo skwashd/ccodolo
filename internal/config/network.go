@@ -437,8 +437,8 @@ func validateNetwork(n *NetworkConfig) error {
 		if !envVarNameRegexp.MatchString(name) {
 			return fmt.Errorf("invalid name in [network.credentials]: a name is a variable name, such as GH_TOKEN, and must match [A-Za-z_][A-Za-z0-9_]*. The name is not shown, in case it is a pasted value. Put the value in [secrets], and only its name here")
 		}
-		if IsSigningOnlyVar(name) {
-			return fmt.Errorf("[network.credentials] cannot hold %s: AWS tools sign each request with it and do not send it, so a placeholder cannot stand in for it. Other AWS names, such as AWS_BEARER_TOKEN_BEDROCK, which is sent as a bearer token, are fine", name)
+		if IsAWSSigningVar(name) {
+			return fmt.Errorf("[network.credentials] cannot hold %s: AWS tools sign each request with it and do not send it, so a placeholder cannot stand in for it. To have the proxy sign AWS requests, fetch AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY from [secrets] and leave them out of [network.credentials]. A session token (AWS_SESSION_TOKEN, from SSO or an assumed role) cannot be held. Other AWS names, such as AWS_BEARER_TOKEN_BEDROCK, which is sent as a bearer token, are fine", name)
 		}
 		// An empty list is checked with both files: a project can use one to
 		// remove a global credential. See checkEmptyCredentials.
@@ -844,22 +844,36 @@ func validateJudgeKeyClash(cfg *Config) error {
 	return fmt.Errorf("%s is the key of [network.judge] and is also in %s. The judge's key goes to the proxy sidecar only, and the agent must not get it. Use another variable for one of them", name, other)
 }
 
-// SigningOnlyVars are the variables whose values the AWS tools use to sign a request and
-// never send: a replacement token cannot stand in for one, because the signature is made from
-// the token before the proxy sees the request, so the server refuses every call. The access key
-// ID is in the credential scope that is signed into the Authorization header, and the session
-// token is a signed header. The names are those of the AWS CLI's page on environment variables,
+// AWSSigningVars are the variables whose values the AWS tools use to sign a request and
+// never send. A replacement token cannot stand in for one, because the signature is made from
+// the token before the proxy sees the request, so the server would refuse every call. The
+// access key ID is in the credential scope that is signed into the Authorization header, and
+// the session token is a signed header. The names are those of the AWS CLI's page on
+// environment variables,
 // https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html (read 27 December
 // 2026), which lists AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN as the
 // credentials that sign, beside settings (AWS_REGION, AWS_PROFILE, endpoint URLs and the like) and
 // file paths, none of which signs. The other page that was read for a name that is sent whole,
 // https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html, gives AWS_BEARER_TOKEN_BEDROCK,
-// a key that is sent as a bearer token and so is swapped like any other. This is the one
-// definition: [network.credentials] and [secrets] both use it.
-var SigningOnlyVars = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
+// a key that is sent as a bearer token and so is swapped like any other.
+//
+// What the proxy does with them differs. With [network] on, the access key ID and the secret
+// access key can be held together, and iron-proxy's aws_auth transform signs with them
+// (netpolicy.AWSAccessKeyIDName and AWSSecretAccessKeyName, IsAWSKeyPairVar). The session token
+// cannot be held, because aws_auth's static keys have no session token (AWSSessionTokenVar). And
+// [network.credentials] cannot hold any of the three, because it swaps a token and does not sign.
+// This is the one list of the three names.
+var AWSSigningVars = []string{netpolicy.AWSAccessKeyIDName, netpolicy.AWSSecretAccessKeyName, AWSSessionTokenVar}
 
-// IsSigningOnlyVar reports whether name is one of SigningOnlyVars.
-func IsSigningOnlyVar(name string) bool { return slices.Contains(SigningOnlyVars, name) }
+// AWSSessionTokenVar is the variable that carries the session token of temporary credentials.
+const AWSSessionTokenVar = netpolicy.AWSSessionTokenName
+
+// IsAWSSigningVar reports whether name is one of AWSSigningVars.
+func IsAWSSigningVar(name string) bool { return slices.Contains(AWSSigningVars, name) }
+
+// IsAWSKeyPairVar reports whether name is the access key ID or the secret access key: the two
+// that the proxy can hold and sign with.
+func IsAWSKeyPairVar(name string) bool { return netpolicy.IsAWSKeyPairName(name) }
 
 // validateMaxConnections checks max_connections: a whole number from proxymem.MinConns
 // to proxymem.MaxConnsLimit. The proxy refuses the same numbers when it loads
@@ -870,7 +884,7 @@ func validateMaxConnections(n int) error {
 		return fmt.Errorf("[network] max_connections is %d. Leave the key out for the default of %d, or give a whole number from %d to %d", n, proxymem.DefaultConns, proxymem.MinConns, proxymem.MaxConnsLimit)
 	}
 	if n < proxymem.MinConns || n > proxymem.MaxConnsLimit {
-		return fmt.Errorf("[network] max_connections is %d, and it has to be from %d to %d. Under %d a session stalls, because it needs several connections at once and one that finds no free slot is refused after two seconds. Over %d the proxy's memory, which is sized for half of them to carry a full size body, is more than a machine gives a container: set proxy_memory if you know better",
+		return fmt.Errorf("[network] max_connections is %d, and it has to be from %d to %d. Under %d a session stalls, because it needs several connections at once and one that finds no free slot is refused after two seconds. Over %d is more than an agent needs",
 			n, proxymem.MinConns, proxymem.MaxConnsLimit, proxymem.MinConns, proxymem.MaxConnsLimit)
 	}
 	return nil

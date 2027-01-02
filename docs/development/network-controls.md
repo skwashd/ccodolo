@@ -3,8 +3,7 @@
 A design for limiting where a container can connect, and for letting an agent
 push and sign with your SSH key without holding it.
 
-**Status: the git half is built and has not been run in a real container. The network half is a proposal, and nothing in it is enforced.** A launch with `[git]` on starts the gateway and the agent (see [The Launch](#the-launch)). The config for `[git]` and `[network]` is read and checked: see [Entries and the Policy](#entries-and-the-policy). A launch with `[network]` on still stops. The work is broken into tasks in
-[plans/network-and-git](../../plans/network-and-git/README.md). [What Was Checked](#what-was-checked) says what has
+**Status: both halves are built, and neither has been run in a real container.** A launch with `[git]` or `[network]` on starts the sidecars and the agent (see [The Launch](#the-launch)). With Apple's runtime a launch with `[network]` on still stops: see [Apple's Runtime](#apples-runtime). [What Was Checked](#what-was-checked) says what has
 been tried.
 
 ## What the Spike Found
@@ -277,7 +276,7 @@ the size of a header or the size of an unpacked body. Its header limit is Go's d
 and HTTP/2 allows 250 requests at once on one connection. What ccodolo does:
 
 - 64 connections at once through the proxy's own listeners, or the number that `[network] max_connections`
-  gives (8 to 256). The host sends it in the load document (`LoadRequest.MaxConnections`, 0 for none, which is what a
+  gives (8 to 128). The host sends it in the load document (`LoadRequest.MaxConnections`, 0 for none, which is what a
   document from before the key says), `proxywire.CheckLoad` refuses a number out of range on both sides, and
   `Proxy.listen` makes the slots of the inspected listeners and of the published ports from it. Nothing else derives from it:
   iron-proxy's config does not mention connections, and the unpacking limit (`MaxUnpacking`, 4) is a constant of its own. A
@@ -302,7 +301,7 @@ range that `max_connections` may have) and the body limit
 (`netpolicy.DefaultBodyLimit`, `decisiond.MaxRequestBodyBytes`) feed, so a change to either moves the
 default. `internal/proxymem` tests the sum (from the connections, the body limit and `BodyCopies`) and that [the user page](../network.md#the-proxys-memory)
 states it, and reads back the table of worked examples there, so a number in the docs that the code does not give fails a test.
-The range is 8 to 256: under 8 a session stalls, and over 256 half of the connections carrying a body is about 15 GiB over the baseline (it was 7.5 GiB at a limit of 8 MiB, and the range was left as it was).
+The range is 8 to 128: under 8 a session stalls, and over 128 half of the connections carrying a body is more than 7.5 GiB over the baseline. The maintainer chose 128 as enough for an agent.
 Where each part of the baseline comes from, with the arithmetic that used to be a comment on
 a constant:
 
@@ -1115,8 +1114,7 @@ name. A name that cannot be looked up is refused over plain `http`. On Docker th
 route to the host.
 
 **The log** has `judged`, `judge_score`, `judge_ms`, `has_query`, `has_body` and `url_mac` for a request that went to the judge. `url_mac` is an HMAC of the whole
-URL with a key that is never written down, cut to 8 bytes, so a repeated URL can be counted within a session. That is the measure that
-[link origin](../../plans/network-and-git/19-link-origin-findings.md) asks for.
+URL with a key that is never written down, cut to 8 bytes, so a repeated URL can be counted within a session. That is the measure that the link origin investigation asks for.
 
 ccodolo does not bundle a model. Strands Decider's published figures for its 2B
 model on an M3 Pro are 3.3 seconds and 8.3 GB on the CPU, and 0.3 seconds on the
@@ -1126,8 +1124,7 @@ measured here, and `scripts/verify.sh judge` is how it will be.
 ## Credentials
 
 The agent gets a placeholder, and the proxy holds the real value. iron-proxy swaps it in, and only
-where it belongs. Task 13 built this, and where this page and
-`plans/network-and-git/13-credentials.md` differed, the task file won. The maintainer then decided, on
+where it belongs. The maintainer decided, on
 27 December 2026, that **every value that `[secrets]` fetches is held by the proxy**, whether or not it is
 in `[network.credentials]`. The page says what is built now.
 
@@ -1163,15 +1160,13 @@ launch, and so does one in `[network.credentials]`, because one asks for the rea
 
 - **A short value stops the launch.** Under 8 characters, a token that is safe to search for cannot be made, and the alternative, to hand the agent the real value with a warning, hides the most
   important property (the agent never holds a fetched secret) in a line of output. A short secret from a provider is plausible (a region, a port), and the message says to move it to `[environment]`.
-- **Three `AWS_` names from `[secrets]` stop the launch** (`config.SigningOnlyVars`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, from the AWS CLI's page on environment variables), the one list that `[network.credentials]` uses too. The AWS tools sign each request with them, and send the signature. A token would fail every signed request, quietly and far from the cause.
-  Another `AWS_` name is treated like any other secret: a first version stopped every `AWS_` name, which sent the owner of `AWS_BEARER_TOKEN_BEDROCK`, a key that is sent as a bearer token, to `passthrough_vars` and the real key in the container. The message says to use `passthrough_vars`, which is the honest cost: the real value in the container, with no protection. Passing it through with a warning was the other option, and was
-  not chosen for the reason above.
+- **The AWS key pair is held and signed with, and the session token stops the launch.** `config.AWSSigningVars` is the one list of the three names that AWS tools sign with (from the AWS CLI's page on environment variables). `[network.credentials]` refuses all three, because a credential is swapped and the tools do not send these. In `[secrets]`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` together are held with shaped placeholders and signed with by iron-proxy (see [AWS Signing](#aws-signing)). One of them alone stops the launch and names the missing one. `AWS_SESSION_TOKEN` stops it, because `aws_auth`'s static keys have no session token. Another `AWS_` name is treated like any other secret: a first version stopped every `AWS_` name, which sent the owner of `AWS_BEARER_TOKEN_BEDROCK`, a key that is sent as a bearer token, to `passthrough_vars` and the real key in the container. The session token's message names `passthrough_vars`, which is the honest cost: the real values in the container, with no protection. A session token in `passthrough_vars` next to a held pair stops the launch too, because it would go with a placeholder key.
 - **A value that is an empty string is left alone.** There is nothing to hold.
 - **A credential and any other variable with the same value stop the launch.** A credential is swapped only at its hosts, and another name for the same value would be swapped at every allowed host.
   A `passthrough_vars` value that equals a held value would hand the agent the real one.
 - **More than `MaxSecrets` (64) secrets stop the launch.** `netpolicy.NewSecretSet` runs on the host before any container, as it does in the proxy, and names the secrets over the limit.
 - **Hosts of a secret with no list.** The user's own rules, which the policy records as the reasons `allow` and `@preset` of each rule, and the agent's own `always` hosts: the rules that have the reason `agent` and not `connector` (`Hosts.Always`; the connector host gets both reasons, because it relays to servers that the user never listed). A host that a name in `[network.credentials]` owns is left out too (`Policy.pinnedRule`): it is pinned, and a held secret must not be swapped there. Those of `mcp` servers are left out unless the user also wrote them. `netpolicy.SwapPatternsBySource` keeps the two apart, for the launch line, and `SwapPatterns` is both. A key for the
-  agent's own provider in `[secrets]` is therefore swapped at the provider with no entry in `allow` (maintainer decision, 28 December 2026, in `plans/network-and-git/README.md`). The cost is that any held secret sent in a header to an agent host is swapped there, telemetry and update hosts included, if the list has them. A name in `[network.credentials]` keeps its own hosts only. An agent with no list, or one that nobody has watched, adds nothing. A rule with port 80 is plain HTTP: the user's is named as unswappable, and an agent's is skipped without a word.
+  agent's own provider in `[secrets]` is therefore swapped at the provider with no entry in `allow` (maintainer decision, 28 December 2026). The cost is that any held secret sent in a header to an agent host is swapped there, telemetry and update hosts included, if the list has them. A name in `[network.credentials]` keeps its own hosts only. An agent with no list, or one that nobody has watched, adds nothing. A rule with port 80 is plain HTTP: the user's is named as unswappable, and an agent's is skipped without a word.
   The patterns are fixed at load, as the credentials are: a reload does not change them.
 - **Startup hooks** (`StartupHook` and `StartupHookVars` in `internal/tool/tool.go`) get the variables of the container, which hold the tokens. One catalog tool has a hook that uses a secret: `acli`, which logs in to Jira with `JIRA_TOKEN`. The
   hook stores the token, and later requests carry it in an HTTP Basic header, which the swap decodes. Not run against a real Jira.
@@ -1301,6 +1296,32 @@ A reload that takes a host away must not leave the secret wider than the saved r
 policy in force now: a held token needs `Policy.swapCovers(host, port)` (the user's rules and the agent's, minus deny) as well as the set from load, and a credential's token needs `Policy.Allowed(host, port)`
 as well as its own hosts. A token at a host that fails either is `secret_leak`, which comes before every check that could allow the request, so iron-proxy never sees it. This is also what makes a `net deny` of a credential's host refuse the token there with this code. Tested in `TestReloadOnlyEverNarrowsWhereATokenGoes` and, with the real iron-proxy, `TestSidecar_AReloadNeverLeavesASecretWiderThanTheRules`.
 A policy that lists a credential for a host and a `State` that has no set refuses the requests to that host with `internal_error`, so a bug cannot turn pinning off.
+
+### AWS Signing
+
+Decided on 28 December 2026. `aws_auth` is a transform of iron-proxy at the pinned version (`internal/transform/awsauth`, read at that version). The container's SDK signs with placeholder keys. The transform reads the region and the service from the credential scope in the `Authorization` header, deletes `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256`, hashes the body and signs again with the real pair.
+
+**The pieces.** `netcred.Collect` marks the pair as `Signing` and makes its placeholders (`netcred.NewAWSKeyID`: `AKIA` and 16 upper case letters and digits, `NewAWSSecretKey`: 40 characters of the base64 alphabet, random for each launch, kept distinct from every value by `Distinct`). The pair goes to the proxy in the same load document as any held secret, with no new field: `netpolicy.NewSecretSet` and `proxysidecar.planSwaps` know the pair by its two names (`netpolicy.AWSAccessKeyIDName` and `AWSSecretAccessKeyName`), and each refuses one without the other. `planSwaps` puts both values in `CCODOLO_CRED_<n>` variables as for any held secret, gives them no swap, and `BuildConfig` writes an `aws_auth` transform that reads them with `{type: env}`.
+
+**The order is `grpc`, `secrets`, `aws_auth`.** The decision service goes first, as it always did, and sees the request as the container sent it, with the placeholder signature, so the host policy decides before anything is signed. `secrets` goes before `aws_auth` because a header that it swaps must be in place when the signature is made: after it, the signature would cover the placeholder. `aws_auth` replaces `Authorization`, which the swap does not write unless a held placeholder is in it, and then `aws_auth` takes the header off and signs anyway. `TestIron_AWSServiceDecidesBeforeSigning` runs this against the real iron-proxy: the service's call comes before the server's, a refusal by the service leaves nothing for the server, and a swapped header is signed with its real value.
+
+**The hosts.** The proxy signs only at hosts that are both AWS names (`netpolicy.IsAWSSigningHost`: at or under `amazonaws.com` or `amazonaws.com.cn`, or under `api.aws` and not `api.aws` itself) and exact entries of `allow` that the user wrote (`netpolicy.SigningPatterns`: no wildcard, port 443 when the entry has none, never port 80). A code review found that the first version signed at every AWS name, and many are run by customers (EC2 public DNS, load balancers, `execute-api`, S3 website endpoints, any bucket): with `unknown = "allow"` or a judge pass, the agent could send a placeholder signed request to one, and iron-proxy would sign it and hand that server the real key ID, which it can echo back. So the `aws_auth` rules are the exact hosts, each with its port and `require_tls`, and there is no glob. The list is fixed at load, like the swap hosts, and `SecretSet.signsAt` holds it. A reload checks `Policy.signCovers`, as `swapCovers` does for a swap: a host that left `allow` or is denied is refused, and one that a reload adds is not signed for. With the pair held and no such host, `planSwaps` gives iron-proxy no transform and no values, the placeholders are still refused, and the launch warns by name. `TestIron_AWSSigningHostsAreOnlyTheOnesListed` runs a table of hosts and ports through the real iron-proxy.
+
+**The decision service.** `kindSigningID` is the placeholder key ID: it passes only in the `Authorization` header, over TLS, at a host in the signing list that the policy in force still names. There must be one `Authorization` value, a SigV4 header that has the raw placeholder once, at the start of the credential scope, and what is left when that text is taken out is searched again, so no encoded form (base64, hex, escapes) of the placeholder may be there. Anywhere else (another header, a second `Authorization` value, the path, the query, which is what a presigned URL has, the body, a header name, another host, plain HTTP) it is `secret_leak`. `kindSigningSecret` is refused everywhere. The two real values are `kindValue` entries as for every held secret. `NewSecretSet` and `proxywire.CheckSecrets` refuse a load document that marks `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN` as a credential, and a policy that lists one. This check does not allow the host: `checkAllow` and the rest run after it as always.
+
+**A reload.** Nothing in a reload reaches the signing: the pair, the hosts and the rule are fixed at load, and the credentials check already refuses a changed credential list. A host that leaves `allow` or enters `deny` is refused, because `signCovers` no longer names it. A host that a reload adds to `allow` is allowed by the policy and is not signed for: the placeholder is refused there. `TestSidecar_AWSReloadOnlyNarrows` runs these.
+
+**What the tests showed about iron-proxy at the pinned version.**
+
+- The body limit: iron-proxy shows the decision service only the first `decisiond.MaxRequestBodyBytes` of a body, and the service refuses a body at or over that as `body_too_large` before `aws_auth` runs. `aws_auth` would refuse it too (413, `body_truncated`).
+- A request with no length, which is chunked on HTTP/1.1, is refused by default (400, `chunked_body_not_allowed`). `allow_chunked_body` and `unsigned_payload` exist and are not used: the first signs a body that may be cut, and the second needs S3 to accept `UNSIGNED-PAYLOAD`, which this did not test.
+- S3's `aws-chunked` upload passes through with its content hash marker replaced by the hash of the framed body, so S3 would not read it. Recorded, and not tried against S3.
+- A request to a listed host with no `AWS4-HMAC-SHA256` `Authorization` header is refused (400, `missing_sigv4`), with an unsigned GET or a bearer token. That is a regression for an unsigned download from a listed host and for `AWS_BEARER_TOKEN_BEDROCK` while the pair is held. Rules of `aws_auth` match on host, method, path and port, not on headers, so there is no rule that skips them. With the rules limited to the listed hosts, an unsigned request to any other host passes through `aws_auth` untouched (the table test shows the server receives it with no 400), so public downloads from hosts outside the list work.
+- `aws_auth` signs every header that the request has, and iron-proxy deletes the hop by hop headers (`Connection`, `Keep-Alive`, `Te`, `Upgrade` and what `Connection` names) later, when it builds the upstream request (`sanitizeUpstreamHeaders`). A client that sends `Connection: keep-alive` gets a signature over a header that AWS never sees, and AWS refuses it. `TestSidecar_AWSHopByHopHeadersBreakTheSignature` shows it with a test server. Whether a real SDK sends one is not known: Node does. The decision service could fix it, because the `grpc` transform may return a modified request, and a version that strips those headers for signing hosts is small, but it makes the service change a request, which it has never done, and it was not decided.
+- The signature that `aws_auth` makes is checked by `verifySigV4` in `internal/proxysidecar/sigv4_test.go`, written from the specification and checked against the published `get-vanilla` vector. ccodolo's `go.mod` has no AWS SDK, and the binary must not get one.
+
+**Not tested.** Real AWS, any real SDK, S3 multipart, `aws-chunked`, a region or service that the test did not use (the tests sign for `s3` in `us-east-1`), and a `Host` header that iron-proxy rewrites.
+
 
 ### Gaps
 
@@ -1709,8 +1730,7 @@ Neither is in the first release.
 3. **Research and triage.** Bad site lists, budgets and the judge.
 4. **Later.** Link origin, and repository rules for the GitHub API.
 
-Call `[network]` experimental until 2 is done. The tasks are in
-[plans/network-and-git](../../plans/network-and-git/README.md).
+Call `[network]` experimental until 2 is done.
 
 ## Tests
 
@@ -1786,6 +1806,8 @@ README. The Strands Decider figures are the project's own.
 **Not checked.** What is listed under [Still to Test](#still-to-test), signature
 badges on a real forge, and reading a key through the 1Password SDK. The spike's
 sidecar allowed every host, so no rule in this design has been tested.
+
+**Tried for AWS signing.** The pinned iron-proxy, the whole proxy sidecar and a test server that checks the SigV4 signature against the real secret (`internal/proxysidecar/iron_aws_test.go`, with a verifier that matches the published `get-vanilla` test vector): a request signed with placeholders arrives signed with the real pair, over HTTP/1.1 and HTTP/2, with the placeholder key ID and signature nowhere in it; a host that `allow` does not name, and a host that is not AWS, never get a signature; a presigned URL, the placeholders anywhere else and the real values are refused as `secret_leak`; the decision service is asked before anything is signed; a body at the limit, a chunked body, an unsigned request and a bearer token are refused; and a request with a `Connection` header gets a signature that the server refuses. **Not run:** real AWS, a real SDK, S3 multipart and `aws-chunked`, and any region or service but `s3` in `us-east-1`.
 
 ## Open Questions
 

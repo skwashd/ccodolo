@@ -256,11 +256,12 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	// user's own entries of allow, which the proxy works out from the same policy.
 	swapPatterns, unswappable := netpolicy.SwapPatterns(&policy)
 	userSwap, agentSwap, _ := netpolicy.SwapPatternsBySource(&policy)
+	signingPatterns := netpolicy.SigningPatterns(&policy)
 	var setInputs []netpolicy.SecretInput
 	for _, s := range bundle.Secrets {
 		setInputs = append(setInputs, netpolicy.SecretInput{Name: s.Name, Value: s.Value, Credential: s.Credential, Placeholder: s.Placeholder, Hosts: s.Hosts})
 	}
-	checkSet, err := netpolicy.NewSecretSet(setInputs, netpolicy.WithSwapPatterns(swapPatterns))
+	checkSet, err := netpolicy.NewSecretSet(setInputs, netpolicy.WithSwapPatterns(swapPatterns), netpolicy.WithSigningPatterns(signingPatterns))
 	if err != nil {
 		return nil, fmt.Errorf("[network] %w", err)
 	}
@@ -366,7 +367,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	nl.agentVars = bundle.AgentVars(vars)
 	nl.credInfo = netcred.LaunchInfo{
 		Credentials: bundle.Credentials(), AgentHosts: agentHosts(&policy), Classic: bundle.Classic,
-		Held: bundle.HeldNames(), SwapHosts: swapHostStrings(userSwap), AgentSwapHosts: swapHostStrings(agentSwap), Unswappable: unswappable,
+		Held: bundle.HeldNames(), Signing: bundle.SigningNames(), SigningHosts: swapHostStrings(signingPatterns), SwapHosts: swapHostStrings(userSwap), AgentSwapHosts: swapHostStrings(agentSwap), Unswappable: unswappable,
 		Passthrough: passthroughSet(cfg.PassthroughVars, os.Getenv),
 		Shortened:   shortened,
 	}

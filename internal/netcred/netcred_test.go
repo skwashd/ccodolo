@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -297,30 +298,132 @@ func TestCollectStopsForAShortFetchedSecret(t *testing.T) {
 	}
 }
 
-// A signing key cannot be swapped, because the signature is made before the proxy sees the
-// request. The launch stops, and says what to do instead.
-func TestCollectStopsForAnAWSSecret(t *testing.T) {
-	_, err := Collect(nil, nil, []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-long-enough-value-0123"}, {Name: "AWS_ACCESS_KEY_ID", Value: "AKIAFAKEFAKEFAKE0123"}, {Name: "AWS_SESSION_TOKEN", Value: "session-token-long-enough"}, {Name: "AWS_REGION", Value: "ap-southeast-2"}}, env(nil), seq(1))
-	if err == nil || !errors.Is(err, ErrSigned) {
+const (
+	fakeKeyID  = "AKIA" + "FAKEFAKEFAKE0123"
+	fakeSecret = "fake+secret/access-key" + "-for-tests-0123456789"
+)
+
+// The key pair is held together, and the proxy signs with it: the agent gets placeholders in the
+// shape of AWS keys, and the pair is not in the names that a token is swapped for.
+func TestCollectHoldsTheAWSKeyPairAsSigningKeys(t *testing.T) {
+	vars := []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: fakeSecret}, {Name: "AWS_ACCESS_KEY_ID", Value: fakeKeyID}, {Name: "AWS_REGION", Value: "ap-southeast-2"}, {Name: "NPM_TOKEN", Value: "npm-long-enough-value"}}
+	b, err := Collect(nil, nil, vars, env(nil), seq(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(b.SigningNames(), ","); got != "AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY" {
+		t.Errorf("signing names = %q", got)
+	}
+	if got := strings.Join(b.HeldNames(), ","); got != "AWS_REGION,NPM_TOKEN" {
+		t.Errorf("held names = %q", got)
+	}
+	agent := map[string]string{}
+	for _, v := range b.AgentVars(vars) {
+		agent[v.Name] = v.Value
+	}
+	id, secret := agent["AWS_ACCESS_KEY_ID"], agent["AWS_SECRET_ACCESS_KEY"]
+	if !regexp.MustCompile(`^AKIA[A-Z0-9]{16}$`).MatchString(id) {
+		t.Errorf("key ID placeholder %q has the wrong shape", id)
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9+/]{40}$`).MatchString(secret) {
+		t.Errorf("secret placeholder %q has the wrong shape", secret)
+	}
+	if id == fakeKeyID || secret == fakeSecret || strings.Contains(id+secret, "FAKE") {
+		t.Error("a placeholder is or has the real value")
+	}
+	// Random each launch.
+	b2, err := Collect(nil, nil, vars, env(nil), seq(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b2.Secrets[0].Placeholder) == id {
+		t.Error("two launches gave the same placeholder")
+	}
+	for _, s := range b.Secrets {
+		if s.Signing != (s.Name == "AWS_ACCESS_KEY_ID" || s.Name == "AWS_SECRET_ACCESS_KEY") {
+			t.Errorf("%s: Signing = %v", s.Name, s.Signing)
+		}
+	}
+}
+
+// One of the pair is not enough: the launch stops and names the missing one, and no value.
+func TestCollectStopsForOneOfTheAWSKeyPair(t *testing.T) {
+	for have, missing := range map[string]string{"AWS_ACCESS_KEY_ID": "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY": "AWS_ACCESS_KEY_ID"} {
+		_, err := Collect(nil, nil, []secrets.Var{{Name: have, Value: fakeSecret}}, env(nil), seq(1))
+		if err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), have) {
+			t.Fatalf("%s alone: %v", have, err)
+		}
+		if strings.Contains(err.Error(), fakeSecret) {
+			t.Error("the error shows a value")
+		}
+	}
+	// One that is empty is not fetched, so the other is alone.
+	if _, err := Collect(nil, nil, []secrets.Var{{Name: "AWS_ACCESS_KEY_ID", Value: fakeKeyID}, {Name: "AWS_SECRET_ACCESS_KEY"}}, env(nil), seq(1)); err == nil {
+		t.Error("an empty secret access key was taken as there")
+	}
+}
+
+// A session token cannot be held, because the proxy's static signing has no session token. The
+// launch stops, says so, and names the way out that exists: passthrough_vars.
+func TestCollectStopsForAnAWSSessionToken(t *testing.T) {
+	vars := []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: fakeSecret}, {Name: "AWS_ACCESS_KEY_ID", Value: fakeKeyID}, {Name: "AWS_SESSION_TOKEN", Value: "session-token-long-enough"}, {Name: "AWS_REGION", Value: "ap-southeast-2"}}
+	_, err := Collect(nil, nil, vars, env(nil), seq(1))
+	if err == nil || !errors.Is(err, ErrSessionToken) {
 		t.Fatalf("err = %v", err)
 	}
-	// Only the three names that sign and are never sent are named. AWS_REGION is not.
-	for _, want := range []string{"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN", "passthrough_vars", "AWS_BEARER_TOKEN_BEDROCK"} {
+	for _, want := range []string{"AWS_SESSION_TOKEN", "session token", "temporary credentials", "passthrough_vars", "AWS_BEARER_TOKEN_BEDROCK"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}
 	}
-	if strings.Contains(err.Error(), "aws-long-enough") || strings.Contains(err.Error(), "ap-southeast-2") || strings.Contains(err.Error(), "AWS_REGION") {
-		t.Errorf("the error shows a value or names a name that does not sign: %v", err)
+	for _, no := range []string{"session-token-long", fakeSecret, fakeKeyID, "ap-southeast-2", "AWS_REGION"} {
+		if strings.Contains(err.Error(), no) {
+			t.Errorf("the error shows %q: %v", no, err)
+		}
 	}
 	// A bearer token and a setting are held like any other secret.
 	b, err := Collect(nil, nil, []secrets.Var{{Name: "AWS_BEARER_TOKEN_BEDROCK", Value: "bedrock-long-enough-value"}, {Name: "AWS_REGION", Value: "ap-southeast-2"}}, env(nil), seq(1))
 	if err != nil || len(b.Secrets) != 2 || strings.Join(b.HeldNames(), ",") != "AWS_BEARER_TOKEN_BEDROCK,AWS_REGION" {
 		t.Errorf("held: %v %v", b, err)
 	}
-	// In passthrough_vars the same names are fine.
-	if _, err := Collect(nil, []string{"AWS_SECRET_ACCESS_KEY"}, nil, env(map[string]string{"AWS_SECRET_ACCESS_KEY": "aws-long-enough-value-0123"}), seq(1)); err != nil {
+	// In passthrough_vars the same names are fine, all three.
+	if _, err := Collect(nil, []string{"AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN"}, nil, env(map[string]string{"AWS_SECRET_ACCESS_KEY": fakeSecret, "AWS_ACCESS_KEY_ID": fakeKeyID, "AWS_SESSION_TOKEN": "session-token-long-enough"}), seq(1)); err != nil {
 		t.Error(err)
+	}
+	// A session token in passthrough_vars next to a held key pair would go with a placeholder key.
+	_, err = Collect(nil, []string{"AWS_SESSION_TOKEN"}, vars[:2], env(map[string]string{"AWS_SESSION_TOKEN": "session-token-long-enough"}), seq(1))
+	if err == nil || !strings.Contains(err.Error(), "AWS_SESSION_TOKEN") || strings.Contains(err.Error(), "session-token-long") {
+		t.Errorf("a token in passthrough_vars with the pair held: %v", err)
+	}
+}
+
+func TestLaunchLinesNameTheSigningPair(t *testing.T) {
+	lines := strings.Join(LaunchLines(LaunchInfo{Signing: []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, SigningHosts: []string{"sts.amazonaws.com:443", "s3.us-east-1.amazonaws.com:443"}}), "\n")
+	for _, want := range []string{"AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY", "s3.us-east-1.amazonaws.com:443, sts.amazonaws.com:443, which you named in allow, are signed by the proxy", "reaches whoever runs those hosts", "no presigned URLs"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("missing %q in %q", want, lines)
+		}
+	}
+	if strings.Contains(lines, "replacement token") {
+		t.Errorf("the pair is described as swapped: %q", lines)
+	}
+	// With no host to sign for, the launch warns by name that nothing will be signed.
+	lines = strings.Join(LaunchLines(LaunchInfo{Signing: []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}}), "\n")
+	for _, want := range []string{"Warning: the proxy holds the real value of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY", "nothing will be signed"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("missing %q in %q", want, lines)
+		}
+	}
+	// A long list is cut as the swap line cuts it.
+	var many []string
+	for i := 0; i < maxHostsShown+3; i++ {
+		many = append(many, fmt.Sprintf("h%02d.amazonaws.com:443", i))
+	}
+	if l := strings.Join(LaunchLines(LaunchInfo{Signing: []string{"AWS_ACCESS_KEY_ID"}, SigningHosts: many}), "\n"); !strings.Contains(l, "and 3 more") {
+		t.Errorf("a long list is not cut: %q", l)
+	}
+	if got := LaunchLines(LaunchInfo{}); len(got) != 0 {
+		t.Errorf("lines with nothing held: %v", got)
 	}
 }
 

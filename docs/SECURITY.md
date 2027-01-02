@@ -70,6 +70,7 @@ What it protects, when the launch works:
   at the hosts you list, over TLS, in a header, and refuses the token anywhere else, and a key that is not yours at those hosts. For any other secret it swaps at the hosts that you
   listed in `allow` and at the agent's own hosts when it has a list of them (not the connector host, a host that a credential owns, or `mcp` servers, unless you listed them), over TLS, in a header, and refuses the token anywhere else. The price is that a secret that the agent uses for
   anything but a header sent to one of those hosts stops working: [What Stops Working](network.md#what-stops-working).
+  The AWS key pair is the one exception to the swap: the proxy signs requests to AWS with it, and the container has placeholders. See [AWS Keys](network.md#aws-keys) for the limits.
 - **The CA's key.** It goes to the proxy on standard input and is wiped. No container has `sidecar/ca/` as a mount, and
   the agent gets the certificate only.
 - **The agent never holds `NET_ADMIN`.** A container that has it runs once, to add the listed IP addresses, and exits.
@@ -92,7 +93,7 @@ What it does not protect:
   weaker than Docker's: see [Apple's Runtime and `[network]`](#apples-runtime-and-network).
 - **Values you pass through.** A value in `passthrough_vars` or `[environment]` is the real one, and the agent holds it, as it does without `[network]`. The proxy does not look
   for it, so nothing stops the agent sending it to a host that the policy lets through. A value that you fetch with `[secrets]` is not in this group when `[network]` is on, but one that
-  you put in `passthrough_vars` for a tool that signs requests (AWS), or a program that needs it as it is, is. A session that signed in through a browser holds a
+  you put in `passthrough_vars` for a tool that signs requests with temporary AWS credentials (a session token cannot be held), or a program that needs it as it is, is. A session that signed in through a browser holds a
   token that the proxy cannot pin to a host, so the provider stays a way out unless you give the agent an API key and list it in
   `[network.credentials]`. A server that echoes a request's headers back hands a swapped credential to the agent, because the proxy
   reads requests and not responses. See [Credentials](network.md#credentials) for the list of what is not covered.

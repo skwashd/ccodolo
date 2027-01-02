@@ -52,6 +52,9 @@ type SecretSet struct {
 	// credential is swapped at, over TLS. They are fixed when the set is made,
 	// like the hosts of a credential, and a reload does not change them.
 	swap []Pattern
+	// signing are the hosts that the proxy signs AWS requests for, fixed at load: see
+	// SigningPatterns.
+	signing []Pattern
 	// slots limits how many bodies are unpacked at once.
 	slots chan struct{}
 }
@@ -74,6 +77,13 @@ const (
 	// that is not a credential: swapped at the hosts the user allowed, and
 	// pinned nowhere.
 	kindHeldPlaceholder
+	// kindSigningID is the placeholder of AWS_ACCESS_KEY_ID when the proxy signs AWS
+	// requests with the pair: it may be in the Authorization header of a request over TLS to
+	// a host that is signed for, and nowhere else. See checkSecrets.
+	kindSigningID
+	// kindSigningSecret is the placeholder of AWS_SECRET_ACCESS_KEY. A correct client signs
+	// with it and never sends it, so it is refused wherever it turns up.
+	kindSigningSecret
 )
 
 type secretEntry struct {
@@ -98,6 +108,12 @@ type SetOption func(*SecretSet)
 // is swapped nowhere, and is refused wherever it turns up.
 func WithSwapPatterns(p []Pattern) SetOption {
 	return func(s *SecretSet) { s.swap = slices.Clone(p) }
+}
+
+// WithSigningPatterns gives the hosts at which the placeholder key ID of the AWS pair is accepted:
+// see SigningPatterns. Without it the placeholder is refused everywhere.
+func WithSigningPatterns(p []Pattern) SetOption {
+	return func(s *SecretSet) { s.signing = slices.Clone(p) }
 }
 
 // NewSecretSet builds the set. Errors name a variable and never show a value.
@@ -152,10 +168,20 @@ func NewSecretSet(in []SecretInput, opts ...SetOption) (*SecretSet, error) {
 		if len(x.Placeholder) < MinSecretLen {
 			return nil, fmt.Errorf("the placeholder of %s is too short", x.Name)
 		}
+		if x.Credential && IsAWSSigningName(x.Name) {
+			return nil, fmt.Errorf("the secret %s is marked as a credential, and the AWS names are signed with and are never credentials", x.Name)
+		}
 		if !x.Credential {
+			phKind := kindHeldPlaceholder
+			switch x.Name {
+			case AWSAccessKeyIDName:
+				phKind = kindSigningID
+			case AWSSecretAccessKeyName:
+				phKind = kindSigningSecret
+			}
 			s.entries = append(s.entries, secretEntry{name: x.Name, kind: kindValue, cred: -1})
 			addPatterns(int32(len(s.entries)-1), x.Name, x.Value)
-			s.entries = append(s.entries, secretEntry{name: x.Name, kind: kindHeldPlaceholder, cred: -1, raw: slices.Clone(x.Placeholder)})
+			s.entries = append(s.entries, secretEntry{name: x.Name, kind: phKind, cred: -1, raw: slices.Clone(x.Placeholder)})
 			addPatterns(int32(len(s.entries)-1), x.Name, x.Placeholder)
 			continue
 		}
@@ -177,6 +203,14 @@ func NewSecretSet(in []SecretInput, opts ...SetOption) (*SecretSet, error) {
 		addPatterns(int32(len(s.entries)-1), x.Name, x.Value)
 		s.entries = append(s.entries, secretEntry{name: x.Name, kind: kindPlaceholder, cred: ci, raw: slices.Clone(x.Placeholder)})
 		addPatterns(int32(len(s.entries)-1), x.Name, x.Placeholder)
+	}
+	// The proxy signs with the two AWS names together or not at all.
+	if names[AWSAccessKeyIDName] != names[AWSSecretAccessKeyName] {
+		missing := AWSSecretAccessKeyName
+		if names[AWSSecretAccessKeyName] {
+			missing = AWSAccessKeyIDName
+		}
+		return nil, fmt.Errorf("%s is held without %s: the proxy signs AWS requests with the two together", otherAWSName(missing), missing)
 	}
 	// A form that two entries share must mean the same thing for both. Two names
 	// that hold the same token are fine, and so are two secrets that have the same

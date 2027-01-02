@@ -452,7 +452,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 		InsideIP: inside, Ports: p.ports, CACert: certPath, CAKey: keyPath,
 		DecisionSocket: decisionSock,
 		Records:        layout.Records, Carved: private.Addresses,
-		Swaps:            plan.swaps,
+		Swaps: plan.swaps, AWS: plan.aws,
 		UpstreamResolver: p.o.UpstreamResolver,
 	})
 	cfgBytes, err := cfg.Marshal()

@@ -66,7 +66,7 @@ func TestCheckConnectionsAndCheckLoad(t *testing.T) {
 	}
 	for _, n := range []int{-5, -1, 1, proxymem.MinConns - 1, proxymem.MaxConnsLimit + 1, 1 << 30} {
 		err := CheckConnections(n)
-		if err == nil || !strings.Contains(err.Error(), "max_connections") || !strings.Contains(err.Error(), "from 8 to 256") {
+		if err == nil || !strings.Contains(err.Error(), "max_connections") || !strings.Contains(err.Error(), "from 8 to 128") {
 			t.Errorf("%d: err = %v", n, err)
 		}
 		if err := CheckLoad(policyOf(t, []string{"api.example.com"}, nil), nil, ReservedPorts(), n); err == nil {

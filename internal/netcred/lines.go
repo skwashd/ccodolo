@@ -20,6 +20,10 @@ type LaunchInfo struct {
 	// AgentSwapHosts are the hosts of the agent's own provider that add a swap
 	// the user's entries of allow do not give, as host:port.
 	AgentSwapHosts []string
+	// Signing are the AWS names that the proxy signs requests with, or none.
+	Signing []string
+	// SigningHosts are the hosts that the proxy signs for, as host:port.
+	SigningHosts []string
 	// Passthrough are the variables of passthrough_vars that have a value. The
 	// real value is in the container, and the proxy does not look for it.
 	Passthrough []string
@@ -85,6 +89,20 @@ func LaunchLines(info LaunchInfo) []string {
 		}
 		for _, e := range info.Unswappable {
 			lines = append(lines, fmt.Sprintf("Warning: the allow entry %s is plain HTTP, where nothing is swapped, so a replacement token is refused there.", e))
+		}
+	}
+	if len(info.Signing) > 0 {
+		names := strings.Join(info.Signing, " and ")
+		if len(info.SigningHosts) == 0 {
+			lines = append(lines, fmt.Sprintf("Warning: the proxy holds the real value of %s, from [secrets], and the container has placeholders in their place, but allow names no AWS host that the proxy signs for, so nothing will be signed and a request to AWS is refused. Name each AWS host in allow, with its exact name, such as s3.ap-southeast-2.amazonaws.com: a wildcard is not accepted there.", names))
+		} else {
+			hosts := slices.Clone(info.SigningHosts)
+			slices.Sort(hosts)
+			shown := strings.Join(hosts, ", ")
+			if len(hosts) > maxHostsShown {
+				shown = strings.Join(hosts[:maxHostsShown], ", ") + fmt.Sprintf(" and %d more", len(hosts)-maxHostsShown)
+			}
+			lines = append(lines, fmt.Sprintf("The proxy holds the real value of %s, from [secrets], and the container has placeholders in their place. Requests over HTTPS to %s, which you named in allow, are signed by the proxy with the real keys, and to no other host. The key ID, which is not secret, reaches whoever runs those hosts. Static keys only, no presigned URLs made in the container, and a request body is held whole and must be under the body limit.", names, shown))
 		}
 	}
 	if len(info.Passthrough) > 0 {

@@ -9,7 +9,7 @@ import (
 )
 
 // The names and labels of the containers and networks that a sidecar session
-// makes. See "Names and Shared Pieces" in plans/network-and-git/README.md.
+// makes. Both launches and the dashboard share them.
 //
 // A sidecar name must never contain "ccodolo-": `docker ps --filter name=`
 // matches any part of a name, so the dashboard's Lister would list the sidecar

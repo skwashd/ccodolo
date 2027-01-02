@@ -104,15 +104,18 @@ token under the same name, and the real value goes to the proxy sidecar and nowh
 `passthrough_vars` and `[environment]` are not changed by `[network]`: the container gets the real value, and the proxy does not look for it.
 
 Because the container holds a token, a secret that the agent uses for anything but a header sent to an allowed host stops working: a value in a request body or query, a
-database password on a `tcp` entry, a key that a program signs requests with (AWS), an SSH key, a value that a program reads and does not send. [What Stops Working](network.md#what-stops-working)
+database password on a `tcp` entry, a key that a program signs requests with (other than the AWS key pair, below), an SSH key, a value that a program reads and does not send. [What Stops Working](network.md#what-stops-working)
 has the list and what to do. In short, a value that is not a secret goes in `[environment]`, and a value that the agent must hold for real goes in `passthrough_vars`, and not in `[secrets]`.
+
+**AWS keys are signed by the proxy.** When `[secrets]` fetches both `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the proxy holds them and signs requests to AWS with them, at the exact AWS hosts that you name in `allow`. The container gets placeholders that an AWS SDK accepts, and they are not swapped. The limits are in [AWS Keys](network.md#aws-keys): static keys only, no presigned URLs made in the container, and the whole body is held. Nothing has been run against real AWS.
 
 **A setting is not a secret, and ccodolo does not guess which is which.** Every variable that `[secrets]` fetches is held and searched for at every host, so a setting in the secrets environment, such as `NODE_ENV=production`, gets a token in the container, and a request that contains the word anywhere is refused as `secret_leak`. The launch lists every held variable by name, and the refusal names it. Put settings in `[environment]`: see [A Setting Is Not a Secret](network.md#a-setting-is-not-a-secret).
 
 The launch stops, before any container starts, and names the variable, when:
 
 - a variable from `[secrets]` has a value under 8 characters. It cannot be given a token that no other text could be mistaken for, and the agent must not get the real value quietly. Move a setting such as a port to `[environment]`;
-- a variable from `[secrets]` is `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`. The AWS tools sign each request with these and do not send them, so a token would fail every call. Use `passthrough_vars` for it, and take it out of the source. Another `AWS_` name, such as `AWS_BEARER_TOKEN_BEDROCK`, is an ordinary secret;
+- a variable from `[secrets]` is `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` is not there, or the other way round. The proxy signs with the two together. Add the other one, or move this one to `passthrough_vars` and take it out of the source;
+- a variable from `[secrets]` is `AWS_SESSION_TOKEN`. The proxy's signing has no session token, so temporary credentials (SSO, an assumed role) cannot be held. Put all three AWS names in `passthrough_vars` and take them out of the source: the container then holds the real values. Another `AWS_` name, such as `AWS_BEARER_TOKEN_BEDROCK`, is an ordinary secret;
 - the same name is a secret and in `passthrough_vars` (this stops the launch without `[network]` too): one asks for the real value and the other for a token;
 - there are more than 64 secrets, which is as many as the proxy holds.
 

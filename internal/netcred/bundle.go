@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/skwashd/ccodolo/internal/config"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
@@ -30,6 +31,10 @@ type Secret struct {
 	// (netpolicy.SwapPatterns).
 	Credential bool
 	Hosts      []string
+	// Signing is true for AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY when the proxy holds
+	// both: iron-proxy signs AWS requests with them, so no swap hosts apply, and the
+	// placeholder has the shape of an AWS key. See netpolicy.SigningPatterns.
+	Signing bool
 }
 
 // Bundle is what the launch works out about the values: which go to the proxy,
@@ -68,20 +73,33 @@ func (b *Bundle) Credentials() map[string][]string {
 }
 
 // HeldNames are the names of the secrets that [secrets] fetched, that are not
-// credentials, and that the proxy holds with no hosts of their own.
+// credentials, that the proxy holds with no hosts of their own, and that it swaps a
+// token for. The AWS key pair is held too, but the proxy signs with it: see SigningNames.
 func (b *Bundle) HeldNames() []string {
 	var out []string
 	for _, s := range b.Secrets {
-		if !s.Credential {
+		if !s.Credential && !s.Signing {
 			out = append(out, s.Name)
 		}
 	}
 	return out
 }
 
-// ErrSigned is what a fetched secret that a program only signs with gets: see
-// config.SigningOnlyVars, which is the list and where it comes from.
-var ErrSigned = errors.New("AWS tools sign each request with this value and do not send it, so a replacement token cannot stand in for it and every signed request would fail")
+// SigningNames are the names that the proxy signs AWS requests with, or nil.
+func (b *Bundle) SigningNames() []string {
+	var out []string
+	for _, s := range b.Secrets {
+		if s.Signing {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+// ErrSessionToken is what AWS_SESSION_TOKEN from [secrets] gets. The proxy signs AWS requests
+// with a key ID and a secret access key, and iron-proxy's static signing has no session token,
+// so temporary credentials (from SSO or an assumed role) cannot be held.
+var ErrSessionToken = errors.New("the proxy cannot hold a session token, because the signing that it does for AWS takes a key ID and a secret access key and has no session token, so temporary credentials (from SSO or an assumed role) cannot be held")
 
 // Collect works out what goes to the proxy.
 //
@@ -96,8 +114,10 @@ var ErrSigned = errors.New("AWS tools sign each request with this value and do n
 //   - Every other fetched secret that has a value is held by the proxy too, with a
 //     placeholder in the container in its place. One with a value shorter than
 //     MinValueLen cannot have a safe placeholder, so the launch stops, and so it does
-//     for one that config.IsSigningOnlyVar names. A secret with an empty value has
-//     nothing to hold and is left as it is.
+//     for AWS_SESSION_TOKEN (ErrSessionToken). AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+//     are held together, as signing keys, with placeholders in the shape of AWS keys, and
+//     one without the other stops the launch. A secret with an empty value has nothing to
+//     hold and is left as it is.
 //   - A passthrough name whose value is the same as the value of a secret that the
 //     proxy holds would hand the agent the real value, so the launch stops.
 //
@@ -134,7 +154,7 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 			continue
 		}
 		switch {
-		case config.IsSigningOnlyVar(v.Name):
+		case v.Name == config.AWSSessionTokenVar:
 			signed = append(signed, v.Name)
 		case len(v.Value) < MinValueLen:
 			short = append(short, v.Name)
@@ -146,8 +166,16 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 	if len(signed) > 0 {
 		slices.Sort(signed)
 		clearValues()
-		return nil, fmt.Errorf("[secrets] has %s: %w. Put %s in passthrough_vars instead, and take %s out of the secrets source: the container then holds the real value, as it does without [network], and the proxy gives it no protection. Other AWS names, such as AWS_BEARER_TOKEN_BEDROCK, which is sent as a bearer token, are not stopped",
-			strings.Join(signed, ", "), ErrSigned, pronoun(len(signed), "it", "them"), pronoun(len(signed), "it", "them"))
+		return nil, fmt.Errorf("[secrets] has %s: %w. The way out that exists today is to take every AWS_ name that signs (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN) out of the secrets source and put them in passthrough_vars: the container then holds the real values, as it does without [network], and the proxy gives them no protection. Holding the key pair alone does not help, because AWS refuses a request that is signed with temporary keys and sent without the token. Other AWS names, such as AWS_BEARER_TOKEN_BEDROCK, which is sent as a bearer token, are not stopped",
+			strings.Join(signed, ", "), ErrSessionToken)
+	}
+	// The key pair goes together: the proxy signs with both.
+	if hasID, hasSecret := slices.Contains(heldNames, netpolicy.AWSAccessKeyIDName), slices.Contains(heldNames, netpolicy.AWSSecretAccessKeyName); hasID != hasSecret {
+		clearValues()
+		if hasID {
+			return nil, awsPairError(netpolicy.AWSAccessKeyIDName)
+		}
+		return nil, awsPairError(netpolicy.AWSSecretAccessKeyName)
 	}
 	if len(short) > 0 {
 		slices.Sort(short)
@@ -156,6 +184,12 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 			strings.Join(short, ", "), MinValueLen, pronoun(len(short), "It is", "They are"), pronoun(len(short), "it is", "they are"), pronoun(len(short), "it", "them"), pronoun(len(short), "it", "them"))
 	}
 	slices.Sort(heldNames)
+	// With the key pair held, a session token in the container would be the real one next to a
+	// placeholder key, which AWS refuses. Say so here and not at the first call.
+	if slices.Contains(heldNames, netpolicy.AWSAccessKeyIDName) && slices.Contains(passthrough, config.AWSSessionTokenVar) && getenv(config.AWSSessionTokenVar) != "" {
+		clearValues()
+		return nil, fmt.Errorf("[secrets] holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and %s is in passthrough_vars: %w. The token would go with a placeholder key and AWS would refuse it. Take %s out of passthrough_vars, or put all three AWS_ names in passthrough_vars", config.AWSSessionTokenVar, ErrSessionToken, config.AWSSessionTokenVar)
+	}
 	// A credential is swapped only at its own hosts. Another secret with the same value
 	// is swapped at every host that allow names, so the credential's limit would mean
 	// nothing. Stop, and name both.
@@ -203,7 +237,7 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 		}
 	}
 	for _, name := range heldNames {
-		b.Secrets = append(b.Secrets, Secret{Name: name, Value: values[name], Placeholder: phs[name]})
+		b.Secrets = append(b.Secrets, Secret{Name: name, Value: values[name], Placeholder: phs[name], Signing: netpolicy.IsAWSKeyPairName(name)})
 	}
 	return b, nil
 }

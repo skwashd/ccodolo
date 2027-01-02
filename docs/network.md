@@ -233,7 +233,7 @@ once that it did not check. A build from a checkout never pulls. See
 | `purpose` | What the session is for, in one or two sentences. Needed with `judge`. It cannot hold a newline. |
 | `proxy_image` | Where to get the proxy image, for example an internal mirror. An image reference with an optional tag or digest. It cannot have a space or start with `-`. |
 | `proxy_memory` | The proxy's memory limit, in the form of the top level `memory` key, such as `"4g"`. The default is worked out from `max_connections`. A value under the baseline is refused. See [The Proxy's Memory](#the-proxys-memory). |
-| `max_connections` | The most connections that the proxy accepts at once, a whole number from 8 to 256. Default 64. The proxy's memory is worked out from it. See [The Proxy's Memory](#the-proxys-memory). |
+| `max_connections` | The most connections that the proxy accepts at once, a whole number from 8 to 128. Default 64. The proxy's memory is worked out from it. See [The Proxy's Memory](#the-proxys-memory). |
 | `blocklists` | HTTPS URLs of lists of bad sites and repositories. **It does not turn `[network]` on.** See [Bad Site and Repository Lists](#bad-site-and-repository-lists). |
 | `[network.credentials]` | A variable name and the hosts its real value goes to. See below. |
 | `[network.judge]` | `url` of your judge, `threshold`, and `key`, the name of the variable that holds its key. See [The Judge](#the-judge). |
@@ -384,8 +384,9 @@ stops the launch, before any container starts, and names the variable, when:
 - a host is not covered by `allow`, by a preset, or by the hosts of the agent and of the
   servers in `mcp`. A host that `deny` removes is not covered.
 - a host is a wildcard, a preset, an IP address or has a port.
-- a name in `[network.credentials]` or a secret from `[secrets]` is `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`. The AWS tools sign each request with these and do not send them, so a
-  replacement token cannot stand in for one: see [What Stops Working](#what-stops-working). Every other `AWS_` name is treated like any other, so `AWS_BEARER_TOKEN_BEDROCK`, which is sent as a bearer token, can be a secret or be pinned to its host.
+- a name in `[network.credentials]` is `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`. A credential is swapped, and the AWS tools sign with these and do not send them. Fetch the key pair with `[secrets]` instead, and the proxy signs for it: see [AWS Keys](#aws-keys).
+- a secret from `[secrets]` is `AWS_ACCESS_KEY_ID` without `AWS_SECRET_ACCESS_KEY`, or the other way round. The proxy signs with the two together.
+- a secret from `[secrets]` is `AWS_SESSION_TOKEN`. The proxy's signing has no session token, so temporary credentials cannot be held: see [AWS Keys](#aws-keys). Every other `AWS_` name is treated like any other, so `AWS_BEARER_TOKEN_BEDROCK`, which is sent as a bearer token, can be a secret or be pinned to its host.
 - a name has no hosts.
 - a name has no value, or an empty one, in the secrets or the environment. The message holds names and
   never values.
@@ -453,6 +454,30 @@ anywhere (a body, a path, a header) is refused as `secret_leak`, a likely leak.
 The launch lists every held variable by name in one line, and says that the container has a token for each. The refusal names the variable in the text that the agent sees, in the log, in `ccodolo net log` and in the dashboard, and never shows a value. The way out is to move the setting
 to `[environment]` in `ccodolo.toml`, where it is plain text and is not searched for, and take it out of the secrets environment. A setting under 8 characters stops the launch for the same reason, with the same advice.
 
+### AWS Keys
+
+The AWS tools sign each request with the secret access key and send only the signature, so a token cannot stand in for the key the way it does for a bearer token. iron-proxy can sign instead. With `[network]` on, when `[secrets]` fetches both `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the proxy holds the pair and signs requests to AWS with it:
+
+- The container gets placeholders under the same names: a key ID of 20 characters that starts `AKIA`, and a secret of 40 characters. They are random for each launch, and the AWS SDK accepts them as keys. The SDK signs with them.
+- iron-proxy reads the region and the service from the SDK's signature, takes the placeholder signature off, and signs again with the real pair. The real pair is in the proxy and nowhere else.
+- It signs only at the exact AWS hosts that you name in `allow`: a name at or under `amazonaws.com` or `amazonaws.com.cn`, or a name under `api.aws`, with the entry's port (443 when it has none), over HTTPS. The list is fixed at launch, like the hosts of a swap, and the launch prints it. A name that `allow` does not list, such as one that `unknown = "allow"`, the judge or `ccodolo net allow` lets through, is not signed for, and the placeholder key ID is refused there (`secret_leak`). Many names under `amazonaws.com` are run by AWS customers (EC2 public names, load balancers, API Gateway, S3 website endpoints), so signing is never offered to a host that you did not choose.
+- Signing makes no host allowed. The host still has to pass `allow`, `deny`, the lists, the budget and the judge, and the decision service decides before anything is signed. A wildcard on `amazonaws.com` is not accepted in `allow`, so name the hosts you need, such as `s3.ap-southeast-2.amazonaws.com`. If the pair is held and `allow` names no such host, the launch warns by name that nothing will be signed.
+- The placeholder key ID may be in the `Authorization` header of such a request, in its credential scope, and nowhere else. The placeholder secret is refused wherever it turns up, and so are both real values, as for any held secret (`secret_leak`).
+- A reload (`ccodolo net allow` and `deny`) can only narrow it. It cannot add a host to sign for or change what the proxy signs with: a host that a reload adds is allowed by the policy and is not signed for, and a host that the policy no longer names is refused before signing.
+- The launch lists the two names and the hosts, and says that the proxy signs for them. **The real key ID, never the secret, reaches whoever runs a host that you allowed**, because it is in the signature that the proxy makes. That includes a customer's endpoint under `amazonaws.com`, which can read it and echo it back to the agent. Name only the hosts that you mean to sign for.
+
+The limits, which are real:
+
+- **Static keys only.** The signing has no session token, so `AWS_SESSION_TOKEN` in `[secrets]` stops the launch. Temporary credentials, from SSO or an assumed role, cannot be held. The way out that exists today is to put all three names in `passthrough_vars` and take them out of the secrets source: the container holds the real values, and the proxy gives them no protection.
+- **A key ID without its secret stops the launch**, and the message names the one that is missing.
+- **No presigned URLs from the container.** A presigned URL carries the placeholder key ID in its query, so it is refused (`secret_leak`). One made by something else, with a real key, is not affected.
+- **The whole body is held.** The proxy signs a hash of the body, so it reads all of it first, and a body at or over the body limit is refused (`body_too_large`). A large S3 upload that is not split into parts fails for that reason.
+- **No chunked bodies.** A request with no length is refused by iron-proxy (`chunked_body_not_allowed`), and so is anything that streams. The S3 `aws-chunked` upload, which some SDKs use for large uploads, is not supported: the proxy replaces its content hash and S3 would refuse it. Neither was tried against real S3.
+- **A request with no signature at a host that the proxy signs for is refused.** iron-proxy refuses a request to one of those hosts that has no `Authorization` header from an AWS SDK (`missing_sigv4`). That includes an unsigned download from a public bucket, and a bearer token such as `AWS_BEARER_TOKEN_BEDROCK` sent to a Bedrock host while the pair is held. At an AWS host that is not in the list the request goes through untouched, as any request does.
+- **Headers that a connection owns can break the signature.** iron-proxy signs every header the request has, and then takes `Connection`, `Keep-Alive`, `Te` and `Upgrade` off before it sends the request on. A client that sends one of them, as Node does with `Connection: keep-alive`, would have its request refused by AWS. That was shown with a test server and not with real AWS or a real SDK, so it is not known which SDKs it touches.
+- **Any request to a listed host is signed.** The proxy signs what the agent sends to a host that you listed, whichever key it was signed with. The agent does not need the placeholder to use the account's keys at those hosts, and the account's permissions are the only limit. Give the keys the least access that works.
+- **Nothing was run against real AWS.** The signing was tested against iron-proxy and a test server that checks the signature, and the test server's check was compared with a published AWS test vector. A person's check of `aws sts get-caller-identity`, an S3 upload and Claude Code with Bedrock is listed in [Testing](development/testing.md#aws-signing).
+
 ### What Stops Working
 
 A secret that is not sent as a header to a host that you allowed stops working, because the container holds a replacement token and not the value. Specifically:
@@ -460,9 +485,7 @@ A secret that is not sent as a header to a host that you allowed stops working, 
 - **A value sent in a request body or a query.** iron-proxy swaps headers only, here. A login form, an OAuth token request with a client secret in the body,
   or an API key in `?key=`: the token is refused with `secret_leak`.
 - **A value used on a `tcp` entry.** A database password goes to a server that the proxy does not read, so nothing is swapped. The database sees the token and refuses it.
-- **A key that a program uses to sign requests.** The AWS tools sign each request with the secret key and send the signature, so the signature is made from the token and the server refuses it.
-  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in `[secrets]` stop the launch for this reason, and so do they in `[network.credentials]`. The names come from the AWS CLI's page on [environment variables](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html). For a key that must work, put its name in
-  `passthrough_vars` and take it out of the secrets source: the container then holds the real value, as it does without `[network]`, and the proxy gives it no protection. Other signers
+- **A key that a program uses to sign requests.** The AWS tools sign each request with the secret key and send the signature, so a token cannot stand in for it: the signature is made from the token and the server refuses it. AWS is the one case that has a way in: see [AWS Keys](#aws-keys), where the proxy signs. For an AWS session token, put the names in `passthrough_vars` and take them out of the secrets source: the container then holds the real values, as it does without `[network]`, and the proxy gives them no protection. Other signers
   (a cloud tool that signs with a service account key, a webhook signature) are not on the list that stops a launch, and fail the same way.
 - **An SSH key, a certificate, or a file.** A private key in an environment variable is not a header. The token is not a key. `[git]` is the way to give the agent a signing and
   pushing key without the agent holding it.
@@ -503,6 +526,7 @@ gzip or deflate body is unpacked first, up to 32 MiB, a chunk at a time. A secre
 - The replacement token of a secret that is not a credential does the same at the hosts that [Secrets Without a Host List](#secrets-without-a-host-list) gives.
 - A placeholder or a replacement token anywhere else is refused, even for a host in `allow`, and is logged as a likely leak (`secret_leak`). That is another
   host, the URL, a header name, the body, or plain HTTP.
+  The one exception is the placeholder key ID of the AWS pair, which may be in the `Authorization` header of a request over HTTPS to a host that the proxy signs for: see [AWS Keys](#aws-keys).
 - The real value of any secret that the proxy holds is refused anywhere, in any form, with the same code, because the agent never has it.
 - A value in `passthrough_vars` is not searched for, whatever it is. `AWS_REGION=ap-southeast-2` is an ordinary setting, and a request to `s3.ap-southeast-2.amazonaws.com` is not
   affected by it. ccodolo cannot tell a token from a setting, so it does not guess: a secret is something that you fetch with `[secrets]`. A value in `passthrough_vars`
@@ -598,8 +622,8 @@ login of any of the six agents.
   test keeps that as a known gap. Text that a server echoes back, such as a service that returns the headers it got, hands the agent the real
   value, because the proxy does not read responses.
 - **A user name in HTTP Basic.** Only its length and characters are checked, so a long one could carry a key next to your placeholder.
-- **An AWS signing key.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` sign each request, so a placeholder cannot stand in for them. They stop the launch in `[secrets]` and in `[network.credentials]`, and
-  in `passthrough_vars` they are the real value in the container, with no protection. Other `AWS_` names are not signing keys.
+- **An AWS session token.** `AWS_SESSION_TOKEN` signs each request, and the proxy's signing has no session token. It stops the launch in `[secrets]` and in `[network.credentials]`, and
+  in `passthrough_vars` it is the real value in the container, with no protection. The key pair can be held: see [AWS Keys](#aws-keys). Other `AWS_` names are not signing keys.
 - **A value in `passthrough_vars`.** The agent holds it, and the proxy does not look for it.
 - **A setting in the secrets environment.** See [A Setting Is Not a Secret](#a-setting-is-not-a-secret).
 - **A host that you allow during a session.** A secret without a host list of its own is not swapped there until a new session.
@@ -1260,7 +1284,7 @@ The proxy sidecar runs with a memory limit. You give it a number of connections,
 memory = baseline + ((max connections × memory of one full size body) / 2)
 ```
 
-- **Max connections** is `max_connections` in `[network]`: the most connections that the proxy accepts at once on its web listeners and on the ports that you publish (see [Limits](#limits)). It is a whole number from 8 to 256, and the default is 64. A connection that finds no free slot waits two seconds and is then refused, so under 8 a session stalls: it needs the model's API, a package manager (one `npm install` of 160 packages used at most 15), git and any `mcp` server at once. Over 256 the memory below is more than a machine gives a container, and it is more often a slip of a digit than a need.
+- **Max connections** is `max_connections` in `[network]`: the most connections that the proxy accepts at once on its web listeners and on the ports that you publish (see [Limits](#limits)). It is a whole number from 8 to 128, and the default is 64. A connection that finds no free slot waits two seconds and is then refused, so under 8 a session stalls: it needs the model's API, a package manager (one `npm install` of 160 packages used at most 15), git and any `mcp` server at once. Over 128 is more than an agent needs, and it is more often a slip of a digit than a need.
 - **The baseline** is what the proxy holds before it carries one request. It is the sum of the parts below.
 - **A full size body** is a request body of 16 MiB, the most that the proxy shows the decision service. While it is in flight the proxy holds it several times over, in iron-proxy, in the message to the decision service, in the decision service and on its way to the server. That came to 7.3 times its size in the measurement below, and ccodolo uses 7.5, which is 120 MiB.
 - **Half** is a choice. It asks for room for half of the connections to carry a full size body at the same time. Sixty four of them at once is far more than a real session sends.
@@ -1281,7 +1305,7 @@ Each connection adds half of 120 MiB, which is 60 MiB. These examples are worked
 | 16 | 960 MiB | 1461 MiB |
 | 32 | 1920 MiB | 2421 MiB |
 | 64 (the default) | 3840 MiB | 4341 MiB |
-| 256 | 15360 MiB | 15861 MiB |
+| 128 | 7680 MiB | 8181 MiB |
 
 With nothing set, the proxy gets 64 connections and **4341 MiB**, about 4.2 GiB. With `max_connections = 16` it gets 1461 MiB, which is about 1.4 GiB.
 

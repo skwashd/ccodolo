@@ -940,7 +940,7 @@ func TestMaxConnectionsReachesTheProxyAndItsMemory(t *testing.T) {
 func TestMaxConnectionsOutOfRangeStopsTheLaunch(t *testing.T) {
 	f := setupNet(t, "", projectClaude+netDeny+"max_connections = 7\n")
 	err := f.launch()
-	if err == nil || !strings.Contains(err.Error(), "max_connections") || !strings.Contains(err.Error(), "from 8 to 256") {
+	if err == nil || !strings.Contains(err.Error(), "max_connections") || !strings.Contains(err.Error(), "from 8 to 128") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(f.net.calls) != 0 {

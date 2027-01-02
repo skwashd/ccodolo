@@ -26,6 +26,8 @@ golangci-lint run --build-tags=secrets_1password ./...
 
 Runs the block above (vet, tests and lint, with and without the tag, and the Windows build). Run it after each change.
 
+On macOS, the tests of `internal/proxysidecar` that start the sidecar need two more loopback addresses, and print NOT RUN without them. Add them with `sudo ifconfig lo0 alias 127.0.0.2` and `sudo ifconfig lo0 alias 127.0.0.3`. They are gone after a restart. Linux needs nothing.
+
 `scripts/verify_sh_test.go` is part of it. It checks that every `*_checks` function in `scripts/verify.sh` is called outside a quoted string, and that each `sh -c '...'` body parses with `sh -n`. `bash -n` cannot see a call that was pasted inside a quoted string. `shellcheck` is not run by `quick`.
 
 In Claude Code, a Stop hook (`.claude/hooks/verify.sh`) runs it when Claude stops with uncommitted changes, and sends Claude back once if it fails. It is a reminder, not a gate. Other agents have only the rule in `AGENTS.md`.
@@ -301,8 +303,8 @@ lines say the versions of container and macOS: copy them into the table at the e
 
 1. Set `appleNetworkVerified` to true in `cmd/network.go`.
 2. Change `TestAppleNetworkStopStays` in `cmd/network_apple_test.go` to say that the stop is gone.
-3. Put the versions in the table below, and change the "not ready" wording of [Network Controls](../network.md), the first
-   sentence of [Security](../SECURITY.md#apples-runtime-and-network), and the status table in the plan.
+3. Put the versions in the table below, and change the "not ready" wording of [Network Controls](../network.md) and the first
+   sentence of [Security](../SECURITY.md#apples-runtime-and-network).
 4. Say in the commit message which checks were run, on which Mac, and what was written down by hand.
 
 | Date | macOS | container | Checks | Result |
@@ -366,9 +368,20 @@ These need a real GitHub account, a real key or a `gh` login, and have not been 
 
 **One session with `gh`.** Steps 4 and 5 above are it. Add a request that `gh` makes by itself, such as `gh pr create`, and `gh pr checks`, and write down any refusal.
 
-**A secret that is not a credential, with a real provider.** Put a real API key in a `[secrets]` Environment, and the provider's host in `allow` (not in `[network.credentials]`). Launch with `[network]`. In the agent, `printenv` must show a token of the same length and not the key. Run a request that sends the key in a header to the provider: it must work. Run one that sends it in the body or the query: it must be refused with `secret_leak`. With the provider's host out of `allow` the request must be refused. Then put a value of 7 characters in the Environment: the launch must stop and name it. Then `AWS_REGION`: the launch must stop and say `passthrough_vars`. Then put the same name in `passthrough_vars`: the launch must stop. Last, a catalog tool with a startup hook (`acli`) with `JIRA_TOKEN` from `[secrets]` and the Jira host in `allow`: write down whether `acli` logs in. None of this has been run.
+**A secret that is not a credential, with a real provider.** Put a real API key in a `[secrets]` Environment, and the provider's host in `allow` (not in `[network.credentials]`). Launch with `[network]`. In the agent, `printenv` must show a token of the same length and not the key. Run a request that sends the key in a header to the provider: it must work. Run one that sends it in the body or the query: it must be refused with `secret_leak`. With the provider's host out of `allow` the request must be refused. Then put a value of 7 characters in the Environment: the launch must stop and name it. Then `AWS_SESSION_TOKEN`: the launch must stop and say that a session token cannot be held. Then put the same name in `passthrough_vars`: the launch must stop. Last, a catalog tool with a startup hook (`acli`) with `JIRA_TOKEN` from `[secrets]` and the Jira host in `allow`: write down whether `acli` logs in. None of this has been run.
 
 **Not covered by any check.** Nobody has tried the swap on a runtime other than a Linux Docker server, with each of the six agents, or against the real forges of GitLab, npm, Codeberg or Bitbucket.
+
+### AWS Signing
+
+**With real AWS, the key pair held by the proxy.** Nothing here has run: the signing was tested against iron-proxy and a test server that checks the signature (`scripts/verify.sh proxy`), and not against AWS or a real SDK. A person with an AWS account does this once. Use a user that has the least access that works, with a long term key, and no session token.
+
+1. Put `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in a `[secrets]` Environment, name the AWS hosts in `allow`, as exact names, which are the only hosts that are signed for (for example `sts.amazonaws.com` and `s3.ap-southeast-2.amazonaws.com`: a wildcard on `amazonaws.com` is refused), and launch with `[network]`. The launch must say that the proxy holds the pair and signs for it. In the agent, `printenv` must show a key ID that starts `AKIA` and is not yours.
+2. `aws sts get-caller-identity` must answer with your account. Run it with the AWS CLI version that the image has, and write the version down.
+3. A small S3 upload and a download (`aws s3 cp` of a file of a few kilobytes, in both directions). Then a large one, over the body limit: it is expected to be refused as `body_too_large`, and the page says so. Try `aws s3 cp` of a file of a few megabytes under the limit too, and write down whether the CLI uses `aws-chunked`, and what happens.
+4. Claude Code with Bedrock: set `CLAUDE_CODE_USE_BEDROCK=1` and the region, allow the Bedrock host, and ask one question. Write down whether the request is refused as `missing_sigv4` (a bearer token), or by AWS as a signature error (a `Connection` header: see [AWS Signing](network-controls.md#aws-signing)), or answers.
+5. A request that should not work: `aws s3 presign` and `curl` of its URL must be refused as `secret_leak`. A request to a host that is not in `allow` must be refused before AWS sees it. A request to an AWS host that `allow` does not name, with a signed placeholder, must be refused as `secret_leak`. Check `ccodolo net log` for the real key ID and secret: neither may be in it.
+6. Write the result in the table of what was checked in [network-controls.md](network-controls.md#what-was-checked), with the SDK, its version and the date.
 
 ## The Docs Are Tested Too
 

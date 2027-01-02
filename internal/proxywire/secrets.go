@@ -117,6 +117,9 @@ func CheckSecrets(pol *netpolicy.Policy, secrets []SecretValue) error {
 			return fmt.Errorf("the secret %s is in the settings twice", s.Name)
 		}
 		seen[s.Name] = true
+		if s.Credential && netpolicy.IsAWSSigningName(s.Name) {
+			return fmt.Errorf("the secret %s is marked as a credential, and a credential is swapped: the AWS names are signed with and are never credentials", s.Name)
+		}
 		if len(s.Placeholder) == 0 {
 			return fmt.Errorf("the secret %s has no placeholder, and the agent must not be given the real value", s.Name)
 		}
@@ -124,9 +127,20 @@ func CheckSecrets(pol *netpolicy.Policy, secrets []SecretValue) error {
 			creds[s.Name] = true
 		}
 	}
+	// The two AWS names go together: the proxy signs with the pair or not at all.
+	if seen[netpolicy.AWSAccessKeyIDName] != seen[netpolicy.AWSSecretAccessKeyName] {
+		missing := netpolicy.AWSSecretAccessKeyName
+		if seen[netpolicy.AWSSecretAccessKeyName] {
+			missing = netpolicy.AWSAccessKeyIDName
+		}
+		return fmt.Errorf("the settings have one of the AWS names that the proxy signs with and not %s", missing)
+	}
 	var names []string
 	for _, c := range pol.Credentials {
 		names = append(names, c.Name)
+		if netpolicy.IsAWSSigningName(c.Name) {
+			return fmt.Errorf("the policy has a credential %s, and the AWS names are signed with and are never credentials", c.Name)
+		}
 		if !creds[c.Name] {
 			return fmt.Errorf("the policy has a credential %s, and the settings have no value for it", c.Name)
 		}

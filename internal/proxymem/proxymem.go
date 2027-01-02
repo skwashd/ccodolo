@@ -33,11 +33,10 @@ const (
 	MinConns = 8
 	// MaxConnsLimit is the most that max_connections may be. Each connection may
 	// carry a full size body, and half of the connections doing that is what the
-	// memory is sized for: at 256 that is about 15 GiB over the baseline, which is
-	// more than most machines give a container. A larger number is more often a
-	// slip of a digit than a need, and proxy_memory is there for anyone who knows
-	// better.
-	MaxConnsLimit = 256
+	// memory is sized for: at 128 that is 7.5 GiB over the baseline. The maintainer
+	// chose it as enough for an agent. A larger number is more often a slip of a
+	// digit than a need, and proxy_memory is there for anyone who knows better.
+	MaxConnsLimit = 128
 )
 
 // Conns is the limit that applies when the user has set configured: DefaultConns

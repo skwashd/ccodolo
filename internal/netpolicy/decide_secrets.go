@@ -79,6 +79,10 @@ type secretHits struct {
 //  3. The placeholder of a secret that [secrets] fetched and that is not a
 //     credential follows the same rule, with the hosts that SwapPatterns gives
 //     in place of the credential's own, and with no pinning: no host is its own.
+//     The AWS key pair, when the proxy signs with it, is a fifth case: the placeholder key ID may
+//     be in the Authorization header of a request over TLS to a host that is signed for
+//     (netpolicy.SigningPatterns), once, in the credential scope, and nowhere else. The
+//     placeholder secret access key is refused everywhere. Neither makes a host allowed.
 //  4. Pinning. A request to a host that has a credential must not carry any
 //     other credential in a header that carries one, or in a query key that
 //     names one. A request with no credential passes.
@@ -126,6 +130,19 @@ func checkSecrets(c *Call) *Decision {
 			if h.other[e] || !c.TLS || !set.swapsAt(c.Host, c.Port) || !c.State.Policy.swapCovers(c.Host, c.Port) {
 				return &Decision{Code: CodeSecretLeak, Secret: en.name}
 			}
+		case kindSigningID:
+			// The proxy signs for the pair, so the container has a placeholder key ID that
+			// the AWS SDK puts in the credential scope of the Authorization header, and
+			// iron-proxy's aws_auth replaces the signature. That header, over TLS, at a host
+			// that is signed for, is the one place. A presigned URL has it in the query, so
+			// it is refused. Which hosts are allowed at all is the ordinary policy, below.
+			if h.other[e] || !c.signingIDOK(set, e, string(en.raw), h.header[e]) {
+				return &Decision{Code: CodeSecretLeak, Secret: en.name}
+			}
+		case kindSigningSecret:
+			// Signing uses it and never sends it, so a request that carries it was not made
+			// by a client that signs.
+			return &Decision{Code: CodeSecretLeak, Secret: en.name}
 		}
 	}
 

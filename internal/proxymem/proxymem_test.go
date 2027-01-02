@@ -32,7 +32,7 @@ func TestDefaultMiB(t *testing.T) {
 // of a body of 120 MiB. The numbers are the worked examples of docs/network.md, which a test below
 // reads back. At the default it is the default.
 func TestMiBForFollowsTheConnections(t *testing.T) {
-	for conns, want := range map[int]int64{MinConns: 981, 16: 1461, 32: 2421, DefaultConns: 4341, MaxConnsLimit: 15861} {
+	for conns, want := range map[int]int64{MinConns: 981, 16: 1461, 32: 2421, DefaultConns: 4341, MaxConnsLimit: 8181} {
 		if got := MiBFor(conns); got != want {
 			t.Errorf("MiBFor(%d) = %d, want %d", conns, got, want)
 		}

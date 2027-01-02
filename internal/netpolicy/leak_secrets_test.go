@@ -44,7 +44,7 @@ func (ls leakSecrets) set(t *testing.T, p *netpolicy.Policy) *netpolicy.SecretSe
 		in = append(in, netpolicy.SecretInput{Name: name, Value: []byte(h.Value), Placeholder: []byte(h.Placeholder)})
 	}
 	swap, _ := netpolicy.SwapPatterns(p)
-	s, err := netpolicy.NewSecretSet(in, netpolicy.WithSwapPatterns(swap))
+	s, err := netpolicy.NewSecretSet(in, netpolicy.WithSwapPatterns(swap), netpolicy.WithSigningPatterns(netpolicy.SigningPatterns(p)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 // The golden files pin the shape of the template and the staging and hashing
 // logic. They are rendered from these stand ins, with made up names, images and
 // versions, so a bump of an agent or tool pin in the catalog never changes
-// them. Rule 1 of plans/network-and-git: with no sidecar section on, the
+// them. The rule they keep: with no sidecar section on, the
 // Dockerfile and the image tag are byte for byte what they were.
 
 // standInAgent is an npm style agent.

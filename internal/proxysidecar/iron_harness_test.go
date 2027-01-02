@@ -57,6 +57,8 @@ type ironOpts struct {
 	// the sidecar would give them.
 	swaps []Swap
 	env   []string
+	// aws is the key pair that iron-proxy signs AWS requests with, and env holds the real values.
+	aws *AWSSign
 	// sharedUp is the certificate of an upstream that another iron-proxy trusts.
 	sharedUp *upstreamCert
 }
@@ -96,7 +98,7 @@ func startIron(t *testing.T, svc *fakeService, o ironOpts) *iron {
 	e.sock = filepath.Join(e.dir, "d.sock")
 	cfg := BuildConfig(ConfigParams{
 		InsideIP: netip.MustParseAddr(e.inside), Ports: e.ports, CACert: cert, CAKey: key,
-		DecisionSocket: e.sock, Records: o.records, Carved: o.carved, UpstreamResolver: e.dns.addr, Swaps: o.swaps,
+		DecisionSocket: e.sock, Records: o.records, Carved: o.carved, UpstreamResolver: e.dns.addr, Swaps: o.swaps, AWS: o.aws,
 	})
 	if o.defaultTimeout {
 		cfg.Proxy.UpstreamResponseHeaderTimeout = "30s"

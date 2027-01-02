@@ -222,7 +222,7 @@ func Distinct(values map[string][]byte, src Source) (map[string][]byte, error) {
 	for _, n := range names {
 		var ph []byte
 		for tries := 0; ; tries++ {
-			p, err := New(values[n], src)
+			p, err := newFor(n, values[n], src)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", n, err)
 			}
