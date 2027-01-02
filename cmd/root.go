@@ -479,7 +479,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	}
 
 	// Build image.
-	imageTag, err := buildProjectImage(rt, cfg, flagProject, projectPath, flagRebuild)
+	imageTag, imageCA, err := buildProjectImageCA(rt, cfg, flagProject, projectPath, flagRebuild)
 	if err != nil {
 		return fmt.Errorf("building image: %w", err)
 	}
@@ -506,12 +506,24 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if err := checkNetworkReservedNames(cfg, secrets.Names(secretVars)); err != nil {
 		return err
 	}
+	// Each name in [network.credentials] needs a value, from the secrets that were
+	// just fetched or from the environment. The launch stops here, before the
+	// sidecars, and names the variables and no value.
+	if err := checkNetworkCredentialValues(cfg, secretVars, os.Getenv); err != nil {
+		return err
+	}
 
 	// Secrets and passthrough_vars are known now, so names can be compared:
 	// a clash with a variable ccodolo sets is an error, and a variable a
 	// server needs but will not get is a warning. Files change only after
 	// this, so an error leaves them as they were.
-	warnings, err := ext.CheckVars(cfg, secrets.Names(secretVars), func(name string) bool {
+	// A name in [network.credentials] reaches the container too, as a placeholder,
+	// so a server that reads it is not a warning.
+	varNames := secrets.Names(secretVars)
+	if cfg.NetworkEnabled() {
+		varNames = append(varNames, cfg.Network.CredentialNames()...)
+	}
+	warnings, err := ext.CheckVars(cfg, varNames, func(name string) bool {
 		return os.Getenv(name) != ""
 	})
 	if err != nil {
@@ -526,7 +538,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	// With [network] on (Docker only: checkNetworkReady stopped the rest), the
 	// proxy comes up first, and with [git] the gateway beside it.
 	if cfg.NetworkEnabled() {
-		return launchWithNetwork(rt, cfg, ext, flagProject, projectPath, workdir, imageTag, runArgs, secretVars)
+		return launchWithNetwork(rt, cfg, ext, flagProject, projectPath, workdir, imageTag, imageCA, runArgs, secretVars)
 	}
 	// With [git] on, the gateway comes up before anything is written, and the
 	// agent starts only if it did.

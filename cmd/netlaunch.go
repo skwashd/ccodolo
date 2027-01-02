@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/extensions"
 	"github.com/skwashd/ccodolo/internal/gitenv"
 	"github.com/skwashd/ccodolo/internal/netca"
+	"github.com/skwashd/ccodolo/internal/netcred"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/netproof"
 	"github.com/skwashd/ccodolo/internal/proxywire"
@@ -70,6 +72,26 @@ func checkNetworkReservedNames(cfg *config.Config, secretNames []string) error {
 	return fmt.Errorf("ccodolo sets %s itself when [network] is on, so these would clash: %s", strings.Join(netReservedNames, ", "), strings.Join(problems, ", "))
 }
 
+// netcredSource is where the placeholders' randomness comes from. A test fixes it.
+var netcredSource netcred.Source = netcred.DefaultSource
+
+// checkNetworkCredentialValues stops a launch when a name in [network.credentials]
+// has no value, in the secrets that were fetched or in the environment of the
+// shell. It names variables and never shows a value.
+func checkNetworkCredentialValues(cfg *config.Config, vars []secrets.Var, getenv func(string) string) error {
+	if !cfg.NetworkEnabled() {
+		return nil
+	}
+	return config.CheckCredentialValues(cfg.Network.CredentialNames(), func(name string) bool {
+		for _, v := range vars {
+			if v.Name == name && v.Value != "" {
+				return true
+			}
+		}
+		return getenv(name) != ""
+	})
+}
+
 // netLaunch is a launch's session with [network]: the sidecars, and what the
 // launch lines need.
 type netLaunch struct {
@@ -81,6 +103,13 @@ type netLaunch struct {
 	certEnv []string
 	// warnings are the policy's, the proxy's and the certificate variables'.
 	warnings []string
+	// agentVars are the secrets that the agent container gets: the ones that were
+	// fetched, with the placeholder in place of the value of each credential, and a
+	// variable for each credential that came from the host's environment. Without
+	// credentials it is the list that was fetched.
+	agentVars []secrets.Var
+	// credInfo is what the launch lines about credentials need.
+	credInfo netcred.LaunchInfo
 }
 
 // netPlan is what the launch works out from the config before it builds or starts
@@ -166,12 +195,50 @@ func certVars(cfg *config.Config) ([]string, []string) {
 // git key when [git] is on, the settings of each sidecar, and then the session.
 // When it returns an error nothing it made is left running. The CA key, the git
 // key and both documents are cleared before it returns, on every path.
-func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, project, projectPath string, imgs sidecarSet) (*netLaunch, error) {
+//
+// imageCA is the certificate that the project image was built to trust. The CA
+// is read again here, after the build and the secrets, and it can be another
+// one by then: it is renewed 30 days before it expires, and another launch of
+// the project can make a new one. A proxy that signs with a CA the image does
+// not trust would fail every HTTPS request of the session, so the launch stops.
+func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, project, projectPath string, imgs sidecarSet, imageCA []byte, vars []secrets.Var) (*netLaunch, error) {
 	plan, err := planNetwork(cfg)
 	if err != nil {
 		return nil, err
 	}
 	policy, ports := plan.policy, plan.ports
+
+	// The real values of [network.credentials], and the values that were passed in.
+	// They go to the proxy in its load document and nowhere else, and the agent
+	// gets a placeholder for each credential.
+	creds := map[string][]string{}
+	for _, c := range policy.Credentials {
+		creds[c.Name] = c.Hosts
+	}
+	bundle, err := netcred.Collect(creds, cfg.PassthroughVars, vars, os.Getenv, netcredSource)
+	if err != nil {
+		return nil, fmt.Errorf("[network.credentials] %w", err)
+	}
+	defer bundle.Wipe()
+	secretWire := make([]proxywire.SecretValue, len(bundle.Secrets))
+	for i, s := range bundle.Secrets {
+		secretWire[i] = proxywire.SecretValue{Name: s.Name, Credential: s.Credential, Value: s.Value, Placeholder: s.Placeholder}
+	}
+	if err := proxywire.CheckSecrets(&policy, secretWire); err != nil {
+		return nil, fmt.Errorf("[network.credentials] %w", err)
+	}
+	// The set that the proxy will search with, built here by the same code, before any
+	// container: a long value is searched by a window of it, at most netpolicy.MaxSecrets
+	// values are searched, and a set that is too big is refused. Names only.
+	var setInputs []netpolicy.SecretInput
+	for _, s := range bundle.Secrets {
+		setInputs = append(setInputs, netpolicy.SecretInput{Name: s.Name, Value: s.Value, Credential: s.Credential, Placeholder: s.Placeholder, Hosts: s.Hosts})
+	}
+	checkSet, err := netpolicy.NewSecretSet(setInputs)
+	if err != nil {
+		return nil, fmt.Errorf("[network.credentials] %w", err)
+	}
+	shortened, dropped := checkSet.Shortened(), checkSet.Dropped()
 	policyJSON, err := policy.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("making the proxy's policy: %w", err)
@@ -207,6 +274,10 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		return nil, err
 	}
 	defer ca.Wipe()
+	if !bytes.Equal(ca.CertPEM, imageCA) {
+		return nil, errors.New("the proxy's certificate authority changed after the project image was built, so the image does not trust it. " +
+			"It is renewed before it expires, and another launch of this project can renew it at the same time. Launch again: the image is rebuilt with the new one")
+	}
 
 	spec := docker.NetSessionSpec{
 		ID: id, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir,
@@ -226,10 +297,10 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	}
 	pubPorts := plan.published
 	spec.LoadProxy = func(inside, outside string) ([]byte, error) {
-		return proxywire.EncodeLoad(proxywire.LoadRequest{
+		return proxywire.EncodeLoadSecrets(proxywire.LoadRequest{
 			Project: project, Policy: policyJSON, InsideIP: inside, OutsideIP: outside,
 			Ports: pubPorts, CACert: string(ca.CertPEM),
-		}, ca.KeyPEM)
+		}, ca.KeyPEM, secretWire)
 	}
 
 	b := gitBackend(rt)
@@ -244,6 +315,12 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	}
 	nl := &netLaunch{session: s, token: token, policy: policy}
 	nl.certEnv, nl.warnings = certVars(cfg)
+	nl.agentVars = bundle.AgentVars(vars)
+	nl.credInfo = netcred.LaunchInfo{
+		Credentials: bundle.Credentials(), AgentHosts: agentHosts(&policy), Classic: bundle.Classic, Ignored: bundle.Ignored,
+		PassedNames: slices.DeleteFunc(bundle.PassedNames(), func(n string) bool { return slices.Contains(dropped, n) }),
+		Shortened:   shortened, Dropped: dropped,
+	}
 	nl.warnings = append(slices.Clone(policy.Warnings), nl.warnings...)
 	nl.warnings = append(nl.warnings, s.ProxyReply.Warnings...)
 	if cfg.GitEnabled() {
@@ -305,7 +382,7 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 		}
 	}
 	// The variables ccodolo sets are known now, so the names are compared once more.
-	if _, err := ext.CheckVars(cfg, secrets.Names(secretVars), func(name string) bool { return os.Getenv(name) != "" }); err != nil {
+	if _, err := ext.CheckVars(cfg, secrets.Names(nl.agentVars), func(name string) bool { return os.Getenv(name) != "" }); err != nil {
 		return fail(fmt.Errorf("mcp, plugins, account_connectors, git or network: %w", err))
 	}
 	if err := ext.Apply(gitNow()); err != nil {
@@ -316,6 +393,9 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 		Unknown: nl.policy.Unknown, Allowed: len(nl.policy.Allow), TCP: tcpEntryStrings(&nl.policy), GitOn: nl.git != nil,
 		Apple: rt == docker.RuntimeApple,
 	}) {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	for _, line := range netcred.LaunchLines(nl.credInfo) {
 		fmt.Fprintln(os.Stderr, line)
 	}
 	for _, w := range nl.warnings {
@@ -332,9 +412,9 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 
 	extras := nl.session.RunExtras(nl.token)
 	extras.Env = append(extras.Env, nl.certEnv...)
-	extras.Env = append(extras.Env, blankProxyVars(cfg, secrets.Names(secretVars))...)
+	extras.Env = append(extras.Env, blankProxyVars(cfg, secrets.Names(nl.agentVars))...)
 	extras.After = func() { _ = nl.session.Stop() }
-	return startAgent(ctx, stop, rt, cfg, ext, project, workdir, imageTag, runArgs, secretVars, extras, fail)
+	return startAgent(ctx, stop, rt, cfg, ext, project, workdir, imageTag, runArgs, nl.agentVars, extras, fail)
 }
 
 // launchWithNetwork is the end of a launch with [network] on Docker, after the
@@ -342,7 +422,7 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 // agent. The files that the plan edits are written only once the sidecars are
 // up, because a launch that cannot start them must leave them as they were.
 func launchWithNetwork(rt docker.Runtime, cfg *config.Config, ext extensions.Launch,
-	project, projectPath, workdir, imageTag string, runArgs []string, secretVars []secrets.Var,
+	project, projectPath, workdir, imageTag string, imageCA []byte, runArgs []string, secretVars []secrets.Var,
 ) error {
 	imgs, err := networkImages(cfg)
 	if err != nil {
@@ -356,7 +436,7 @@ func launchWithNetwork(rt docker.Runtime, cfg *config.Config, ext extensions.Lau
 	}
 	ctx, stop := gitContext()
 	defer stop()
-	nl, err := startNetwork(ctx, rt, cfg, project, projectPath, imgs)
+	nl, err := startNetwork(ctx, rt, cfg, project, projectPath, imgs, imageCA, secretVars)
 	if err != nil {
 		return err
 	}
@@ -445,4 +525,16 @@ func blankProxyVars(cfg *config.Config, secretNames []string) []string {
 		}
 	}
 	return out
+}
+
+// agentHosts are the hosts of the agent's own provider in the policy, as the
+// credential hosts are written, so the launch can say whether they are pinned.
+func agentHosts(p *netpolicy.Policy) []string {
+	var out []string
+	for _, r := range p.Allow {
+		if slices.Contains(r.Reasons, netpolicy.ReasonAgent) && !r.Wildcard && r.Host != "" {
+			out = append(out, r.Host)
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(out)))
 }

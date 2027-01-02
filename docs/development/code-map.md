@@ -25,9 +25,9 @@ ccodolo/
 │   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
 │   ├── git.go                       # checkGitIdentityEnvironment and checkGitIdentityVars: the committer address checks
 │   ├── gitlaunch.go                 # The launch with [git] on: early checks (host keys, op:// build, reserved names), startGit (keys, session id and token, load document, StartGit), runWithGit (git settings, Apply, launch lines, run), the first launch marker, ensureSidecarDirs. Seams: gitBackend, gitKeyLoad, dockerRunWith, gitNow, gitRandom, gitContext
-│   ├── netlaunch.go                 # The launch with [network] on (Docker): reserved names, container ports, startNetwork (policy, CA, git key, the two load documents, StartNetwork), runWithNetwork (files, launch lines, startAgent), networkLaunchLines. Shares gitlaunch.go's seams and startAgent
+│   ├── netlaunch.go                 # The launch with [network] on (Docker): reserved names, container ports, startNetwork (policy, the values of [network.credentials], CA, git key, the two load documents, StartNetwork), checkNetworkCredentialValues, runWithNetwork (files, launch lines, startAgent), networkLaunchLines. Shares gitlaunch.go's seams and startAgent
 │   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
-│   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime (appleNetworkVerified, one variable), [network.credentials], unknown = "judge"
+│   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime (appleNetworkVerified, one variable), unknown = "judge"
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
 │   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
 │   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
@@ -64,7 +64,7 @@ ccodolo/
 │   │   └── model_test.go
 │   ├── docker/
 │   │   ├── actions.go               # Dashboard action argv (attach, shells, tasks, stop) for both backends
-│   │   ├── exec_argv.go             # execArgs, the one function that builds an `exec` argv, and agentExecUser (coder on Apple's runtime, because the container starts as root there). A test parses the source and fails on any other "exec"
+│   │   ├── exec_argv.go             # execArgs, the one function that builds an `exec` argv, and ExecTarget (Docker: nothing named; Apple's runtime: coder, or with the lock root through lock.sh --as-coder in the workspace, read from the label ccodolo.lock). A test parses the source and fails on any other "exec"
 │   │   ├── actions_test.go
 │   │   ├── build.go                 # Image build orchestration, build-context staging
 │   │   ├── build_test.go
@@ -137,13 +137,14 @@ ccodolo/
 │   ├── ironpin/                     # The one place that says which iron-proxy the sidecar carries: version, commit, image digest, checksums, and whether it forwards the rest of a large body
 │   ├── rawtcp/                      # Raw TCP of `tcp` entries: the layout, the proxy's half (by entry number) and the agent's half (forward). Standard library only
 │   ├── netca/                       # The proxy's CA for a project (made, kept, renewed 30 days before it expires) and the nine certificate variables
+│   ├── netcred/                     # The host side of [network.credentials]: the placeholder (prefix, length, alphabet, injectable randomness), which values go to the proxy and what the agent gets in their place (Collect, AgentVars), the launch lines
 │   ├── netproof/                   # The proof that ccodolo-agent hold makes before the agent's command starts with [network] on: no direct route, nothing at the first address, the proxy's refusal. Standard library only, dialers injected
 │   ├── lifeline/                    # The lifeline of a sidecar: holds the first connection to port 7000, shared by the gateway and the proxy
 │   ├── fsutil/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
 │   │   ├── copy_test.go
 │   │   └── replace.go               # BackupAndReplace: .bak.<UTC time> beside the file, atomic write
-│   ├── netpolicy/                  # The rules of [network]: entries, presets, the Policy for the proxy sidecar. Imports nothing heavy
+│   ├── netpolicy/                  # The rules of [network]: entries, presets, the Policy for the proxy sidecar, the decision checks (decide*.go) and the SecretSet that decide_secrets.go searches with (secret_set.go, secret_forms.go, ahocorasick.go). Imports nothing heavy
 │   │   ├── entry.go                 # ParseAllow, ParseDeny, ParseTCP, NormalizeHost, AddressLike, Pattern matching
 │   │   ├── presets.go               # @github, @npm and the rest, each host with how it was found
 │   │   ├── policy.go                # Input, Build, Policy (the JSON wire format), Denied, Allowed
@@ -222,7 +223,8 @@ ccodolo/
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 │       ├── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
 │       ├── gitsession/              # Go helper: keygen, and start (the real StartGit with the real runtime), for the git session checks of verify.sh container
-│       ├── netsession/              # Go helper: starts the sidecars of a session with [network] with the real StartNetwork, for Docker or (-runtime apple) Apple's runtime, and writes what the agent needs
+│       ├── netsession/              # Go helper: starts the sidecars of a session with [network] with the real StartNetwork, for Docker or (-runtime apple) Apple's runtime, and writes what the agent needs; `execargv` prints the exec that ccodolo builds for a kind of command
+│       ├── echoserver/              # Go helper: a listener on every address that answers over TCP and UDP, the proof that a check of a block is not a check of nothing there. With `-say` it is the receiver of a tcp entry, and with `-ask` the client that proves the receiver answers
 │       └── proxycheck/              # Go helper: the load document, the pinned iron-proxy, and the check of the proxy's listeners, for verify.sh proxy and container
 ├── release/
 │   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build

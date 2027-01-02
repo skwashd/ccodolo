@@ -15,6 +15,9 @@
 //	    -allow a,b         entries of allow
 //	    -tcp a:1,b:2       entries of tcp
 //	    -ports 3000,8081:8080
+//	    -cred NAME=host+host a name in [network.credentials]. The real value is read from the
+//	                       environment variable NAME, as a launch reads it, and goes to the proxy
+//	                       only. agent.env gets the placeholder. Repeat the flag for more.
 //	    -gateway-image IMAGE -key KEYFILE -host NAME -hostkey "ssh-ed25519 AAAA..."
 //	                       with these the git gateway is started too, as [git] does
 //	    writes DIR/session.sh, which the script sources (NETWORK_IN, NETWORK_OUT,
@@ -42,14 +45,22 @@ import (
 	"github.com/skwashd/ccodolo/internal/gitkey"
 	"github.com/skwashd/ccodolo/internal/gitwire"
 	"github.com/skwashd/ccodolo/internal/netca"
+	"github.com/skwashd/ccodolo/internal/netcred"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/proxywire"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "execargv" {
+		if err := execargv(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "netsession:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "start" {
-		fmt.Fprintln(os.Stderr, "usage: netsession start <flags>")
+		fmt.Fprintln(os.Stderr, "usage: netsession start <flags> | netsession execargv [-lockdir DIR] KIND ID [ARG...]")
 		os.Exit(2)
 	}
 	if err := start(os.Args[2:]); err != nil {
@@ -79,6 +90,8 @@ func start(args []string) error {
 	keyFile := fs.String("key", "", "private key file, for the gateway")
 	host := fs.String("host", "forge", "forge host name")
 	hostKey := fs.String("hostkey", "", "forge host key")
+	var creds credFlags
+	fs.Var(&creds, "cred", "NAME=host+host, a credential: the value is read from the variable NAME")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -88,7 +101,7 @@ func start(args []string) error {
 		return err
 	}
 
-	in := netpolicy.Input{Agent: "claude", Unknown: *unknown, Allow: split(*allow), TCP: split(*tcp)}
+	in := netpolicy.Input{Agent: "claude", Unknown: *unknown, Allow: split(*allow), TCP: split(*tcp), Credentials: creds.m}
 	policy, err := netpolicy.Build(in)
 	if err != nil {
 		return err
@@ -121,6 +134,15 @@ func start(args []string) error {
 		portMaps = append(portMaps, docker.PortMap{Host: p.Host, Container: p.Container})
 		published = append(published, p.Container)
 	}
+	bundle, err := netcred.Collect(creds.m, nil, nil, os.Getenv, netcred.DefaultSource)
+	if err != nil {
+		return err
+	}
+	defer bundle.Wipe()
+	wire := make([]proxywire.SecretValue, len(bundle.Secrets))
+	for i, s := range bundle.Secrets {
+		wire[i] = proxywire.SecretValue{Name: s.Name, Credential: s.Credential, Value: s.Value, Placeholder: s.Placeholder}
+	}
 	ca, err := netca.Ensure(*caDir, nil)
 	if err != nil {
 		return err
@@ -147,9 +169,9 @@ func start(args []string) error {
 	spec := docker.NetSessionSpec{
 		ID: id, ProxyImage: *image, LogDir: logDir, TCPIPs: tcpIPs, Layout: layout, Ports: portMaps,
 		LoadProxy: func(inside, outside string) ([]byte, error) {
-			return proxywire.EncodeLoad(proxywire.LoadRequest{
+			return proxywire.EncodeLoadSecrets(proxywire.LoadRequest{
 				Project: "verify", Policy: policyJSON, InsideIP: inside, OutsideIP: outside, Ports: published, CACert: string(ca.CertPEM),
-			}, ca.KeyPEM)
+			}, ca.KeyPEM, wire)
 		},
 	}
 	if *gwImage != "" {
@@ -177,6 +199,9 @@ func start(args []string) error {
 	var lines []string
 	lines = append(lines, extras.Env...)
 	for _, v := range extras.Secrets {
+		lines = append(lines, v.Name+"="+v.Value)
+	}
+	for _, v := range bundle.AgentVars(nil) {
 		lines = append(lines, v.Name+"="+v.Value)
 	}
 	for _, name := range netca.Vars() {
@@ -209,6 +234,79 @@ func start(args []string) error {
 	}
 	for _, w := range s.ProxyReply.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
+	return nil
+}
+
+// credFlags is the repeated -cred flag: NAME=host+host.
+type credFlags struct{ m map[string][]string }
+
+func (c *credFlags) String() string { return "" }
+
+func (c *credFlags) Set(v string) error {
+	name, hosts, ok := strings.Cut(v, "=")
+	if !ok || name == "" || hosts == "" {
+		return fmt.Errorf("-cred wants NAME=host+host, not %q", v)
+	}
+	if c.m == nil {
+		c.m = map[string][]string{}
+	}
+	c.m[name] = strings.Split(hosts, "+")
+	return nil
+}
+
+// execargv prints, one argument to a line, the argv after "container" that ccodolo would build
+// to start a command in the agent's container on Apple's runtime, so that scripts/verify.sh
+// apple runs exactly what a person or the dashboard would run. -lockdir is the container's
+// workspace when the container has the route lock. An interactive exec has -it, which needs a
+// terminal that the script has not got, so it is printed with -i.
+//
+//	plain ID [ARG...]            the shell of --exec and the dashboard, then the arguments
+//	windows ID                   the dashboard's list of tmux windows
+//	capture ID TARGET            a pane's text
+//	kill ID SESSION WINDOW       dismisses a window
+//	task ID NAME COMMAND         a background command in the tasks session
+func execargv(args []string) error {
+	fs := flag.NewFlagSet("execargv", flag.ContinueOnError)
+	lockDir := fs.String("lockdir", "", "the workspace of a container that has the lock")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) < 2 {
+		return fmt.Errorf("usage: execargv [-lockdir DIR] KIND ID [ARG...]")
+	}
+	t := docker.ExecTarget{Runtime: docker.RuntimeApple, LockDir: *lockDir}
+	kind, id, more := rest[0], rest[1], rest[2:]
+	var argv []string
+	switch kind {
+	case "plain":
+		argv = append(docker.PlainShellArgs(t, id), more...)
+	case "windows":
+		argv = docker.ListWindowsArgs(t, id)
+	case "capture":
+		if len(more) != 1 {
+			return fmt.Errorf("capture needs a target")
+		}
+		argv = docker.CaptureArgs(t, id, more[0])
+	case "kill":
+		if len(more) != 2 {
+			return fmt.Errorf("kill needs a session and a window")
+		}
+		argv = docker.KillWindowArgs(t, id, more[0], more[1])
+	case "task":
+		if len(more) != 2 {
+			return fmt.Errorf("task needs a name and a command")
+		}
+		argv = docker.TaskArgs(t, id, more[0], more[1], false)
+	default:
+		return fmt.Errorf("unknown kind %q", kind)
+	}
+	for _, a := range argv {
+		if a == "-it" {
+			a = "-i"
+		}
+		fmt.Println(a)
 	}
 	return nil
 }

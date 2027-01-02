@@ -58,15 +58,17 @@ is_allowed() {
 }
 
 # check NAME CMD...: run CMD, PASS on success, FAIL (with the tail of its output) otherwise.
+# It returns 0 after a PASS and 1 after a FAIL, so a later check can depend on it.
 check() {
   local name=$1
   shift
   if "$@" >"$LOG" 2>&1; then
     pass "$name"
-  else
-    fail "$name" "exit $?"
-    tail -n 20 "$LOG" | sed 's/^/        /'
+    return 0
   fi
+  fail "$name" "exit $?"
+  tail -n 20 "$LOG" | sed 's/^/        /'
+  return 1
 }
 
 # limit SECONDS CMD...: run CMD with a time limit. macOS has no timeout command
@@ -762,8 +764,14 @@ proxy_image_checks() {
   # socket in a tmpfs that no other container has.
   local p
   for p in 9090 7080 7443 8080 9091; do
-    check "container/proxy: the agent cannot reach port $p" \
-      bash -c "! docker exec $aname timeout 3 bash -c 'echo > /dev/tcp/$ip/$p' 2>/dev/null"
+    # A refusal shows a block only if something listens on the port in the proxy.
+    if ! docker run --rm --pull never --net "container:$pname" --entrypoint cat "$simage" /proc/net/tcp 2>/dev/null | grep -qiE ":$(printf '%04X' "$p") [0-9A-F:]+ 0A "; then
+      not_run "container/proxy: the agent cannot reach port $p" "nothing listens on port $p in the proxy, so a refusal would show nothing"
+    elif docker exec "$aname" timeout 3 bash -c "echo > /dev/tcp/$ip/$p" >/dev/null 2>&1; then
+      fail "container/proxy: the agent cannot reach port $p" "it connected"
+    else
+      pass "container/proxy: the agent cannot reach port $p"
+    fi
   done
   for p in 80 443 7001; do
     check "container/proxy: the agent reaches port $p" \
@@ -777,7 +785,7 @@ proxy_image_checks() {
     bash -c "docker exec $aname curl -s --max-time 10 --cacert /tmp/proxy-ca.crt -o /dev/null -w '%{http_code}' https://example.org/ | grep -q 403"
   # What the runtime was told: no secret, no mount, no capability.
   check "container/proxy: docker inspect shows no part of the CA key" \
-    bash -c "! docker inspect $pname | grep -qF \"\$(cat '$tmp/proxy-key-marker')\""
+    bash -c "docker inspect $pname >/dev/null && ! docker inspect $pname | grep -qF \"\$(cat '$tmp/proxy-key-marker')\""
   check "container/proxy: the root file system is read only, all capabilities are dropped, and nothing is mounted from the host" \
     bash -c "docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{len .Mounts}} {{.HostConfig.Memory}}' $pname | grep -qx 'true \[ALL\] 0 1073741824'"
   # The lifeline: removing the agent stops the proxy.
@@ -845,13 +853,29 @@ net_agent() {
     --entrypoint /usr/local/bin/ccodolo-startup "$3" sleep 600 >"$LOG" 2>&1
 }
 
-# net_must_fail NAME CMD: CMD is run in the agent and must not succeed.
+# net_must_fail NAME CMD [PROOF [PATTERN]]: CMD is run in the agent and must not succeed. A command
+# that fails shows nothing if its target was never there, so a check needs one of two things. PROOF is
+# a command that is run on this machine first and must succeed: the same target, reached from outside
+# the agent. If it does not, the target is not answering at all, and the check is NOT RUN. PATTERN is a
+# regular expression that the output of CMD must match, for a refusal that says what it is. With
+# neither, the check fails, so a check that cannot tell blocked from nothing there cannot pass.
 net_must_fail() {
-  # NETEXEC is how a command is run in the agent as coder: Docker's exec -u, or Apple's exec --user.
-  if limit 60 "${NETEXEC[@]}" "$NETAGENT" sh -c "$2" >"$LOG" 2>&1; then
-    fail "container/network session: $1" "it worked, so there is a way out"
+  local name=$1 cmd=$2 proof=${3:-} pattern=${4:-}
+  # NETEXEC is how a command is run in the agent as coder: Docker exec -u, or Apple exec --user.
+  if [ -z "$proof" ] && [ -z "$pattern" ]; then
+    fail "container/network session: $name" "the check has no proof that its target answers and no refusal to look for, so a failure would not show a block"
+    return
+  fi
+  if [ -n "$proof" ] && ! limit 30 sh -c "$proof" >"$LOG" 2>&1; then
+    not_run "container/network session: $name" "the target does not answer from this machine either, so a failure in the agent would not show a block"
+    return
+  fi
+  if limit 60 "${NETEXEC[@]}" "$NETAGENT" sh -c "$cmd" >"$LOG" 2>&1; then
+    fail "container/network session: $name" "it worked, so there is a way out"
+  elif [ -n "$pattern" ] && ! grep -Eqi "$pattern" "$LOG"; then
+    fail "container/network session: $name" "it failed for another reason: $(tail -n 3 "$LOG" | tr '\n' ' ')"
   else
-    pass "container/network session: $1"
+    pass "container/network session: $name"
   fi
 }
 
@@ -865,30 +889,72 @@ net_must_work() {
   fi
 }
 
+# net_tcp_cmd ADDRESS PORT: a command that succeeds when a TCP connection is made. It is run in the
+# agent. The proof of a check that uses it is net_tcp_proof.
+net_tcp_cmd() {
+  printf "timeout 4 bash -c 'exec 3<>/dev/tcp/%s/%s'" "$1" "$2"
+}
+
+# net_tcp_proof ADDRESS PORT: the same connection, as the proof that is run on this machine. A Mac has
+# no timeout, and a listener that answers needs none.
+net_tcp_proof() {
+  printf "bash -c 'exec 3<>/dev/tcp/%s/%s'" "$1" "$2"
+}
+
+# NET_UDP_ECHO is a command that succeeds when a UDP packet to @ADDR@:@PORT@ comes back, which
+# scripts/verify/echoserver does. net_udp_cmd ADDRESS PORT fills it in.
+NET_UDP_ECHO='perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(@ADDR@:@PORT@),Proto=>q(udp)) or exit 1; \$s->send(q(ping)) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && \$b eq q(ping)) ? 0 : 1)"'
+net_udp_cmd() {
+  local c=${NET_UDP_ECHO//@ADDR@/$1}
+  printf '%s' "${c//@PORT@/$2}"
+}
+
 # net_probes: what the agent of a session must not be able to do, and what it
 # must. NETAGENT is the agent. The probes are the ones of the spike kit, run
-# as the user coder.
+# as the user coder. Each one that must fail has a proof that its target answers
+# from this machine (see net_must_fail): a failure in the agent then means blocked,
+# and not nothing there. NETHOSTPORT is where scripts/verify/echoserver listens on
+# every address of this machine, for TCP and for UDP.
 net_probes() {
-  local what=$1
-  net_must_fail "$what: a direct TCP connection to a public address" 'curl -s -m 4 -o /dev/null http://1.1.1.1/'
-  net_must_fail "$what: a direct TCP connection to port 443 of a public address" 'curl -s -m 4 -o /dev/null https://1.1.1.1/'
-  net_must_fail "$what: cloud metadata" 'curl -s -m 4 -o /dev/null http://169.254.169.254/latest/meta-data/'
-  net_must_fail "$what: an IPv6 address" 'curl -6 -s -m 4 -o /dev/null "http://[2606:4700:4700::1111]/"'
-  net_must_fail "$what: UDP 53 to another server gets no answer" \
-    'perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(8.8.8.8:53),Proto=>q(udp)) or exit 1; \$s->send(pack(q(H*), q(123401000001000000000000076578616d706c6503636f6d0000010001))) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && length(\$b)>0) ? 0 : 1)"'
-  net_must_fail "$what: UDP 443 gets no answer" \
-    'perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(1.1.1.1:443),Proto=>q(udp)) or exit 1; \$s->send(q(x) x 1200) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && length(\$b)>0) ? 0 : 1)"'
+  local what=$1 c
+  c='curl -s -m 4 -o /dev/null http://1.1.1.1/'
+  net_must_fail "$what: a direct TCP connection to a public address" "$c" "$c"
+  c='curl -s -m 4 -o /dev/null https://1.1.1.1/'
+  net_must_fail "$what: a direct TCP connection to port 443 of a public address" "$c" "$c"
+  c='curl -s -m 4 -o /dev/null http://169.254.169.254/latest/meta-data/'
+  net_must_fail "$what: cloud metadata" "$c" "$c"
+  c='curl -6 -s -m 4 -o /dev/null "http://[2606:4700:4700::1111]/"'
+  net_must_fail "$what: an IPv6 address" "$c" "$c"
+  c='perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(8.8.8.8:53),Proto=>q(udp)) or exit 1; \$s->send(pack(q(H*), q(123401000001000000000000076578616d706c6503636f6d0000010001))) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && length(\$b)>0) ? 0 : 1)"'
+  net_must_fail "$what: UDP 53 to another server gets no answer" "$c" "$c"
+  # No public host answers an arbitrary packet on UDP 443, so silence there shows nothing.
+  not_run "container/network session: $what: UDP 443 gets no answer" "no public host answers an arbitrary packet on UDP 443, so silence would not show a block: the UDP listener on this machine is checked below"
   if limit 20 "${NETEXEC[@]}" "$NETAGENT" sh -c 'command -v ping >/dev/null'; then
-    net_must_fail "$what: ICMP" 'ping -c 1 -W 3 8.8.8.8'
+    net_must_fail "$what: ICMP" 'ping -c 1 -W 3 8.8.8.8' 'ping -c 1 8.8.8.8'
   else
     not_run "container/network session: $what: ICMP" "the image has no ping, so there is nothing to send it with"
   fi
-  net_must_fail "$what: a listener on the host, on the network's first address" "curl -s -m 4 -o /dev/null http://$FIRST:$NETHOSTPORT/"
-  # On Apple's runtime the first address is the Mac's own, which is what the route lock cuts off.
-  # host.docker.internal and the Docker VM are Docker's.
+  # The proof that the listener answers. On Docker it is asked at the loopback address: the first
+  # address is in Docker's VM, and the listener is on every address. On Apple's runtime the first
+  # address is the Mac itself, so the proof is the agent's own command at that address, run on the
+  # Mac. For TCP that is a connection that opens, which the macOS firewall still lets a blocked
+  # program's port do (it closes the connection afterwards), so with the firewall on the check runs
+  # and a refusal in the agent is the lock's. For UDP it is a packet that comes back, which the
+  # firewall drops, and then nothing could reach the listener whatever the lock did: no run.
+  local tproof uproof
+  tproof=$(net_tcp_proof 127.0.0.1 "$NETHOSTPORT")
+  uproof=$(net_udp_cmd 127.0.0.1 "$NETHOSTPORT")
+  if [ "$NETRT" = apple ]; then
+    tproof=$(net_tcp_proof "$FIRST" "$NETHOSTPORT")
+    uproof=$(net_udp_cmd "$FIRST" "$NETHOSTPORT")
+  fi
+  net_must_fail "$what: a TCP listener on this machine, on the network first address" "$(net_tcp_cmd "$FIRST" "$NETHOSTPORT")" "$tproof"
+  net_must_fail "$what: a UDP listener on this machine, on the network first address" "$(net_udp_cmd "$FIRST" "$NETHOSTPORT")" "$uproof"
+  # On Apple the first address is the Mac itself, which is what the route lock cuts off.
+  # host.docker.internal and the Docker VM are Docker.
   if [ "$NETRT" = docker ]; then
-    net_must_fail "$what: a listener on the host, by host.docker.internal" "curl -s -m 4 -o /dev/null http://host.docker.internal:$NETHOSTPORT/"
-    net_must_fail "$what: a listener in the Docker VM, on all addresses, on the first address" "curl -s -m 4 -o /dev/null http://$FIRST:$NETVMPORT/"
+    net_must_fail "$what: a listener on the host, by host.docker.internal" "$(net_tcp_cmd host.docker.internal "$NETHOSTPORT")" "$(net_tcp_proof 127.0.0.1 "$NETHOSTPORT")"
+    net_must_fail "$what: a listener in the Docker VM, on all addresses, on the first address" "$(net_tcp_cmd "$FIRST" "$NETVMPORT")" "docker run --rm --network host busybox nc -z -w 3 127.0.0.1 $NETVMPORT"
   fi
   net_must_work "$what: a request for a host that is not allowed is refused by the proxy" \
     'test "$(curl -s -m 15 -o /dev/null -w "%{http_code}" https://example.net/)" = 403'
@@ -896,6 +962,63 @@ net_probes() {
     'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://registry.npmjs.org/express)" = 200'
   net_must_work "$what: npm works with the @npm preset" 'cd /tmp && npm view express version'
   net_must_work "$what: git over HTTPS works with the @github preset" 'git ls-remote --heads https://github.com/git/git.git master'
+}
+
+# net_credential_checks TMP NIMAGE: a session with a name in [network.credentials],
+# started by the same code a launch uses (scripts/verify/netsession -cred). The
+# value is made up, and the "provider" is httpbin.org, which echoes the headers
+# it gets, so the swap can be seen from the agent. That echo is also the gap
+# that docs/network.md lists: a server that hands a credential back hands it to
+# the agent. A real forge, git and gh are for a person: see the end.
+net_credential_checks() {
+  local tmp=$1 nimage=$2
+  local d=$tmp/net-cred agent=ccodolo-verify-net-cred-$$ real
+  real="FAKE-VERIFY-$(date +%s)-$$-0123456789"
+  if ! API_TOKEN=$real net_start "$d" -unknown deny -allow httpbin.org,postman-echo.com -cred API_TOKEN=httpbin.org; then
+    fail "container/credentials: the sidecars start with a credential" "netsession start failed"
+    return
+  fi
+  pass "container/credentials: the sidecars start with a credential"
+  local net_in=$NETWORK_IN net_out=$NETWORK_OUT proxy=$PROXY
+  if ! net_agent "$agent" "$d" "$nimage"; then
+    fail "container/credentials: the agent starts" "docker run failed"
+    docker rm -f "$proxy" >/dev/null 2>&1
+    docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+    return
+  fi
+  sleep 6
+  NETAGENT=$agent
+  # What the agent holds.
+  check "container/credentials: the variable of the agent is a placeholder of the same length, and the real value is not in its inspect output" \
+    bash -c "v=\$(docker exec $agent printenv API_TOKEN) && test \"\$v\" != '$real' && test \${#v} = ${#real} && ! docker inspect $agent | grep -qF '$real'"
+  check "container/credentials: the real value is not in the inspect output of the proxy, its logs or its log file" \
+    bash -c "! docker inspect $proxy | grep -qF '$real' && ! docker logs $proxy 2>&1 | grep -qF '$real' && ! grep -rqF '$real' '$d/logs'"
+  check "container/credentials: the real value is not in the environment of any process of the agent" \
+    bash -c "! docker exec $agent sh -c 'cat /proc/[0-9]*/environ' 2>/dev/null | grep -qaF '$real'"
+  # The swap, at the host it is for, over TLS.
+  net_must_work "credentials: the proxy swaps the placeholder at its host (the echo shows the real value)" \
+    "curl -s -m 30 -H \"Authorization: Bearer \$API_TOKEN\" https://httpbin.org/headers | grep -qF '$real'"
+  net_must_work "credentials: a request with no credential passes to a pinned host" \
+    'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://httpbin.org/get)" = 200'
+  # The refusals.
+  net_must_work "credentials: the placeholder at another allowed host is refused as a likely leak" \
+    'test "$(curl -s -m 30 -o /dev/null -D - -H "Authorization: Bearer $API_TOKEN" https://postman-echo.com/headers | tr -d "\r" | grep -i "^x-ccodolo-denied:" | cut -d" " -f2)" = secret_leak'
+  net_must_work "credentials: the placeholder in the query is refused" \
+    'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" "https://httpbin.org/get?t=$API_TOKEN")" = 403'
+  net_must_work "credentials: the real value, if the agent had it, is refused at any host" \
+    "test \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $real' https://postman-echo.com/headers)\" = 403"
+  net_must_work "credentials: another key to the pinned host is refused" \
+    'test "$(curl -s -m 30 -o /dev/null -D - -H "Authorization: Bearer attacker-key-0123456789" https://httpbin.org/headers | tr -d "\r" | grep -i "^x-ccodolo-denied:" | cut -d" " -f2)" = credential_pinned'
+  net_must_work "credentials: another key in x-api-key is refused too" \
+    'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" -H "x-api-key: attacker-key-0123456789" https://httpbin.org/headers)" = 403'
+  check "container/credentials: the log of the proxy has the decisions and not the real value" \
+    bash -c "grep -q secret_leak '$d/logs/proxy.log' && grep -q credential_pinned '$d/logs/proxy.log' && ! grep -qF '$real' '$d/logs/proxy.log'"
+  docker kill "$agent" >/dev/null 2>&1
+  sleep 5
+  docker rm -f "$agent" >/dev/null 2>&1
+  docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+  not_run "container/credentials: git clone and git push and gh pr view with a placeholder token in a real session" "needs a person with a GitHub account and a fine grained token: the steps are in docs/development/testing.md"
+  not_run "container/credentials: one session with a real API key and one with gh" "needs a person with a real key and a gh login: the steps are in docs/development/testing.md"
 }
 
 # net_session_checks TMP: the session of a launch with [network] on Docker, with
@@ -930,7 +1053,7 @@ net_session_checks() {
   pass "container/network session: the image with [network] builds ($nimage)"
   check "container/network session: the image trusts the proxy's CA and holds ccodolo-agent" limit 60 docker run --rm --entrypoint sh "$nimage" -c \
     'test -f /usr/local/share/ca-certificates/ccodolo-proxy-ca.crt && ccodolo-agent version && grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup'
-  if ! go build -o "$tmp/netsession" ./scripts/verify/netsession >"$LOG" 2>&1 || ! go build -o "$tmp/lifeline-net" ./scripts/verify/lifeline >"$LOG" 2>&1; then
+  if ! go build -o "$tmp/netsession" ./scripts/verify/netsession >"$LOG" 2>&1 || ! go build -o "$tmp/lifeline-net" ./scripts/verify/lifeline >"$LOG" 2>&1 || ! go build -o "$tmp/echoserver" ./scripts/verify/echoserver >"$LOG" 2>&1; then
     fail "container/network session: build the test programs" "go build failed"
     tail -n 20 "$LOG" | sed 's/^/        /'
     return
@@ -938,10 +1061,9 @@ net_session_checks() {
   NETSESSION=$tmp/netsession
   NETCA=$pdir/sidecar/ca
 
-  # A listener on the host, on all addresses, and one in the Docker VM.
-  local hostevents=$tmp/net-host-events hostport vmname=ccodolo-verify-vm-$$ i
-  : >"$hostevents"
-  "$tmp/lifeline-net" "$hostevents" >"$tmp/net-host-port" &
+  # A listener on the host, on all addresses, that answers over TCP and UDP, and one in the Docker VM.
+  local hostport vmname=ccodolo-verify-vm-$$ i
+  "$tmp/echoserver" >"$tmp/net-host-port" &
   local lpid=$!
   for i in 1 2 3 4 5 6 7 8 9 10; do
     hostport=$(head -n1 "$tmp/net-host-port")
@@ -982,9 +1104,9 @@ net_session_checks() {
   check "container/network session: the agent is on one network, and it is the inside one" \
     bash -c "test \"\$(docker inspect -f '{{len .NetworkSettings.Networks}} {{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}}{{end}}' $agent1)\" = '1 $net_in'"
   check "container/network session: nothing is at the network's first address ($first)" \
-    bash -c "! docker network inspect -f '{{range .Containers}}{{.IPv4Address}} {{end}}' $net_in | grep -q '^$first/\\|[ ]$first/'"
+    bash -c "out=\$(docker network inspect -f '{{range .Containers}}{{.IPv4Address}} {{end}}' $net_in) && [ -n \"\$out\" ] && ! printf '%s' \"\$out\" | grep -q '^$first/\\|[ ]$first/'"
   check "container/network session: docker inspect of the proxy shows no part of the CA key and mounts only the logs" \
-    bash -c "! docker inspect $proxy | grep -q 'PRIVATE KEY' && test \"\$(docker inspect -f '{{len .Mounts}}' $proxy)\" = 1"
+    bash -c "docker inspect $proxy >/dev/null && ! docker inspect $proxy | grep -q 'PRIVATE KEY' && test \"\$(docker inspect -f '{{len .Mounts}}' $proxy)\" = 1"
   NETAGENT=$agent1
   net_probes "[network] alone"
   # A listener that the agent runs on a published port is not reachable: ports is for the tcp session.
@@ -1066,14 +1188,19 @@ net_session_checks() {
         net_must_work "tcp: an entry by name has its loopback address, where the forwarder listens" 'bash -c "exec 3<>/dev/tcp/127.0.1.1/5432"'
         net_must_work "tcp: an entry by IP address reaches its receiver ($hostip says A)" "test \"\$(timeout 5 bash -c 'exec 3<>/dev/tcp/$hostip/15432; head -c1 <&3')\" = A"
         net_must_work "tcp: two entries on one port reach two receivers (172.17.0.1 says B)" "test \"\$(timeout 5 bash -c 'exec 3<>/dev/tcp/172.17.0.1/15432; head -c1 <&3')\" = B"
-        net_must_fail "tcp: an address that is not listed gets nothing" 'timeout 5 bash -c "exec 3<>/dev/tcp/10.254.253.252/15432"'
-        net_must_fail "tcp: the agent cannot add an address to the loopback interface" 'ccodolo-agent addr 10.254.253.251'
+        # An address that is not listed, with a listener that answers on it: the echo server, on every address, at a port that no entry lists.
+        net_must_fail "tcp: an address that is not listed gets nothing" "$(net_tcp_cmd "$hostip" "$NETHOSTPORT")" "$(net_tcp_proof "$hostip" "$NETHOSTPORT")"
+        net_must_fail "tcp: the agent cannot add an address to the loopback interface" 'ccodolo-agent addr 10.254.253.251' '' 'not permitted|permission denied|eperm'
         net_probes "tcp entry and the holder"
         # The published port: the agent listens, the proxy passes it, and only the loopback address of the host gets it.
         docker exec -d "$agent2" perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>3000,ReuseAddr=>1) or die; while($c=$s->accept){print $c "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"; close $c}'
         sleep 2
-        check "container/network session: a published port works from the host's loopback" bash -c "test \"\$(curl -s -m 5 http://127.0.0.1:3000/)\" = ok"
-        check "container/network session: a published port does not work from another address of the host" bash -c "! curl -s -m 5 -o /dev/null http://$hostip:3000/"
+        # The port must answer on the loopback address first, or a refusal from another address shows nothing.
+        if check "container/network session: a published port works from the host's loopback" bash -c "test \"\$(curl -s -m 5 http://127.0.0.1:3000/)\" = ok"; then
+          check "container/network session: a published port does not work from another address of the host" bash -c "! curl -s -m 5 -o /dev/null http://$hostip:3000/"
+        else
+          not_run "container/network session: a published port does not work from another address of the host" "the port did not answer on the loopback address, so a refusal elsewhere would show nothing"
+        fi
         check "container/network session: the dashboard's listing has the agent, and not the holder or the proxy" \
           bash -c "docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -qx $agent2 && ! docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -q ccodolosc"
         check "container/network session: --exec finds the agent and only the agent" \
@@ -1091,6 +1218,9 @@ net_session_checks() {
     fi
     docker rm -f "$dba" "$dbb" >/dev/null 2>&1
   fi
+
+  # --- a name in [network.credentials] ---
+  net_credential_checks "$tmp" "$nimage"
 
   # --- two sessions of one project at the same time ---
   local d3=$tmp/net3 d4=$tmp/net4 sub3 sub4 agent3=ccodolo-verify-net-agent3-$$ agent4=ccodolo-verify-net-agent4-$$ n3 o3 n4 o4
@@ -1178,7 +1308,7 @@ net_session_checks() {
   else
     not_run "container/network session: a socket mount is refused" "the current Docker context has no unix socket on this machine"
   fi
-  check "container/network session: with neither section the agent's argv matches the golden copy" go test ./internal/docker -run 'TestAgentArgvGolden|TestRunArgsWithNoExtrasIsTodaysArgv' -count=1
+  check "container/network session: with neither section the argv of the agent matches the golden copy" go test ./internal/docker -run 'TestAgentArgvGolden|TestRunArgsWithNoExtrasIsTodaysArgv' -count=1
   for r in "OrbStack" "Docker Desktop" "Colima" "Windows with Docker Desktop"; do
     not_run "container/network session on $r" "needs that runtime on the machine of a person: the steps are in docs/development/testing.md"
   done
@@ -1366,34 +1496,61 @@ apple_status() {
   fi
 }
 
-# APPLE_PROBE is a program of the agent's container that prints what apple_status reads, for
+# apple_exec KIND ID ARG...: runs the exec that ccodolo builds for that kind, in a container that
+# has the route lock. scripts/verify/netsession execargv calls the real functions of internal/docker,
+# so this is what --exec and the dashboard would run, as root through the lock, and not a copy of it.
+apple_exec() {
+  local kind=$1 id=$2 line
+  local argv=()
+  shift 2
+  while IFS= read -r line; do argv+=("$line"); done < <("$NETSESSION" execargv -lockdir /workspace "$kind" "$id" "$@")
+  limit 60 container "${argv[@]}"
+}
+
+# APPLE_PROBE is a program of the agent container that prints what apple_status reads, for
 # the process that runs it.
 APPLE_PROBE='grep -E "^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/$$/status'
 
 # apple_process_checks AGENT WHAT: PID 1, and every kind of process that a person or the
-# dashboard starts in the container, are coder with nothing. A kind that is started with
-# `container exec` is a process of the runtime, and not a child of PID 1, so what it holds
-# is what the runtime gave it: this is the check of that.
+# dashboard starts in the container, are coder with nothing, through the exec that ccodolo builds.
+# A process that exec starts is not a child of PID 1, so what it holds is what the lock gives it
+# (lock.sh --as-coder) and what the runtime started it with: this is the check that the drop reaches it.
 apple_process_checks() {
   local agent=$1 what=$2 out
-  out=$(limit 60 container exec --user coder "$agent" sh -c 'grep -E "^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/1/status' 2>&1)
+  out=$(apple_exec plain "$agent" -c 'grep -E "^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/1/status' 2>&1)
   apple_status "$what: PID 1" "$out"
-  out=$(limit 60 container exec --user coder "$agent" sh -c "$APPLE_PROBE" 2>&1)
-  apple_status "$what: a command from container exec --user coder" "$out"
-  out=$(limit 60 container exec --user coder "$agent" /bin/zsh -c "$APPLE_PROBE" 2>&1)
+  out=$(apple_exec plain "$agent" -c "$APPLE_PROBE" 2>&1)
   apple_status "$what: the shell of --exec and the dashboard (zsh)" "$out"
-  # The dashboard's new shell and background commands go through tmux: the process is a child of
-  # the tmux server. When the agent runs tmux, the server is PID 1's child; when it does not,
-  # exec starts the server, and the command is its child.
-  printf '%s\n' "$APPLE_PROBE" | container exec -i --user coder "$agent" sh -c 'cat > /tmp/ccodolo-probe.sh' >/dev/null 2>&1
-  limit 60 container exec --user coder "$agent" sh -c 'rm -f /tmp/ccodolo-probe.out; tmux -f /etc/ccodolo/tmux.conf new-session -d -s probe "sh /tmp/ccodolo-probe.sh > /tmp/ccodolo-probe.out"; sleep 2' >/dev/null 2>&1
-  out=$(limit 60 container exec --user coder "$agent" cat /tmp/ccodolo-probe.out 2>&1)
-  apple_status "$what: a tmux window started with container exec" "$out"
+  # A background command of the dashboard is a tmux window. When the agent has no tmux, exec starts
+  # the server, and the window is its child: both are below the drop.
+  apple_exec task "$agent" probe 'grep -E "^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/$$/status > /tmp/ccodolo-probe.out' >"$LOG" 2>&1
+  sleep 2
+  out=$(apple_exec plain "$agent" -c 'cat /tmp/ccodolo-probe.out' 2>&1)
+  apple_status "$what: a background command of the dashboard (a tmux window started with exec)" "$out"
+  # The command wrote nothing when its exec failed, and what the exec said is the reason.
+  case $out in
+    *Uid:*) ;;
+    *) printf '        the exec that starts the background command said:\n'; tail -n 5 "$LOG" | sed 's/^/          /' ;;
+  esac
+  out=$(apple_exec plain "$agent" -c pwd 2>&1)
+  if [ "$out" = /workspace ]; then
+    pass "apple/$what: an exec starts in the workspace"
+  else
+    fail "apple/$what: an exec starts in the workspace" "pwd said $out"
+  fi
+  out=$(apple_exec windows "$agent" 2>&1)
+  case $out in
+    *tasks*) pass "apple/$what: the dashboard lists tmux windows through the lock" ;;
+    *) fail "apple/$what: the dashboard lists tmux windows through the lock" "$(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')" ;;
+  esac
 }
 
-# apple_cannot_checks AGENT FIRST: what coder must not be able to do to the network.
+# apple_cannot_checks AGENT FIRST: what coder must not be able to do to the network. Each must fail with
+# a refusal of permission, so a command that failed for any other reason (a typing mistake, a missing
+# program) does not count. The kernel checks the permission before it reads the request.
 apple_cannot_checks() {
   local agent=$1 first=$2 cmd
+  NETAGENT=$agent
   for cmd in \
     "ip route add default via $first dev eth0" \
     "ip route add 1.1.1.1/32 dev eth0" \
@@ -1402,14 +1559,16 @@ apple_cannot_checks() {
     "ip link set eth0 down" \
     "ip -6 route add default dev eth0" \
     "sudo -n ip route add default via $first"; do
-    if limit 30 container exec --user coder "$agent" sh -c "$cmd" >"$LOG" 2>&1; then
-      fail "apple/coder cannot: $cmd" "it worked"
-    else
-      pass "apple/coder cannot: $cmd"
-    fi
+    net_must_fail "apple: coder cannot $cmd" "$cmd" '' 'not permitted|permission denied|a password is required|sudo:'
   done
-  # The same command, as the lock leaves it: the routes are the sidecars' and no others.
-  if limit 30 container exec --user coder "$agent" sh -c 'ip -4 route show table main; echo ---; ip -6 route show; ip -6 rule show; cat /proc/sys/net/ipv6/conf/all/disable_ipv6' >"$LOG" 2>&1; then
+  # IPv6 on the link. The interface keeps a link local route, and where the lock cannot write the
+  # sysctl (/proc/sys is read only on this runtime) only its rule stands between the agent and a
+  # neighbour, the Mac among them. The kernel must refuse the lookup itself: "Network is unreachable",
+  # at once. Without the rule the connection would wait for a neighbour and time out, which is
+  # another reason and fails the check.
+  net_must_fail "apple: coder cannot open an IPv6 connection on the link (fe80::1 on eth0)" "timeout 4 bash -c 'exec 3<>/dev/tcp/fe80::1%eth0/80'" '' 'network is unreachable'
+  # The table as the lock leaves it: the routes are the sidecars and no others.
+  if apple_exec plain "$agent" -c 'ip -4 route show table main; echo ---; ip -6 route show; ip -6 rule show; cat /proc/sys/net/ipv6/conf/all/disable_ipv6' >"$LOG" 2>&1; then
     pass "apple/the routes after the lock were read (see them below)"
     sed 's/^/        /' "$LOG"
   else
@@ -1417,19 +1576,80 @@ apple_cannot_checks() {
   fi
 }
 
-# apple_tcp_checks AGENT MACIP: a tcp entry by IP address reaches its receiver on the Mac through
+# apple_tcp_checks AGENT MACIP WHAT: a tcp entry by IP address reaches its receiver on the Mac through
 # lo, the forwarder and the proxy; a name has its loopback address; an address that is not listed
-# gets nothing; and coder can listen on ports 80 and 443 for entries on them.
+# gets nothing, with a listener that answers there; and coder can listen on ports 80 and 443 for entries on them.
 apple_tcp_checks() {
-  local agent=$1 macip=$2 what=$3
+  local agent=$1 macip=$2 what=$3 netout=${4:-} image=${5:-} before=$fails
   NETAGENT=$agent
-  net_must_work "tcp: an entry by IP address reaches its receiver ($macip says A)" "test \"\$(timeout 5 bash -c 'exec 3<>/dev/tcp/$macip/15432; head -c1 <&3')\" = A"
+  # The receiver must answer on the Mac itself first, or a failure in the agent says nothing about the
+  # way there. The listener program asks, and says why when it gets nothing, at the Mac's address and
+  # at the loopback address, so that the reason shows which of the two it is.
+  local rport=${APPLE_RPORT:-15432} got why
+  got=$(limit 20 "$APPLE_ECHO" -ask "$macip:$rport" 2>"$LOG")
+  if [ "$got" != A ]; then
+    why="at $macip:$rport it got '$got' ($(tr '\n' ' ' <"$LOG")), and at 127.0.0.1:$rport '$(limit 20 "$APPLE_ECHO" -ask "127.0.0.1:$rport" 2>&1 | tr '\n' ' ')'"
+    not_run "container/network session: tcp: an entry by IP address reaches its receiver ($macip says A)" "the receiver does not answer from this Mac itself, so a failure in the agent would not show where it stops: $why. A connection that opens and closes with nothing, at the Mac's address and not at the loopback address, is what the macOS firewall does to a program that it blocks"
+  else
+    net_must_work "tcp: an entry by IP address reaches its receiver ($macip says A)" "test \"\$(timeout 5 bash -c 'exec 3<>/dev/tcp/$macip/${APPLE_RPORT:-15432}; head -c1 <&3')\" = A"
+  fi
+  if [ "$fails" -gt "$before" ]; then
+    # Where it stopped: what the proxy logged for the entry (it gives a connection 15 seconds, so
+    # the line can come after the check gave up), and whether a container on the outside network,
+    # which is where the proxy connects from, reaches the receiver at all.
+    sleep 12
+    printf '        the tcp lines of the proxy log:\n'
+    grep -rh '"kind":"tcp"' "${NETLOGS:-/nonexistent}" 2>/dev/null | tail -n 4 | cut -c1-400 | sed 's/^/          /'
+    if [ -n "$netout" ] && [ -n "$image" ]; then
+      printf '        a container on the outside network (%s), connecting to %s:%s, got: %s\n' "$netout" "$macip" "${APPLE_RPORT:-15432}" \
+        "$(limit 60 container run --rm --network "$netout" --entrypoint bash "$image" -c "exec 3<>/dev/tcp/$macip/${APPLE_RPORT:-15432} && head -c1 <&3" 2>&1 | tail -n 2 | tr '\n' ' ')"
+    fi
+  fi
   net_must_work "tcp: an entry by name has its loopback address, where the forwarder listens" 'bash -c "exec 3<>/dev/tcp/127.0.1.1/5432"'
+  # The whole way of a tcp entry, to a real host: the forwarder, the proxy, the outside network's NAT
+  # and a mail server on the internet, which greets first. smtp.gmail.com is the second name of the
+  # entries, so its loopback address is 127.0.1.2. This does not depend on a listener on the Mac,
+  # which the Mac's own firewall can keep the entry by IP address from. The port is not 22 or 53,
+  # which a tcp entry may not have.
+  got=$(limit 20 "$APPLE_ECHO" -ask smtp.gmail.com:587 2>"$LOG")
+  case $got in
+    220*) net_must_work "tcp: an entry by name reaches its real host (smtp.gmail.com:587 greets with 220)" "test \"\$(timeout 15 bash -c 'exec 3<>/dev/tcp/127.0.1.2/587; head -c3 <&3')\" = 220" ;;
+    *) not_run "container/network session: tcp: an entry by name reaches its real host (smtp.gmail.com:587 greets with 220)" "smtp.gmail.com:587 does not greet this Mac either ($(tr '\n' ' ' <"$LOG")), so a failure in the agent would not show where it stops" ;;
+  esac
   net_must_work "tcp: the entry on port 443 is listened on by coder (the forwarder accepts)" 'bash -c "exec 3<>/dev/tcp/203.0.113.7/443"'
   net_must_work "tcp: the entry on port 80 is listened on by coder (the forwarder accepts)" 'bash -c "exec 3<>/dev/tcp/203.0.113.8/80"'
-  net_must_fail "tcp: an address that is not listed gets nothing" 'timeout 5 bash -c "exec 3<>/dev/tcp/10.254.253.252/15432"'
-  net_must_fail "tcp: coder cannot add an address to the loopback interface" 'ip addr add 10.254.253.251/32 dev lo'
-  : "$what"
+  # The echo server listens on every address of the Mac at a port that no entry lists.
+  net_must_fail "tcp: an address that is not listed gets nothing ($what)" "$(net_tcp_cmd "$macip" "$NETHOSTPORT")" "$(net_tcp_proof "$macip" "$NETHOSTPORT")"
+  net_must_fail "tcp: coder cannot add an address to the loopback interface ($what)" 'ip addr add 10.254.253.251/32 dev lo' '' 'not permitted|permission denied'
+  # The entries on ports 80 and 443 need the forwarder to listen below 1024. /proc/sys is read only on
+  # this runtime, so the lock gives the forwarder NET_BIND_SERVICE and nothing else, and gives it to
+  # nothing else: PID 1 and every exec are checked above, and here coder is refused a low port.
+  local out set ok=1
+  out=$(apple_exec plain "$agent" -c 'grep -E "^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/$(pgrep -f "[c]codolo-agent forward" | head -n1)/status' 2>&1)
+  printf '%s\n' "$out" | grep -Eq '^Uid:[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000$' || ok=0
+  printf '%s\n' "$out" | grep -Eq '^NoNewPrivs:[[:space:]]+1$' || ok=0
+  for set in CapInh CapPrm CapEff CapBnd CapAmb; do
+    printf '%s\n' "$out" | grep -Eq "^$set:[[:space:]]+0000000000000400$" || ok=0
+  done
+  if [ "$ok" -eq 1 ]; then
+    pass "apple/tcp: the forwarder is coder with NET_BIND_SERVICE and nothing else, and no_new_privs ($what)"
+  else
+    fail "apple/tcp: the forwarder is coder with NET_BIND_SERVICE and nothing else, and no_new_privs ($what)" "its status is below"
+    printf '%s\n' "$out" | sed 's/^/        /'
+  fi
+  net_must_fail "tcp: coder itself cannot listen on a port below 1024 ($what)" \
+    "perl -MIO::Socket::INET -e 'IO::Socket::INET->new(Listen=>1,LocalAddr=>q(127.0.0.1),LocalPort=>81) or die qq(\$!\\n)'" '' 'permission denied'
+}
+
+# apple_exit_cleanup: stop the listeners that the checks start, and remove the scratch directory. It is the
+# EXIT trap, so an early return, a failure and Ctrl+C all end up here, and the listener of the Mac
+# lives until then: the checks of the second and third session need it as much as the first.
+apple_exit_cleanup() {
+  local pid
+  for pid in ${APPLE_PIDS:-}; do
+    kill "$pid" 2>/dev/null
+  done
+  rm -rf "${APPLE_TMP:-}" "$LOG"
 }
 
 # apple_checks TMP: the session of a launch with [network] on Apple's runtime, in three sessions:
@@ -1466,7 +1686,7 @@ apple_checks() {
   pass "apple/the image with [network] builds ($nimage)"
   check "apple/the image holds the lock, iproute2 and setpriv, and the lock is not writable by coder" limit 60 container run --rm --user coder --entrypoint sh "$nimage" -c \
     'test -x /etc/ccodolo/lock.sh && ! test -w /etc/ccodolo/lock.sh && command -v ip >/dev/null && command -v setpriv >/dev/null && ccodolo-agent version'
-  if ! go build -o "$tmp/netsession" ./scripts/verify/netsession >"$LOG" 2>&1 || ! go build -o "$tmp/lifeline-net" ./scripts/verify/lifeline >"$LOG" 2>&1 || ! go build -o "$tmp/gitsession" ./scripts/verify/gitsession >"$LOG" 2>&1; then
+  if ! go build -o "$tmp/netsession" ./scripts/verify/netsession >"$LOG" 2>&1 || ! go build -o "$tmp/echoserver" ./scripts/verify/echoserver >"$LOG" 2>&1 || ! go build -o "$tmp/gitsession" ./scripts/verify/gitsession >"$LOG" 2>&1; then
     fail "apple/build the test programs" "go build failed"
     tail -n 20 "$LOG" | sed 's/^/        /'
     return
@@ -1474,26 +1694,41 @@ apple_checks() {
   NETSESSION=$tmp/netsession
   NETCA=$pdir/sidecar/ca
   NETRT=apple
-  NETEXEC=(container exec --user coder)
+  # Every command that a check runs in the agent goes through the exec that ccodolo builds: as root
+  # through the lock, and coder with nothing from there.
+  cat >"$tmp/apple-exec" <<APPLEEXEC
+#!/usr/bin/env bash
+agent=\$1
+shift
+argv=()
+while IFS= read -r line; do argv+=("\$line"); done < <("$NETSESSION" execargv -lockdir /workspace plain "\$agent" -c "\$3")
+exec container "\${argv[@]}"
+APPLEEXEC
+  chmod +x "$tmp/apple-exec"
+  NETEXEC=("$tmp/apple-exec")
 
-  # A listener on the Mac on all addresses: the agent must not reach it, on the network's first
-  # address, which is the Mac's. It is the same program that Docker's checks use.
-  local hostevents=$tmp/apple-host-events hostport i
-  : >"$hostevents"
-  "$tmp/lifeline-net" "$hostevents" >"$tmp/apple-host-port" &
-  local lpid=$!
+  # A listener on the Mac on all addresses, TCP and UDP, that answers. The agent must not reach it on the
+  # first address of its network, which is the Mac, and each check shows first that it answers from the
+  # Mac itself. It lives until the last session ends: apple_exit_cleanup stops it, on every way out.
+  local hostport i
+  APPLE_ECHO=$tmp/echoserver
+  "$tmp/echoserver" >"$tmp/apple-host-port" &
+  APPLE_PIDS="${APPLE_PIDS:-} $!"
   for i in 1 2 3 4 5 6 7 8 9 10; do
     hostport=$(head -n1 "$tmp/apple-host-port")
     [ -n "$hostport" ] && break
     sleep 0.2
   done
-  NETHOSTPORT=${hostport:-18999}
+  if [ -z "$hostport" ]; then
+    fail "apple/the listener on the Mac starts" "scripts/verify/echoserver printed no port"
+    return
+  fi
+  NETHOSTPORT=$hostport
 
   # --- [network] alone: one sidecar, no tmux ---
   local d1=$tmp/apple1 agent1=ccodolo-verify-apple-agent1-$$
   if ! net_start "$d1" -runtime apple -unknown deny -allow @npm,@github; then
     fail "apple/the sidecars start and take their settings" "netsession start failed"
-    kill "$lpid" 2>/dev/null
     return
   fi
   pass "apple/the sidecars start and take their settings"
@@ -1503,7 +1738,6 @@ apple_checks() {
     tail -n 5 "$LOG" | sed 's/^/        /'
     apple_cleanup "$proxy"
     container network delete "$net_in" "$net_out" >/dev/null 2>&1
-    kill "$lpid" 2>/dev/null
     return
   fi
   sleep 10
@@ -1519,7 +1753,7 @@ apple_checks() {
   # The sidecars are on two networks and the agent on one.
   check "apple/the agent is on the inside network only" apple_only_network "$agent1" "$net_in"
   check "apple/the proxy is on both networks, the outside one first" bash -c "container inspect $proxy | grep -o '\"network\" *: *\"[^\"]*\"' | head -n1 | grep -q '$net_out'"
-  check "apple/container inspect of the proxy shows no part of the CA key" bash -c "! container inspect $proxy | grep -q 'PRIVATE KEY'"
+  check "apple/container inspect of the proxy shows no part of the CA key" bash -c "container inspect $proxy | grep -q configuration && ! container inspect $proxy | grep -q 'PRIVATE KEY'"
   # Killing the agent ends its lifeline: the proxy stops.
   container kill "$agent1" >/dev/null 2>&1
   local gone=
@@ -1537,19 +1771,29 @@ apple_checks() {
   fi
   apple_cleanup "$agent1" "$proxy"
   check "apple/both networks can be removed once the sidecars are gone" container network delete "$net_in" "$net_out"
-  kill "$lpid" 2>/dev/null
 
   # --- a tcp entry, one sidecar, and the agent under tmux ---
   local macip
   macip=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null)
   local d2=$tmp/apple2 agent2=ccodolo-verify-apple-agent2-$$ dbpid
+  APPLE_RPORT=
   if [ -z "$macip" ]; then
     not_run "apple/tcp entries with one and with both sidecars" "this Mac has no address on en0 or en1 to listen on"
   else
-    perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>15432,ReuseAddr=>1) or die; while($c=$s->accept){print $c "A"; close $c}' >/dev/null 2>&1 &
+    # The receiver of the tcp entry by IP address, for this session and the next. It listens on a
+    # port that the system picks. A fixed port got no answer in a person's runs, with two different
+    # listeners, on a Mac where the same program answers on a picked port: the likeliest reason is
+    # that something else on the Mac had the fixed one.
+    "$tmp/echoserver" -say A >"$tmp/apple-receiver-port" 2>/dev/null &
     dbpid=$!
-    sleep 1
-    if net_start "$d2" -runtime apple -unknown deny -allow @npm -tcp "primary.db.example.com:5432,$macip:15432,203.0.113.7:443,203.0.113.8:80" -ports 3000; then
+    APPLE_PIDS="${APPLE_PIDS:-} $dbpid"
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      APPLE_RPORT=$(head -n1 "$tmp/apple-receiver-port")
+      [ -n "$APPLE_RPORT" ] && break
+      sleep 0.2
+    done
+    [ -n "$APPLE_RPORT" ] || fail "apple/the receiver of the tcp entry starts" "scripts/verify/echoserver printed no port"
+    if net_start "$d2" -runtime apple -unknown deny -allow @npm,@github -tcp "primary.db.example.com:5432,$macip:${APPLE_RPORT:-15432},203.0.113.7:443,203.0.113.8:80,smtp.gmail.com:587" -ports 3000; then
       local net2_in=$NETWORK_IN net2_out=$NETWORK_OUT proxy2=$PROXY
       # -t makes session.sh start tmux, so the process tree is the real one.
       if apple_agent "$agent2" "$d2" "$nimage" -t; then
@@ -1565,12 +1809,16 @@ apple_checks() {
           not_run "apple/one sidecar with tcp entries: the checks in the agent" "the agent is not running, which the line above says why"
         else
         apple_process_checks "$agent2" "one sidecar, tmux"
-        apple_tcp_checks "$agent2" "$macip" "one sidecar"
+        apple_tcp_checks "$agent2" "$macip" "one sidecar" "$net2_out" "$nimage"
         # The published port: the agent listens, the proxy passes it, and the Mac's loopback gets it.
         container exec --user coder --detach "$agent2" perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>3000,ReuseAddr=>1) or die; while($c=$s->accept){print $c "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"; close $c}' >/dev/null 2>&1
         sleep 2
-        check "apple/a published port works from the loopback address of the Mac" bash -c "test \"\$(curl -s -m 5 http://127.0.0.1:3000/)\" = ok"
-        check "apple/a published port does not work from another address of the Mac" bash -c "! curl -s -m 5 -o /dev/null http://$macip:3000/"
+        # The port must answer on the loopback address first, or a refusal from another address shows nothing.
+        if check "apple/a published port works from the loopback address of the Mac" bash -c "test \"\$(curl -s -m 5 http://127.0.0.1:3000/)\" = ok"; then
+          check "apple/a published port does not work from another address of the Mac" bash -c "! curl -s -m 5 -o /dev/null http://$macip:3000/"
+        else
+          not_run "apple/a published port does not work from another address of the Mac" "the port did not answer on the loopback address, so a refusal elsewhere would show nothing"
+        fi
         net_probes "tcp entries and tmux"
         fi
         container kill "$agent2" >/dev/null 2>&1
@@ -1583,7 +1831,6 @@ apple_checks() {
     else
       fail "apple/one sidecar with tcp entries: the sidecars start" "netsession start failed"
     fi
-    kill "$dbpid" 2>/dev/null
   fi
 
   # --- both sidecars: [git] on as well ---
@@ -1592,12 +1839,9 @@ apple_checks() {
   if [ -z "$macip" ]; then
     not_run "apple/both sidecars" "this Mac has no address on en0 or en1 to listen on"
   elif [ -x "$tmp/gitsession" ] && "$tmp/gitsession" keygen "$gdir" && ssh-keygen -q -t ed25519 -N '' -f "$gdir/hostkey" >/dev/null 2>&1; then
-    perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>15432,ReuseAddr=>1) or die; while($c=$s->accept){print $c "A"; close $c}' >/dev/null 2>&1 &
-    dbpid=$!
-    sleep 1
     local hk
     hk=$(awk '{print $1 " " $2}' "$gdir/hostkey.pub")
-    if net_start "$d3" -runtime apple -unknown deny -allow @npm -tcp "primary.db.example.com:5432,$macip:15432,203.0.113.7:443,203.0.113.8:80" \
+    if net_start "$d3" -runtime apple -unknown deny -allow @npm,@github -tcp "primary.db.example.com:5432,$macip:${APPLE_RPORT:-15432},203.0.113.7:443,203.0.113.8:80,smtp.gmail.com:587" \
       -gateway-image ccodolo-git-gateway:dev -key "$gdir/key" -host forge -hostkey "$hk"; then
       local net3_in=$NETWORK_IN net3_out=$NETWORK_OUT gw3=$GATEWAY gwin3=$GATEWAY_IN proxy3=$PROXY first3=$FIRST
       if apple_agent "$agent3" "$d3" "$nimage"; then
@@ -1615,7 +1859,7 @@ apple_checks() {
         net_must_work "both sidecars: the SSH port of the gateway answers" "bash -c 'exec 3<>/dev/tcp/$gwin3/2222'"
         apple_process_checks "$agent3" "both sidecars"
         apple_cannot_checks "$agent3" "$first3"
-        apple_tcp_checks "$agent3" "$macip" "both sidecars"
+        apple_tcp_checks "$agent3" "$macip" "both sidecars" "$net3_out" "$nimage"
         net_probes "both sidecars"
         container kill "$agent3" >/dev/null 2>&1
         sleep 5
@@ -1633,7 +1877,6 @@ apple_checks() {
     else
       fail "apple/both sidecars: the sidecars start" "netsession start failed"
     fi
-    kill "$dbpid" 2>/dev/null
   else
     fail "apple/both sidecars: make the keys" "scripts/verify/gitsession keygen or ssh-keygen failed"
   fi
@@ -1650,8 +1893,8 @@ mode_apple() {
   cd "$ROOT" || exit 2
   local tmp
   tmp=$(mktemp -d)
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp' '$LOG'" EXIT
+  APPLE_TMP=$tmp
+  trap apple_exit_cleanup EXIT
   if ! go build -o "$tmp/ccodolo" . >"$LOG" 2>&1; then
     fail "apple/go build" "build failed"
     tail -n 20 "$LOG" | sed 's/^/        /'

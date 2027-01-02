@@ -311,6 +311,33 @@ const (
 
 	// proxyMemory is the memory limit of the proxy. At the body limit of 8 MiB, 64
 	// requests in flight hold 512 MiB before copies, so 1 GiB.
+	//
+	// What the search for secrets adds, worst case (netpolicy, decide_secrets.go and
+	// stream.go), with the arithmetic. It holds a chunk of 64 KiB at a time and never a
+	// whole body, so it does not grow with the size of a body:
+	//
+	//   per request, on the body that is already held: 4 streams (the body and its
+	//   three percent decodings), each with a work buffer and an output buffer of
+	//   about one chunk, 4 x 2 x 64 KiB = 0.5 MiB, and a `seen` slice of one byte for
+	//   each pattern (at most 64 values x about 130 patterns = 8 KiB). 64 requests in
+	//   flight = 32 MiB.
+	//   unpacking gzip or deflate: at most 4 at once (netpolicy.MaxUnpacking), each a
+	//   decompressor of about 0.2 MiB, a read buffer of 64 KiB and its streams, 0.7 MiB:
+	//   4 x 0.7 = 3 MiB. The unpacked body, up to 32 MiB, is not held. Before this was
+	//   bounded, a request held its unpacked body (32 MiB) and up to three more copies
+	//   from decoding, so 64 requests could hold 64 x 4 x 32 MiB = 8 GiB.
+	//   the table: at most netpolicy.MaxTableBytes = 96 MiB, and about 0.3 MiB for each
+	//   window of 64 bytes, whatever the length of the value. Measured: 22 MiB for 20
+	//   credentials (84 windows with their placeholders) and 44 values of 50 KB.
+	//
+	//   Search total, worst case: 32 + 3 + 96 = 131 MiB, of the 1 GiB. The limit stays.
+	//
+	// The rest is what was here before: iron-proxy holds each body, up to 8 MiB, and
+	// copies it into the message for the decision service, which copies it again. If
+	// 64 bodies of 8 MiB were in flight at once, that is about 64 x 40 MiB = 2.5 GiB,
+	// which is over this limit. That has not been measured, a real npm install never
+	// had more than 15 connections open and sent 181 KB, and the limit is not changed
+	// here.
 	proxyMemory = "1g"
 
 	proxyLogDir = "/var/log/ccodolo"

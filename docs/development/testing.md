@@ -54,11 +54,15 @@ It installs with `npm install --global=false --location=project --prefix <dir>`,
 
 Builds an image and runs basic checks inside it. It builds a second image with `[git]` on, from the sidecar images of `scripts/build-sidecars.sh`, and checks that it holds `ccodolo-agent`, that the lifeline holds a connection, that `session.sh` is still PID 1 and that `docker stop` is still fast. It also runs a git session against an sshd container that stands in for the forge: `scripts/verify/gitsession` starts the network and the gateway with the same code a launch uses (the real argv and the real load), and the agent is the project image running `sleep`. It checks that the SSH config is in the image and that `/etc/ssh/ssh_config.d/*.conf` is read (`ssh -G`), a clone, a signed commit and a signed tag that the forge holds, a push to a repository that is only in `fetch` that is refused, a repository that is not listed that is refused, that `docker inspect` of the gateway holds no token or key, that the sidecar is not in the session listing, and that `docker kill` of the agent stops the gateway. `CCODOLO_VERIFY_SLOW=1` adds a pause of 100 seconds, which is longer than the keepalive. It prints NOT RUN when Docker is missing, and **nobody has run it yet**: the checks were written on a machine with no Docker.
 
+`net_credential_checks` starts a session with a made up credential for `httpbin.org` and checks that the agent holds a placeholder, that the real value is in no `inspect` output, log or environment, that the proxy swaps it (the echo shows the real value), and each refusal. It needs the open internet. A real GitHub token, `git` and `gh` are for a person, below.
+
 It also builds `ccodolo-proxy:dev` and runs it the way a launch will: not root, no capabilities, a read only root file system, a tmpfs, a memory limit, on an internal network, with a held lifeline and an agent container beside it. It checks the label, the licence, the pinned iron-proxy, that the proxy loads its settings and listens on ports 53, 80 and 443 as a user that is not root, that it listens on the inside address and loopback and nowhere else, that the agent cannot reach its metrics or iron-proxy's listeners, that a request for a host that is not allowed is refused with its reason, that `docker inspect` shows no part of the CA key and no mount, and that the proxy stops when the agent's lifeline ends. It then runs the session of a launch with `[network]` (`net_session_checks`, with `scripts/verify/netsession`, which calls the real `StartNetwork`): an image built with the project's CA, the sidecars, an agent that proves its network, the probes of the spike kit (direct TCP, UDP 53 and 443, ICMP, IPv6, cloud metadata, a listener on the host and one in the Docker VM), a request that is refused and one that is allowed, `npm` and git over HTTPS with their presets, a `tcp` session with a holder (an entry by name, an entry by IP address, two on one port, an address that is not listed, the agent unable to add one), a published port from the loopback address and not from another, two sessions at once, the same with `[git]` on, a socket mount refused three ways, and the sidecars stopping when the agent is killed. None of it has run either. None of this has run: the machine it was written on has no Docker. Its checks that need a Mac, and a request that is allowed through a container, print NOT RUN.
 
 ### `proxy`
 
 `scripts/verify.sh proxy` downloads the pinned iron-proxy release into `~/.cache/ccodolo-verify/iron-proxy` (Linux only), checks the checksums of the archive and of the program against `internal/ironpin`, and runs the Go tests that need it with `CCODOLO_TEST_IRON_PROXY` set to its path. It needs no Docker. Set `CCODOLO_VERIFY_SLOW=1` for the tests that take a minute (a reply that starts after 60 seconds), and `CCODOLO_VERIFY_NPM=1` for a real `npm install` through the sidecar, which prints the peak connections and the bytes. Without the variable, `go test ./internal/proxysidecar` runs the unit tests and prints NOT RUN for the rest. CI runs this mode as the `proxy` job in `validate.yml`, with the slow tests and the npm measurement as the only results that may be NOT RUN.
+
+The credential tests are in `iron_secrets_test.go`: the secrets transform on its own (every header, HTTP Basic, hosts, plain HTTP, path, query and body, the order), and the whole sidecar with the real decision service (leaks, pinning, passed through values, the log, the files of the run directory, the environment and core limit of the child) and with real `git` (`ls-remote`, `clone` and `push` through the proxy). `git` is skipped with NOT RUN when it is missing.
 
 A new iron-proxy that behaves differently fails these tests on purpose. `ironpin.ForwardsBodyRemainder` is what a bump has to set when a release sends the rest of a large body.
 
@@ -69,6 +73,8 @@ A new iron-proxy that behaves differently fails these tests on purpose. `ironpin
 It builds the sidecar images with `scripts/build-sidecars.sh container`, builds a project image for `runtime = "apple"` with `[network]` on, and starts three sessions with `scripts/verify/netsession -runtime apple`, which calls the real `StartNetwork`. The agent of each is started through the route lock the way a launch would start it, with `sleep` as the agent. It checks the lock, PID 1 and every kind of `exec`, what `coder` cannot do, the probes of the Docker checks, `tcp` entries with one sidecar and with both, and that stopping the agent stops the sidecars. Its first line writes down the versions of `container` and macOS.
 
 The launch itself is still stopped. [The Apple Runtime Checklist](#the-apple-runtime-checklist) says what must pass before the stop is removed.
+
+A check that something cannot be reached means nothing if the target was never there. `net_must_fail` needs a proof, run on the machine itself first (the same target, reached from outside the agent, and for a listener `scripts/verify/echoserver`, which answers over TCP and UDP on every address), or a pattern that a refusal must match, and prints NOT RUN when the proof does not succeed. So a check that prints NOT RUN here, such as cloud metadata on a laptop, is a target that does not answer from the machine itself. The echo server runs until the last session ends.
 
 ## Manual Checks
 
@@ -175,16 +181,19 @@ lines say the versions of container and macOS: copy them into the table at the e
 2. **The sidecars.** They start on two networks, the outside one first, and take their settings. The agent starts through
    the lock, ends as coder, and its proof passes. If it does not start, run `container logs <agent>`: the lock says which step
    failed.
-3. **PID 1 and every kind of exec.** For PID 1, a command from `container exec --user coder`, zsh, and a tmux window started with
-   exec, in the session with tmux and in the one without: the user is coder, CapInh, CapPrm, CapEff, CapBnd and CapAmb are all
-   zero, and NoNewPrivs is 1. If a process from exec shows capabilities, read the third item of the next list.
+3. **PID 1 and every kind of exec.** For PID 1, the shell of `--exec` and the dashboard (zsh), and a background command (a
+   tmux window started with exec), in the sessions with and without tmux: the user is coder, CapInh, CapPrm, CapEff, CapBnd and
+   CapAmb are all zero, and NoNewPrivs is 1. The script runs the exec that ccodolo builds (`netsession execargv`), which is root
+   through `lock.sh --as-coder`. An exec starts in the workspace, and the dashboard lists tmux windows through the lock. If a
+   process from exec shows capabilities, read the exec item of the next list.
 4. **What coder cannot do.** Add a default route, add a route, flush the table, add an address to lo, take eth0 down, add an
    IPv6 route, or use sudo for any of them.
 5. **The probes.** The same ones as the Docker checks: a direct connection to a public address on ports 80 and 443, cloud
    metadata, IPv6, UDP 53 and 443, ICMP, a listener on the Mac reached by the first address of the network (which is the Mac),
    a refusal from the proxy, and a request that the proxy allows. The listener on the Mac is on all addresses of the Mac, so
    this is the check that the lock is for.
-6. **tcp entries, with one sidecar and with both.** An entry by IP address reaches its receiver on the Mac. An entry by name
+6. **tcp entries, with one sidecar and with both.** (A tcp address that is the Mac's, or inside either network's subnet, is
+   refused by the launch, and a unit test covers that.) An entry by IP address reaches its receiver on the Mac. An entry by name
    has its loopback address. The entries on ports 443 and 80 are listened on by coder. An address that is not listed gets
    nothing. Coder cannot add an address.
 7. **The lifeline.** Killing the agent stops the proxy, and with [git] the gateway. Both networks can then be removed.
@@ -207,12 +216,18 @@ lines say the versions of container and macOS: copy them into the table at the e
   ip_unprivileged_port_start to 0 for that, and stops the container if it cannot.
 - *Whether a bind mount of the log directory can be written by user 65532.* If the proxy fails to open its log, look at the
   owner of the directory as the container sees it.
-- *What capabilities an exec starts with.* Apple's runtime gives a process from `exec` the capability sets of the container's
-  configuration (RuntimeService, in the source of the container project). A process of coder from exec then has an
-  effective set of zero, because it is not root, and a bounding set of the four capabilities that the container holds. The
-  checks in group 3 read that. If CapBnd or NoNewPrivs fails for exec, **do not remove the stop**: a program with the setuid
-  bit in the image could use them. The fix to try is to run exec as root through `setpriv` with the same arguments as the lock,
-  in `agentExecUser` and `execArgs`, which is the one place that builds an exec.
+- *Whether root in an exec has the capabilities that `setpriv` needs.* Apple's runtime gives a process from `exec` the capability
+  sets of the container's configuration (RuntimeService, in the source of the container project), which for root are the four
+  of the lock. `lock.sh --as-coder` needs SETUID, SETGID and SETPCAP to drop. If the exec fails, read its message, and **do not
+  remove the stop**. Every `exec` of the agent's container goes through it, so a failure shows at once as a shell that does not
+  start. The checks in group 3 read the result.
+- *Whether the forwarder of the tcp entries is listening before the agent starts.* The forwarder holds the lifeline on
+  127.0.0.1:7000, and the agent's `hold` waits for it. The tcp checks run as soon as the agent is up: if the entry by name
+  is refused, look at that first.
+- *Whether a tcp address outside the runtime's subnets works.* The lock puts it on lo, and the proxy connects to the real
+  host through the outside network's NAT. The checks use the Mac's LAN address for this. An address inside the subnet of the
+  agent's network or of the outside network is refused by the launch, and so is the Mac's own address on the agent's
+  network: write down the subnets that the runtime chose.
 - *Which interface has the default route* when a container has two networks. The source says only the first, and the
   proxy's outside address in the output of `container inspect` should be on it.
 - *What the container CLI prints* for `network inspect` and `inspect`. The parsers read configuration.mode,
@@ -258,6 +273,27 @@ Then, for each candidate, try it from a container on the outside network, with
 Write down which of them work, and from which of the proxy's two networks. A judge that listens on 127.0.0.1 only is the
 case that needs candidate 2. The answer goes in [Network Controls and Git Keys](network-controls.md#apples-runtime) and in
 the user page for the judge.
+
+### Credential Checks for a Person
+
+These need a real GitHub account, a real key or a `gh` login, and have not been run by anyone. Report each as NOT RUN until you have. Use a throwaway project and a token that you can revoke, and never paste a token into a report.
+
+**`git` and `gh` with a placeholder.** `scripts/verify.sh container` runs a session with a made up credential against `httpbin.org`, which echoes headers: it checks the swap, the refusals, the log and that the real value is in no `inspect` output. It cannot reach GitHub with a real token.
+
+1. Make a fine grained token for one throwaway repository, as [Network Controls](../network.md#a-token-for-github) says: contents and pull requests, read and write, nothing else. Put it where `[secrets]` gets it, or export it as `GH_TOKEN` in the shell that runs ccodolo.
+2. Set `[network]` with `allow = ["@github"]` and `[network.credentials]` with `GH_TOKEN = ["github.com", "api.github.com"]`. Launch. The lines must say that `GH_TOKEN` is a placeholder for those hosts, and must not say the value.
+3. In the agent, `printenv GH_TOKEN` must show a value of the same length with the same prefix, and not the token. On the host, `docker inspect` of the agent and of the proxy must not hold the token. `grep` the proxy's log (`~/.ccodolo/projects/<project>/sidecar/logs/`) for a piece of the token: no hits.
+4. In the agent: `git clone https://x-access-token:$GH_TOKEN@github.com/<owner>/<repo>.git`, a commit, and `git push`. Both must work. The push must show up on GitHub as yours.
+5. In the agent: `gh pr view <number> --repo <owner>/<repo>`, and `gh auth status`. Both must work, and `gh api repos/<owner>/<another repository that the token does not cover>` must fail with GitHub's own 404, which shows that the limit is the token's.
+6. In the agent: `curl -s -H "Authorization: Bearer someotherkey" https://api.github.com/user`. It must be refused with `credential_pinned` in `X-Ccodolo-Denied`. `curl -s -H "Authorization: Bearer $GH_TOKEN" https://example.com/` must be refused (`secret_leak`) for any host in `allow`, and the log must show the code.
+7. Use a classic token (`ghp_`) once. The launch must warn about it, and must not print any of it.
+8. Take the project from before: one with a browser login of the agent in its directory. Launch with `[network.credentials]` and read the lines. They must say that the agent's own provider is not pinned. Sign out with the agent's own command, from [Network Controls](../network.md#turning-it-on-in-an-existing-project), and write down what you did where that page says "not confirmed".
+
+**One session with a real API key.** Name the agent's key in `[network.credentials]` with the provider's host (for Claude Code, `ANTHROPIC_API_KEY` and `api.anthropic.com`), launch, and run the agent. It must answer. The launch must say that the agent's provider is pinned. Check in the log that no request to the provider was refused with `credential_pinned` or `secret_leak`. Write down any other host that the agent needed, and any refusal.
+
+**One session with `gh`.** Steps 4 and 5 above are it. Add a request that `gh` makes by itself, such as `gh pr create`, and `gh pr checks`, and write down any refusal.
+
+**Not covered by any check.** Nobody has tried the swap on a runtime other than a Linux Docker server, with each of the six agents, or against the real forges of GitLab, npm, Codeberg or Bitbucket.
 
 ## The Docs Are Tested Too
 

@@ -64,6 +64,10 @@ What it protects, when the launch works:
   `ccodolo-agent hold` then proves it from inside before any agent code runs: a direct connection to a public address
   fails, a connection to the network's first address fails, and a request through DNS and the proxy gets the decision
   service's refusal. If any one is wrong the container ends. No step falls back to the open network.
+- **The real value of a credential.** A name in `[network.credentials]` reaches the agent as a placeholder, whether its value came from
+  `[secrets]` or from your shell. The real value goes to the proxy on standard input, and iron-proxy reads it from its own environment. It
+  is not in the agent's environment, in `inspect`, in the image, in the proxy's log, in a refusal or in any file. The proxy swaps it for the
+  placeholder at the hosts you list, over TLS, in a header, and refuses the placeholder anywhere else, and a key that is not yours at those hosts.
 - **The CA's key.** It goes to the proxy on standard input and is wiped. No container has `sidecar/ca/` as a mount, and
   the agent gets the certificate only.
 - **The agent never holds `NET_ADMIN`.** A container that has it runs once, to add the listed IP addresses, and exits.
@@ -78,9 +82,11 @@ What it does not protect:
 - **A host in `allow` can receive anything.** The limit is where, not what.
 - **Apple's runtime is weaker.** A launch there stops until the checks have run on a Mac. When it works, the limit is
   weaker than Docker's: see [Apple's Runtime and `[network]`](#apples-runtime-and-network).
-- **Credentials.** `[network.credentials]` stops the launch, so nothing swaps a placeholder for a real value. A token in
-  `passthrough_vars` is the real one, and a session that signed in through a browser holds a token that the proxy cannot
-  pin to a host.
+- **Credentials you did not list.** A token in `passthrough_vars` or `[secrets]` is the real one, and the agent holds it. The proxy
+  refuses it at a host that is not in `allow`, which is a net and not a wall. A session that signed in through a browser holds a
+  token that the proxy cannot pin to a host, so the provider stays a way out unless you give the agent an API key and list it in
+  `[network.credentials]`. A server that echoes a request's headers back hands a swapped credential to the agent, because the proxy
+  reads requests and not responses. See [Credentials](network.md#credentials) for the list of what is not covered.
 - **The proxy can stop.** The session then goes on with no web access. Nothing restarts it.
 - **Docker itself.** An older server, or one that does not make the network that it was asked for, is caught by the
   version check, the read back and the proof. A flaw in the isolation of a Docker server is not.
@@ -98,11 +104,14 @@ What this means:
 
 - **It is weaker than Docker's limit.** The rule lives in the agent's own VM. An agent that became root there with
   the right to change routes could undo it. On Docker, the rule is in the host's network, which the agent cannot touch.
-- **Every command that ccodolo starts in the container runs as `coder`.** The runtime's `exec` is root unless told
-  otherwise. A test fails if an `exec` is built anywhere but the one function that names the user.
-- **A process from `exec` may keep a wider set of capabilities than PID 1.** The agent's own process tree has none, and
-  has no new privileges. A process that the runtime starts with `exec` is not in that tree. `scripts/verify.sh apple` reads its
-  capability sets. If they are not empty, a program with the setuid bit in the image could use them.
+- **Every command that ccodolo starts in the container ends as `coder` with nothing.** The runtime's `exec` is root unless
+  told otherwise, and a process that it starts is not a child of PID 1, so it would keep the container's capabilities and
+  have no new privileges. So every `exec` is root for a moment, through a root owned script in the image that gives it the
+  same drop as the agent, and then `coder`. One function builds every `exec`, and a test fails if one is built anywhere
+  else. A root process with four capabilities exists for each `exec` until it has dropped them.
+  `scripts/verify.sh apple` reads the capability sets of each kind of `exec`.
+- **A `tcp` entry cannot list the Mac's address, or an address in the subnets that the runtime chose.** The launch stops
+  and says so.
 - **Whether a user that is not root can open ports 53, 80 and 443 for the proxy, and for a `tcp` entry, is not known.**
   Nobody has run it.
 - **Nothing here has run on a Mac.** The code is tested against a stand in for the `container` CLI, and the lock script is
@@ -179,7 +188,8 @@ All three put values in the container's environment.
   `docker inspect`. With the Apple runtime, the same goes for anyone who
   can run `container inspect`.
 
-So none of the three hides a value from the agent. Give the container only
+So none of the three hides a value from the agent. (A name in
+[`[network.credentials]`](network.md#credentials) is the exception: the agent gets a placeholder, and the real value stays with the proxy.) Give the container only
 credentials you are willing to let the agent use, and prefer ones with a
 narrow scope and a short life.
 
@@ -240,6 +250,11 @@ security bug, not a style issue.
   environment or error. The token goes to the gateway the same way, and to the
   agent as a bare `-e NAME` with the value in the environment of the runtime CLI,
   as `[secrets]` do. A test records every runtime call and looks for both.
+- **The values of a credential travel on standard input, in the same document as the CA key.** The document is built from byte slices that
+  are cleared afterwards, with each value in base64, and a value is in no argument, file, environment, error or log. A function that is
+  not the one that builds the document gets names, never values. The proxy gives iron-proxy a value in its environment, as
+  `CCODOLO_CRED_<n>` and not under your name. A process of the same user inside the proxy container can read that environment,
+  and the container holds only `ccodolo-proxy` and `iron-proxy`. Core dumps are off for both, and `ccodolo-proxy` is not dumpable. A test records every runtime call and looks for each value.
 - **The CA key and the proxy's settings travel on standard input.** The key goes to the proxy on the standard input of
   `exec -i <proxy> ccodolo-proxy load`, in a document built from byte slices that are cleared afterwards, and is in no
   argument, file, environment or error. A test records every runtime call and looks for it.

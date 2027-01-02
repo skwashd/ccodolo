@@ -260,7 +260,8 @@ A test lists the sockets of a real iron-proxy from `/proc` and finds exactly the
 two loopback listeners and the metrics. The agent cannot reach loopback in another container.
 The decision service is a Unix socket in a tmpfs that no other container has.
 
-The program starts iron-proxy as a child with an environment of nothing and one argument,
+The program starts iron-proxy as a child with an environment that holds nothing but one `CCODOLO_CRED_<n>` for each credential,
+and one argument,
 `-config`. If the child stops, the sidecar stops. Every five seconds it sends iron-proxy a
 `POST` with a body, to plain HTTP on loopback, that the decision service refuses whatever the
 policy is (plain HTTP with more than a bare `GET` or `HEAD` is refused before `allow` and
@@ -379,7 +380,10 @@ the agent's container, which starts as root in `/` with `--cap-drop ALL` and `--
 4. Adds each IP address of a `tcp` entry to `lo`, and with `--low-ports` lets `coder` listen below 1024 by writing
    `ip_unprivileged_port_start`. It stops if it cannot.
 5. Reads the table back. It must hold the sidecars' routes and no others, and the same number of them.
-6. Starts the forwarder of the `tcp` entries as `coder`, and stops if it has ended a second later.
+6. Starts the forwarder of the `tcp` entries, which is `setpriv` itself in the background: `coder` with nothing from its
+   first instruction, so no process stays root and nothing is written after the drop. It holds the lifeline on
+   `127.0.0.1:7000`, which the agent's `hold` connects to before it starts the agent. That is how the agent never starts
+   before the forwarder listens, with no sleep, and it is the mechanism of task 11's holder.
 7. Becomes `coder` through `setpriv` with every capability set empty and `no_new_privs`, in the project directory, and
    runs `ccodolo-startup`, the agent's entrypoint and the user's arguments.
 
@@ -393,11 +397,17 @@ them: `embedded/lock_test.go` runs a copy with other lines. ccodolo also refuses
 and the like in `[environment]`, `passthrough_vars` and `[secrets]` for this mode, because a value of one could change
 what a program does as it starts (`checkLockEnvironment`).
 
-**Every `container exec` is `coder`.** Without `--user`, an exec is root. `execArgs` in `internal/docker/exec_argv.go` is
-the one function that builds an exec argv, `agentExecUser` gives it `coder` on this runtime and nothing on Docker, and
-`TestEveryExecGoesThroughExecArgs` parses the source and fails if the literal `"exec"` is anywhere else. The sidecar's
-`load` is the exception: it names no user. A process that `exec` starts is not a child of PID 1, so it may keep a wider
-bounding set than the agent's tree. `scripts/verify.sh apple` reads it, and the checklist says what to do if it is wide.
+**Every `container exec` ends as `coder` with nothing.** A process that `exec` starts is not a child of PID 1, so with
+`--user coder` it would keep the container's four capabilities in its bounding set and have no `no_new_privs`. So in a
+container that has the lock, `execArgs` in `internal/docker/exec_argv.go` makes every exec root and runs
+`/etc/ccodolo/lock.sh --as-coder --workdir <workspace> -- <command>`, which is the same drop as the agent's (one variable
+in one script) and a change to the workspace. The workspace is an argument that ccodolo builds from a container path
+(checked with `path`, and `/` if it is not clean), and the container says that it has the lock with the label
+`ccodolo.lock`, which `--exec` reads with `container inspect` and the dashboard reads from its listing (`ExecTarget`).
+Without the lock, Apple's runtime gets `--user coder` and Docker gets nothing, as before. `execArgs` is the one function
+that builds an exec argv, and `TestEveryExecGoesThroughExecArgs` parses the source and fails if the literal `"exec"` is
+anywhere else. The sidecar's `load` names no user. Whether root in an exec has the capabilities that `setpriv` needs is
+for `scripts/verify.sh apple` to say.
 
 **The sidecars.** Each is started on the outside network and the agent's network at once, in that order
 (`SidecarSpec.Networks`): the source gives the default route to the first interface only
@@ -409,7 +419,7 @@ entry has no holder here: its address goes on `lo` and its forwarder starts in t
 | Missing | What the code does | To find out on a Mac |
 |---------|--------------------|----------------------|
 | `network connect` | Starts each sidecar on both networks. | Whether two `--network` flags give `eth0` the outside network. |
-| `--ip` | Reads each address with `container inspect`. No address plan, and no fixed address for the agent. A sidecar at the Mac's address, or at a tcp entry's, stops the launch. | The shape of `inspect`. |
+| `--ip` | Reads each address with `container inspect`. No address plan, and no fixed address for the agent. A sidecar at a tcp entry's address stops the launch. A tcp entry at the Mac's address (the network's first), or anywhere in the subnet of the agent's network or of the outside network, stops it too: the lock puts a listed address on `lo`, and the proxy would look for the real host on the network it is on. An address elsewhere is allowed, and whether the proxy reaches it through the outside network's NAT is unknown. | The shape of `inspect`. Whether a tcp address elsewhere works. |
 | A subnet choice | The runtime picks it. A tcp address inside it is not a problem, because an address on `lo` wins. | |
 | An isolated mode | The read back checks `mode` (`hostOnly` for the agent's network, `nat` for the other), a subnet and a gateway, from `container network inspect`. The gateway is the Mac, and is the proof's first address. | Whether the proof, which cannot tell "no route" from "nothing listens", passes beside a listener on the Mac. The script has one. |
 | `--sysctl` | NET_BIND_SERVICE for the proxy, and the lock's write for `coder`. | Whether a user that is not root gets a capability that is only added. |
@@ -458,7 +468,7 @@ variables above: the user's value wins, with a warning that does not repeat it.
 The project image gets the certificate through one block of `embedded/Dockerfile.tmpl`, which is there
 only when a launch asks (`docker.RenderDockerfileWithHelperAndCA`): it runs as root, copies the staged
 file, and runs `update-ca-certificates`. The staged file is hashed into the image tag, so a new CA gives
-a new image. `buildProjectImage` calls it when `[network]` is on: it makes the CA, stages only the certificate and wipes the key at once, and `docker.BuildWithHelperAndCA` hashes the certificate into the tag. The launch reads the CA again for the key, and sends it to the proxy with `proxywire.EncodeLoad`, which takes the key as bytes so that they can be cleared. A CA that was renewed between the build and the launch gives an agent that distrusts the proxy, which fails closed.
+a new image. `buildProjectImage` calls it when `[network]` is on: it makes the CA, stages only the certificate and wipes the key at once, and `docker.BuildWithHelperAndCA` hashes the certificate into the tag. The launch reads the CA again for the key, and sends it to the proxy with `proxywire.EncodeLoad`, which takes the key as bytes so that they can be cleared. The build also returns the certificate (`buildProjectImageCA`), and `startNetwork` compares it with the CA that it reads. A CA that was renewed between the build and the launch, or made again by another launch of the project, stops the launch with a message that says to launch again, before a sidecar starts. Without the check the agent would distrust the proxy for the whole session.
 
 ### Why iron-proxy Is Not Enough on Its Own
 
@@ -618,9 +628,10 @@ ordered list of named checks, and a request that no check decides is refused.
    belongs to the proxy sidecar: iron-proxy's `upstream_deny_cidrs`, and the lookup in
    `proxysidecar.Guard`, which gives the code `private_address`. See [Private Addresses](#private-addresses).
 3. **DNS over HTTPS.** It comes before `allow`, so listing a server does not help.
-4. **Known secrets** (task 13, not built). A request that carries a secret ccodolo passed
-   in is refused, unless it is going to that secret's own host. The check covers the host
-   name, path, query, headers and body, and the base64, hex and URL encoded forms.
+4. **Known secrets.** The `secrets` check, which is `checkSecrets` in `decide_secrets.go`. Four rules, in this order: the real value of a name
+   in `[network.credentials]`, anywhere, is `secret_leak`; its placeholder anywhere but a header of a request to one of its hosts over TLS is
+   `secret_leak`; the value of another secret that was passed in is `secret_host` unless the host is in `allow`; and a host that has a credential refuses a
+   credential that is not our placeholder (`credential_pinned`). See [Credentials](#credentials).
 5. **`deny`**, then the **bad site lists** (task 16, not built).
 6. **Git over HTTPS.** The repository rules of `[git]`, for a host that `[git]` lists. It runs
    before `allow`, so a preset does not go round it. It only refuses: a request that passes
@@ -640,7 +651,7 @@ ordered list of named checks, and a request that no check decides is refused.
 The names of the checks, in order, are `request`, `port`, `ip_address`, `dns_over_https`,
 `secrets`, `deny`, `lists`, `git`, `body_limit`, `allow`, `unknown`, `budget` and `judge`. A test
 pins them. A later task puts its check in the place above by name and changes that test.
-`secrets`, `lists` and `budget` do nothing yet, and `judge` is the refusal.
+`lists` and `budget` do nothing yet, and `judge` is the refusal.
 
 **Port and protocol, in detail.** 22 is refused. A request that is not TLS and not a CONNECT is plain
 HTTP, and passes only as a `GET` or `HEAD` with no body and no credential, on any port: a header
@@ -928,7 +939,8 @@ GPU. A container on a Mac cannot use the GPU, so it belongs on the host.
 ## Credentials
 
 The agent gets a placeholder. iron-proxy swaps in the real value, and only for
-the host it belongs to.
+the host it belongs to. Task 13 built this, and where this page and
+`plans/network-and-git/13-credentials.md` differed, the task file won.
 
 The user names each one, with its hosts:
 
@@ -938,18 +950,141 @@ GH_TOKEN = ["github.com", "api.github.com"]
 ```
 
 The value comes from `[secrets]`, or from the host's environment. ccodolo never decides by
-itself that a variable is a credential. `passthrough_vars` still puts the real value in the
-container, and the proxy refuses it at any host that is not in `allow`. The same name in both
-stops the launch, because one asks for the real value and the other for a placeholder.
+itself that a variable is a credential, and there is no list of well known names: only the
+prefixes of tokens, for the shape of a placeholder. `passthrough_vars` still puts the real
+value in the container, and the proxy refuses it at any host that is not in `allow`. The same
+name in both stops the launch, because one asks for the real value and the other for a
+placeholder.
 
 - A leaked placeholder is worth nothing.
 - A placeholder sent to the wrong host is a near certain sign of a leak. It is
   refused and shown in the dashboard.
 
-**Provider pinning.** An allowed host is still a way out. An attacker can hand
-the agent their own API key and have it upload your files to their account. So a
-host in `[network.credentials]` accepts your credential or none, and any other is
-refused.
+### Where Each Piece Is
+
+| Piece | Where |
+|-------|-------|
+| The placeholder, the choice of values, the launch lines | `internal/netcred`. Pure, with an injectable source of randomness. |
+| The value of each name, and the list that the agent gets | `cmd/netlaunch.go`. `startNetwork` calls `netcred.Collect`, and `runWithNetwork` gives the agent `nl.agentVars`, which is `Bundle.AgentVars` of the fetched secrets. |
+| The wire | `proxywire.SecretValue` in `LoadRequest.Secrets`, made by `EncodeLoadSecrets`. `CheckSecrets` is the check of names that both sides run. |
+| The set that is searched | `netpolicy.SecretSet`, a field of `State`. It lives in the proxy sidecar's memory and is built from the load document. `decisiond.Config.Secrets` carries it. |
+| The check | `checkSecrets` in `internal/netpolicy/decide_secrets.go`, in the place that task 09 left for it, before `deny`. |
+| The swap | iron-proxy's `secrets` transform, written by `proxysidecar.BuildConfig` from `Swap`s, after the `grpc` transform. |
+
+### What the Secrets Transform Does
+
+Read in `internal/transform/secrets/secrets.go` and `internal/hostmatch/rule.go` at the pinned tag, and then run
+by the tests in `internal/proxysidecar/iron_secrets_test.go` against the real binary.
+
+| Question | Answer |
+|----------|--------|
+| What does `replace` match? | The text `proxy_value`, in every header when `match_headers` is empty. `match_path`, `match_query` and `match_body` are off by default, and ccodolo leaves them off. |
+| Does it decode HTTP Basic? | Yes, for the `Authorization` header only: when the value starts with exactly `Basic ` and the rest decodes as standard padded base64, it decodes it, replaces in the text, and encodes it again. An unpadded value, or Basic in another header, is not decoded, so a placeholder inside it is not found and not swapped. |
+| Can it be limited to hosts? | Yes, with `rules`: a `host` (a glob, matched without the port and ignoring case) and `require_tls`. No `ports` is set, so a host matches on any port that the proxy accepts. |
+| Does it act on plain HTTP? | Not with `require_tls: true`, which ccodolo sets on every rule. A test sends the placeholder over plain HTTP and the server gets it unchanged. |
+| Where is the real value read from? | A `source` of type `env` (a variable of iron-proxy's own environment) or `file`. Both are read lazily, at the first request that needs the value, and kept: a file cannot be deleted at a time that is known. |
+| What if no placeholder is there? | Nothing happens when `require` is off, and ccodolo leaves it off, because a public request with no credential has to pass. |
+
+What was surprising: iron-proxy calls the decision service once more for each response, with the request as it is by then, which is after the swap. The
+service answers it and keeps nothing, and the log has no header. But the real value is in the sidecar's memory in that message. The test
+`TestIron_ServiceSeesThePlaceholder` records it.
+
+**The order.** The `grpc` transform comes first and `secrets` second, so the decision service and the judge see
+the placeholder, and a refusal ends the request before a swap. A test shows that the service saw the placeholder
+before the server saw the real value.
+
+### How the Real Value Reaches iron-proxy
+
+In iron-proxy's environment, as `CCODOLO_CRED_<n>`, and not in a file. The name is not the user's: it could be `PATH` or `SSL_CERT_FILE`, which iron-proxy
+reads. Why not a file: the `file` source is read at the first use and not at start, so there is no moment at which the file can be removed,
+and a file in the tmpfs would be there for as long as the session is. The environment is not in `inspect`, in argv or in the image. It is in the
+child's `/proc/PID/environ`, and in its memory.
+
+What a process with the same user in the sidecar can read: the environment of iron-proxy, and, unless the kernel refuses it, its memory. The container is a scratch
+image with `ccodolo-proxy` and `iron-proxy` and nothing else, and no container can reach it except the agent through its ports.
+A person who can run `docker exec` into it is the user.
+
+What ccodolo did:
+
+- `RLIMIT_CORE` is 0 for `ccodolo-proxy`, set before it starts the child, so the child has it too. The test reads `/proc/PID/limits` of the real child.
+  Also, `ccodolo-proxy serve` calls `prctl(PR_SET_DUMPABLE, 0)` on Linux, so a process of the same user cannot attach to it or read its memory. The kernel
+  sets the flag again at `exec`, so this does not reach iron-proxy. That is why iron-proxy's environment is still readable by the same user.
+- The value is in the load document in base64, built from byte slices that the host clears, and the proxy clears the decoded bytes and the buffers
+  that the child's environment strings point to. Go keeps other copies (the `fork` and `exec` code copies the environment, and
+  the JSON decoder has its buffers), which cannot be cleared from here.
+- The strings that `[secrets]` and the host's environment hold are Go strings, and no more cleared than they ever were.
+- The config file of iron-proxy has the placeholder, which is not secret.
+
+### The Matcher
+
+`netpolicy.SecretSet`. One Aho-Corasick automaton for all the patterns, about 150 lines in `ahocorasick.go`, written for this and with no dependency.
+It is a complete DFA over byte classes: the bytes that no pattern has share one class, so the table is a fraction of 256 wide.
+The search is one pass over each place, not one for each value or form.
+
+The forms of a value (`secret_forms.go`), with duplicates removed: the value as it is; URL encoded (the escape of a query and of a path, every byte as `%XX`,
+each with the hex digits in either case); base64 in the standard and the URL alphabet, at three alignments; and hex in either case. The base64
+construction, for a value of `n` bytes that starts `k` bytes into a group of three:
+
+1. Put `k` filler bytes in front of the value, encode the whole with no padding.
+2. Keep the characters that are made of bits of the value alone. Character `i` holds bits `6i` to `6i+5`, and the filler is `8k` bits, so the first
+   character to keep is `ceil(8k/6)`. The known bits end at `8(k+n)`, so the last whole character is the one before `floor(8(k+n)/6)`.
+
+The characters cut off at each end depend on the neighbours of the value and are different every time. What is kept is the same wherever the value is. For `n` of 8 or
+more, at least 10 characters are kept at every alignment, so a form is rarely found by chance (about 2^-60 for each position). The test encodes values of seven lengths at
+every offset from 0 to 11 inside random bytes, in four encodings (standard and URL, with and without padding), and finds each one. Other mixes of escaped and plain bytes
+are found by decoding the percent escapes of the request, up to three times, and searching each result.
+
+Places: the host, the SNI, the CONNECT target, the URL as written, the decoded path and query, each header name as it was written, each header value, and the body.
+The search reads a chunk of 64 KiB at a time and holds no more, whatever the size of a body: the DFA's state is carried from one chunk to the next, so a secret that
+straddles the edge of two chunks is found, and a test places a secret at every offset of the edge in six forms. The percent decoding is a stream too (`pctStage`), which holds back a `%` in the last two bytes of a chunk
+until the next one. A body is four streams: itself and three decodings. While no `%` has been seen they are one stream, and a decoding that changes nothing is not scanned twice.
+A gzip or deflate body is unpacked a chunk at a time up to `MaxUnpackedBody` (32 MiB), at most `MaxUnpacking` (4) bodies at once. A request that has no place waits two seconds and is refused as
+`timeout`. The memory arithmetic is in the comment of `proxyMemory` in `internal/docker/net_argv.go`.
+
+A body that the search cannot read is not a body that was cut. These set `Unreadable` on the call, and not `Truncated`: a coding other than gzip or deflate (brotli, zstd, a name that is not known), two codings, a gzip stream that fails or
+a body that unpacks to more than the limit. The body is searched as far as it can be: what a stream unpacked before it failed, and then the compressed bytes too. An allowed host gets the request, and the decision has `Unreadable`, which the
+log writes as `not_fully_checked` and `body_unreadable`. A host that is not in `allow` is refused with `body_unreadable`. `proxysidecar.Review` refuses an allowed request for `NotFullyChecked`, which is a cut body, and not for this. Decoding
+brotli or zstd would need a package: the standard library has neither and no dependency of ccodolo does, so none is added.
+
+**The size of the search table.** It was about 23 pattern bytes for each byte of a value, with a full row of the table for each. A credential of 1 KB (and a placeholder as long) needed 10 MB, 10 KB needed 106 MB, and 50 KB needed 530 MB, which killed the proxy during `load`.
+Now a value of more than `WindowBytes` (64) is searched for by a window of 64 bytes from its middle, in every form, so the table is about 0.5 MB whatever the length (0.56, 0.52 and 0.62 MB for the same three). Every form of a value
+contains the same form of a window of it, so a request with the whole value, in any form, has the window and is found: the forms are made a byte at a time (escapes, hex), or for base64 at all three alignments with the edge characters dropped. A request with only the window is
+found too, which is a leak of a part. The middle is used because the start and end of a key file are the same in every key. At most `MaxSecrets` (64) values are searched for, credentials first. A passed in value over that is dropped, and the set is refused if it needs
+more than `MaxTableBytes` (96 MiB) or has more than 64 credentials. The launch builds the same set on the host, before any container, and names each shortened and each dropped variable.
+
+
+Performance, in `BenchmarkSearch5MB` and `BenchmarkDecide5MBBody`, on one Linux arm64 machine with 8 secrets (4 credentials, with a placeholder each, and 4 more):
+about 12 ms to search 5 MiB of random bytes (450 MB a second), and about 25 ms for `Decide` of a request with that body, which is under the 100 ms in the task.
+The test `TestSearchOf5MBBody` has a bound of 500 ms, because a test machine is not quiet.
+
+The same set is how task 14 redacts text. `SecretSet.Redact(b)` returns `b` with every form of every secret replaced by `[redacted NAME]`, and `Find(b)`
+returns the variable and the place of each match. Both take the set that the proxy sidecar already has.
+
+### The Four Rules
+
+In `checkSecrets`, in this order. A real credential value is checked before a placeholder, and both before a passed through value, so the code is the most serious.
+
+1. The real value of a credential, anywhere: `secret_leak`. The agent never has it.
+2. A placeholder: passes when every place it was found is a header value, the host is one of its own, and the request is over TLS. Otherwise `secret_leak`. A
+   placeholder in a header in a form that iron-proxy does not swap (base64 of it, outside Basic) passes too, because it is in a header at its own host and harmless.
+3. A value passed in that is not a credential: `secret_host` unless the host is in `allow` (not `unknown = "allow"`). It does not ask the user to allow the host.
+4. Pinning, for a host that is in the hosts of any credential. Headers: `authorization`, `proxy-authorization`, `x-api-key`, `private-token` and `cookie`, from the
+   task, and `x-goog-api-key`, `api-key`, `x-auth-token` and `x-access-token`, which a provider reads in the same way. Each non empty value must contain a placeholder of the
+   host, and what is left after taking the placeholder out must be nothing, a word such as `Bearer`, for HTTP Basic a user name of up to 64 plain characters with an
+   optional colon, and for a cookie its name. Query keys, after decoding, in a list of 19 names (`access_token`, `api_key`, `apikey`, `key`, `token`, `auth` and others) refuse the request,
+   because our placeholder is never swapped in a query. A request with no credential passes.
+
+A reload may not change the credentials: the swap in iron-proxy and the set were made from them at load. An attempt is refused, and the proxy keeps what it has.
+A policy that lists a credential for a host and a `State` that has no set refuses the requests to that host with `internal_error`, so a bug cannot turn pinning off.
+
+### Gaps
+
+- The part of a body over the limit, and later WebSocket messages, are not searched. A `tcp` connection is not read.
+- A secret that the agent splits or encrypts is not found. `secrets_rules.json` has two cases that are written down as known gaps and a test fails if one is closed without the docs.
+- A user name in Basic is not checked for a second credential.
+- Response bodies are not read. A service that echoes headers hands the agent the real value. The launch check uses one (httpbin) to see the swap.
+- base64 that is wrapped in lines is not found.
+- A value that the agent can read from somewhere else in the container, such as a file you mounted, is still the agent's.
 
 This works for keys and tokens that are listed. It does not yet work for
 a browser login: see [Open Questions](#open-questions).

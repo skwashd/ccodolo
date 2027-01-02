@@ -652,15 +652,15 @@ func TestNetworkNotReadyFor(t *testing.T) {
 	}
 	cfg := mk("deny")
 	cfg.Network.Credentials = map[string][]string{"GH_TOKEN": {"github.com"}}
-	if err := checkNetworkReady(cfg, docker.RuntimeDocker); !errors.Is(err, errNetworkCredentials) {
+	// [network.credentials] does not stop a launch. The proxy swaps the placeholder.
+	if err := checkNetworkReady(cfg, docker.RuntimeDocker); err != nil {
 		t.Errorf("credentials: err = %v", err)
 	}
 }
 
 func TestNetworkStopsThatRemainHappenBeforeTheBuild(t *testing.T) {
 	for name, tc := range map[string]struct{ project, want string }{
-		"judge":       {"\n[network]\nunknown = \"judge\"\npurpose = \"x\"\n[network.judge]\nurl = \"http://host.docker.internal:8000\"\n", "judge"},
-		"credentials": {"\n[network]\nunknown = \"deny\"\nallow = [\"github.com\"]\n[network.credentials]\nGH_TOKEN = [\"github.com\"]\n", "[network.credentials] is not ready"},
+		"judge": {"\n[network]\nunknown = \"judge\"\npurpose = \"x\"\n[network.judge]\nurl = \"http://host.docker.internal:8000\"\n", "judge"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := setupNet(t, "", projectClaude+tc.project)

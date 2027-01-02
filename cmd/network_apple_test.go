@@ -49,11 +49,6 @@ func TestAppleNetworkStopIsOneVariable(t *testing.T) {
 	if err := checkNetworkReady(cfg, docker.RuntimeApple); err == nil || !strings.Contains(err.Error(), `unknown = "judge" is not ready`) {
 		t.Errorf("the judge stop went with it: %v", err)
 	}
-	cfg.Network.Unknown = "deny"
-	cfg.Network.Credentials = map[string][]string{"GH_TOKEN": {"github.com"}}
-	if err := checkNetworkReady(cfg, docker.RuntimeApple); err == nil {
-		t.Error("the credentials stop went with it")
-	}
 }
 
 // On Apple's runtime the launch says that the limit is weaker.

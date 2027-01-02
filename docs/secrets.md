@@ -92,6 +92,18 @@ with. Rename or remove one of the two. A secret that has the same name as a
 host variable which is *not* in `passthrough_vars` is fine: the container
 gets the secret.
 
+## A Secret That the Agent Does Not Get
+
+With [`[network]`](network.md) on, a name in [`[network.credentials]`](network.md#credentials) changes what the
+container receives. The container gets a placeholder under that name, and not the value that the source fetched. The
+real value goes to the proxy sidecar and nowhere else, and the proxy swaps it in at the hosts you list.
+A secret that is not in `[network.credentials]` is set in the container as above.
+
+The value of a credential comes from `[secrets]` first, and then from the environment of the shell that runs ccodolo.
+A credential with no value, or one under 8 characters, stops the launch and names the variable. With `[network]` on, the proxy
+also looks for every other secret, and every `passthrough_vars` value, in the traffic. It refuses them at a host that is not in
+`allow`. Values under 8 characters are skipped, and the launch says which.
+
 ## Some Names Are Not Allowed
 
 ccodolo hands the secrets to the `docker` or
