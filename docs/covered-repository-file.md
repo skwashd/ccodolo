@@ -69,6 +69,7 @@ read only mount is stood in for by directory permissions, not a container):
   status line, git moves the branch, prints `unable to unlink old` and leaves
   the covered file as it was. A later commit then records your host's copy of
   the file, not the branch's.
+  Some versions of git skip the refusal and do the second of these at once.
 - If you change the file on the host during a session, the container sees
   the change through the directory mount, and a commit records it, also when
   the host replaces the file.
