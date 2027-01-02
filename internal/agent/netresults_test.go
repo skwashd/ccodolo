@@ -67,8 +67,9 @@ func TestEveryAgentHasEveryStep(t *testing.T) {
 	}
 }
 
-// Observed is true only when the steps have a result, or the list is from the
-// spike and says so.
+// Observed is true only when the login, the task and the search have a result, or the list is
+// from the spike and says so. The refresh step takes hours to wait for, so the maintainer chose
+// that it does not hold a list back: the launch warns while it has no result.
 func TestObservedNeedsResults(t *testing.T) {
 	for _, a := range All() {
 		m, err := Get(a)
@@ -89,6 +90,9 @@ func TestObservedNeedsResults(t *testing.T) {
 			continue
 		}
 		for _, s := range Steps() {
+			if s == StepRefresh {
+				continue
+			}
 			ran := false
 			for _, r := range Results(a) {
 				ran = ran || (r.Step == s && r.Status != NotRun)

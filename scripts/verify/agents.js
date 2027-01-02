@@ -208,7 +208,7 @@ const agents = {
     // The arguments after codex are the ones of its entrypoint in
     // internal/agent/agent.go. snapshot: true leaves Codex's shell snapshot on,
     // for the control of codexSnapshotChecks.
-    cmd: ({ prompt, snapshot }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...(snapshot ? [] : ['--disable', 'shell_snapshot']), ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
+    cmd: ({ prompt, snapshot }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...(snapshot ? [] : ['--disable', 'shell_snapshot']), '--no-daemon', ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
       OPENAI_API_KEY: 'x', VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: VERIFY_VALUE,
     }],
     baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted'],

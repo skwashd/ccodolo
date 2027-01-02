@@ -321,7 +321,7 @@ func RenderRecord(out io.Writer, a agent.Agent, rows []Row, date string) {
 	pf(out, "\nPaste into internal/agent/agent.go, in the Network of %s, and move each host into ONE list:\n", a)
 	pln(out, "Always (the model and the login), Connectors, Undecided (refused until the second pass shows it is needed) or Never.")
 	pln(out, "Telemetry and update checks go in Never or Undecided, not Always. A host that is already in a list is not repeated here.")
-	pln(out, "Set Observed to true only when all four steps have a result in internal/agent/netresults.go.")
+	pln(out, "Set Observed to true only when the login, the task and the search have a result in internal/agent/netresults.go.")
 	pln(out)
 	if len(fresh) == 0 {
 		pln(out, "    // every host seen is in a list already")

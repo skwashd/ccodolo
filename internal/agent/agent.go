@@ -128,8 +128,22 @@ var registry = map[Agent]Meta{
 		// --disable shell_snapshot: with it on, Codex writes every exported
 		// variable, secrets and their values included, to a file in its
 		// config directory for the length of the session.
-		Entrypoint: []string{"codex", "--dangerously-bypass-approvals-and-sandbox", "--disable", "shell_snapshot"},
+		// --no-daemon: Codex otherwise shares a background server between its
+		// sessions, and that server keeps feature settings of its own in the
+		// config directory. They differ from the flags that ccodolo passes, so a
+		// second launch of a project stopped at a question about restarting it.
+		Entrypoint: []string{"codex", "--dangerously-bypass-approvals-and-sandbox", "--disable", "shell_snapshot", "--no-daemon"},
 		DependsOn:  []string{"nodejs"},
+		// Recorded on OrbStack with a device code login: a pass with unknown = "allow" and a
+		// pass with unknown = "deny", where the login, the task and the search worked with
+		// the two Always hosts only. auth.openai.com is the login. Storage hosts under
+		// oaiusercontent.com and files.openai.com were tried and refused in the deny pass
+		// and nothing stopped, and they are in no list, because what they are for is not known.
+		Network: NetworkHosts{
+			Observed:  true,
+			Always:    []string{"chatgpt.com", "auth.openai.com"},
+			Undecided: []string{"ab.chatgpt.com", "releases.openai.com"},
+		},
 	},
 	Copilot: {
 		Name:       Copilot,

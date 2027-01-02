@@ -68,7 +68,7 @@ func Runtimes() []string { return []string{RuntimeDocker, RuntimeApple} }
 // nothing else: a way that the docs do not name is not tested.
 var signIns = map[Agent][]string{
 	Claude:      {SignInToken, SignInBrowser},
-	Codex:       {SignInToken, SignInAPIKey, SignInBrowser},
+	Codex:       {SignInToken, SignInAPIKey, SignInBrowser, SignInDevice},
 	Copilot:     {SignInToken, SignInGH},
 	Kiro:        {SignInAPIKey, SignInDevice},
 	Antigravity: {SignInAPIKey, SignInBrowser},
@@ -98,7 +98,17 @@ type Result struct {
 // recorded holds every result that is not "not run". Add a row for each step
 // that a person ran, and leave the rest out: Lookup answers "not run" for a
 // step with no row. TestNetworkResults checks the rows.
-var recorded = []Result{}
+var recorded = []Result{
+	// A person ran these on OrbStack, in a pass with unknown = "allow" and then a pass with
+	// unknown = "deny". The refresh step was not waited for, so it has no row.
+	{Agent: Claude, Runtime: RuntimeDocker, SignIn: SignInBrowser, Step: StepLogin, Status: Passed, Version: "2.1.358", Date: "2026-12-30"},
+	{Agent: Claude, Runtime: RuntimeDocker, SignIn: SignInBrowser, Step: StepTask, Status: Passed, Version: "2.1.358", Date: "2026-12-30"},
+	{Agent: Claude, Runtime: RuntimeDocker, SignIn: SignInBrowser, Step: StepSearch, Status: Passed, Version: "2.1.358", Date: "2026-12-30", Where: "provider"},
+	// The same two passes for Codex, signed in with a device code. The refresh step was not waited for.
+	{Agent: Codex, Runtime: RuntimeDocker, SignIn: SignInDevice, Step: StepLogin, Status: Passed, Version: "0.180.0", Date: "2026-12-30"},
+	{Agent: Codex, Runtime: RuntimeDocker, SignIn: SignInDevice, Step: StepTask, Status: Passed, Version: "0.180.0", Date: "2026-12-30"},
+	{Agent: Codex, Runtime: RuntimeDocker, SignIn: SignInDevice, Step: StepSearch, Status: Passed, Version: "0.180.0", Date: "2026-12-30", Where: "provider"},
+}
 
 // Lookup returns the result of a step in a table. A step with no row is
 // "not run".

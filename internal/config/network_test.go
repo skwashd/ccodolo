@@ -591,13 +591,13 @@ func TestProxyImageValidatedLikeGatewayImage(t *testing.T) {
 }
 
 func TestNetworkInputIsPure(t *testing.T) {
-	cfg := &Config{Agent: "codex", Network: &NetworkConfig{Unknown: "deny", Allow: []string{"a.example.com"}, Judge: &NetworkJudge{URL: "http://j.example.com", Threshold: fptr(0.7)}},
+	cfg := &Config{Agent: "copilot", Network: &NetworkConfig{Unknown: "deny", Allow: []string{"a.example.com"}, Judge: &NetworkJudge{URL: "http://j.example.com", Threshold: fptr(0.7)}},
 		MCP: []string{"remote", "local", GitHubMCPServer, "missing"}, MCPServers: map[string]MCPServer{"remote": {URL: "https://m.example.com/x"}, "local": {Command: "x"}}}
 	in, err := cfg.NetworkInput()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.Agent != "codex" || in.Hosts.Observed || in.Connectors || in.JudgeThreshold != 0.7 || in.JudgeURL == "" {
+	if in.Agent != "copilot" || in.Hosts.Observed || in.Connectors || in.JudgeThreshold != 0.7 || in.JudgeURL == "" {
 		t.Errorf("input = %+v", in)
 	}
 	if len(in.MCPServers) != 2 || in.MCPServers[0] != (netpolicy.MCPServer{Name: "remote", URL: "https://m.example.com/x"}) || in.MCPServers[1].URL != "" {

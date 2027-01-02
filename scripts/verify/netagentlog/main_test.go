@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -310,11 +311,15 @@ func TestPastedRowsCompileInPackageAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			if e.Name() == "netresults.go" {
-				const empty = "var recorded = []Result{}"
-				if !strings.Contains(string(b), empty) {
-					t.Fatalf("netresults.go has no %q to put the rows in", empty)
+				// The pasted rows go in with the rows that are recorded, and take the place of the
+				// recorded rows of their own agent, so a step is not there twice.
+				const open = "var recorded = []Result{\n"
+				name := regexp.MustCompile(`Agent: (\w+),`).FindStringSubmatch(text)
+				if !strings.Contains(string(b), open) || name == nil {
+					t.Fatalf("netresults.go has no %q to put the rows in, or the rows name no agent", open)
 				}
-				b = []byte(strings.Replace(string(b), empty, "var recorded = []Result{\n"+text+"\n}", 1))
+				b = regexp.MustCompile(`(?m)^\t\{Agent: `+name[1]+`,.*\n`).ReplaceAll(b, nil)
+				b = []byte(strings.Replace(string(b), open, open+text+"\n", 1))
 			}
 			if err := os.WriteFile(filepath.Join(dir, e.Name()), b, 0o644); err != nil {
 				t.Fatal(err)

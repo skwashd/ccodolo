@@ -64,7 +64,7 @@ are set.
 ## OpenAI Codex
 
 - **Config directory**: `.codex/`
-- **Setup**: Authenticate within the container on first run
+- **Setup**: Authenticate within the container on first run, with the browser link or a device code
 - **Requirements**: ChatGPT Plus, Pro, Team, Edu, or Enterprise account
 - **Documentation**: https://openai.com/codex
 

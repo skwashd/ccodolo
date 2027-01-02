@@ -48,12 +48,12 @@ Each step is recorded for each runtime and each way of signing in that [Authenti
 | Agent | Login | Task | Search | Refresh | Hosts |
 |-------|-------|------|--------|---------|-------|
 | `antigravity` | Not run | Not run | Not run | Not run | None |
-| `claude` | Not run | Not run | Not run | Not run | From the spike |
-| `codex` | Not run | Not run | Not run | Not run | None |
+| `claude` | Partly | Partly | Partly | Not run | From the spike |
+| `codex` | Partly | Partly | Partly | Not run | Recorded |
 | `copilot` | Not run | Not run | Not run | Not run | None |
 | `kiro` | Not run | Not run | Not run | Not run | None |
 | `opencode` | Not run | Not run | Not run | Not run | None |
 
-Nobody has run a step with a real login yet, so every cell is Not run. The Claude Code host list comes from one login and a short session in the spike, made before this code existed and through another proxy. It is where the hosts came from, and it is not a pass of these steps. The other five agents have no list. Their provider's hosts have to be in `allow`, whatever `unknown` is, so they will not work until a person records them with `scripts/verify.sh network-agents`: see [Recording an Agent](development/testing.md#recording-an-agent).
+Claude Code and Codex have a record. For Claude Code, a person ran the login, the task and the search with a browser login on Docker, first with `unknown = "allow"` and then with `unknown = "deny"`, and all three passed with only its two hosts allowed. The search ran at the provider. The cells say Partly because the token way of signing in was not run, and the refresh step was not waited for. The Claude Code host list comes from one login and a short session in the spike, made before this code existed and through another proxy, and the recorded session contacted the same hosts. For Codex, a person ran the same three steps in the same two passes with a device code login, and they passed with `chatgpt.com` and `auth.openai.com` allowed, which are its list. Storage hosts under `oaiusercontent.com`, and `files.openai.com`, were refused in the second pass and nothing stopped working, so they are in no list. Its other ways of signing in and the refresh step were not run. The other four agents have no list. Their provider's hosts have to be in `allow`, whatever `unknown` is, so they will not work until a person records them with `scripts/verify.sh network-agents`: see [Recording an Agent](development/testing.md#recording-an-agent).
 
 An agent with a step that was not run is untested. The launch says so in one warning that names the agent and the steps. A step that failed stops the launch, and says which step, for which way of signing in, with its version and date. Telemetry and update checks are refused unless the agent fails without them.

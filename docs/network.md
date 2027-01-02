@@ -1216,9 +1216,9 @@ are to be set from that, with a margin, and then this section stops calling them
 ## The Hosts of the Agent
 
 Always allowed, because you already named them: the hosts that the agent needs for its
-own provider, and the hosts of the remote servers listed in `mcp`. Only Claude Code has
-been watched in a real session. Its hosts for the model and the login are
-`api.anthropic.com` and `platform.claude.com`. `mcp-proxy.anthropic.com` is added only when
+own provider, and the hosts of the remote servers listed in `mcp`. Claude Code and Codex have
+been watched in a real session. The hosts of Claude Code for the model and the login are
+`api.anthropic.com` and `platform.claude.com`, and those of Codex are `chatgpt.com` and `auth.openai.com`. `mcp-proxy.anthropic.com` is added only when
 `account_connectors` allows a connector.
 
 Four other hosts that Claude Code contacts are refused. Three are not yet decided
@@ -1226,7 +1226,7 @@ Four other hosts that Claude Code contacts are refused. Three are not yet decide
 that is never allowed. They are refused whatever `unknown` is, and `internal/agent/agent.go`
 records them. For an undecided host, your own `allow` stands: with `@npm`, `registry.npmjs.org`
 is allowed. A telemetry host that you list in `allow` stays denied, and ccodolo prints a
-warning. `mcp-proxy.anthropic.com` is refused the same way when no connector is allowed. The other five
+warning. `mcp-proxy.anthropic.com` is refused the same way when no connector is allowed. Two hosts that Codex contacts are refused in the same way, as not yet decided: `ab.chatgpt.com` and `releases.openai.com`. The other four
 agents have not been watched, so ccodolo allows nothing for them. Put their provider's hosts in `allow`, whatever `unknown` is: with `unknown = "allow"` a host that no rule names is still limited by a small budget, and the agent will not get far. They will not be known until a person records them.
 
 ### Agents Under the Proxy

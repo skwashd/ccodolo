@@ -609,6 +609,18 @@ A login and a short session with Claude Code on OrbStack contacted:
 | `http-intake.logs.us5.datadoghq.com` | 2 | Telemetry | No |
 | `raw.githubusercontent.com` | 1 | Not known | To decide |
 
+A recording of Codex on OrbStack, with a device code login, in two passes of `scripts/verify.sh network-agents`, contacted:
+
+| Host | For | Allowed |
+|------|-----|---------|
+| `chatgpt.com` | The model, with a stream | Always |
+| `auth.openai.com` | Login | Always |
+| `ab.chatgpt.com` | Not known, probably experiment flags | To decide |
+| `releases.openai.com` | Not known, probably an update check | To decide |
+| `files.openai.com` and six hosts under `oaiusercontent.com` | Not known | In no list: refused in the pass with `unknown = "deny"`, and nothing stopped working |
+
+The hosts of GitHub and npm that it also contacted came from the question that the person asked.
+
 The spike runs the agent as it comes, without ccodolo's account connector
 settings, and most of its requests were for connectors. With `[network]`, refusing
 that host backs up the setting: if an update to the agent ignores it, the

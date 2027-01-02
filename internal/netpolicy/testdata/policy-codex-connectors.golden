@@ -18,6 +18,18 @@
       ]
     },
     {
+      "host": "auth.openai.com",
+      "reasons": [
+        "agent"
+      ]
+    },
+    {
+      "host": "chatgpt.com",
+      "reasons": [
+        "agent"
+      ]
+    },
+    {
       "host": "docs.example.com",
       "reasons": [
         "allow"
@@ -62,6 +74,12 @@
   ],
   "deny": [
     {
+      "host": "ab.chatgpt.com",
+      "reasons": [
+        "agent"
+      ]
+    },
+    {
       "host": "codeload.github.com",
       "reasons": [
         "deny"
@@ -71,6 +89,12 @@
       "host": "private.example.org",
       "reasons": [
         "deny"
+      ]
+    },
+    {
+      "host": "releases.openai.com",
+      "reasons": [
+        "agent"
       ]
     }
   ],

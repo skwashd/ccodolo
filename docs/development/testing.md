@@ -183,7 +183,7 @@ These need Docker servers that this was never run on, and have not been run by a
 
 ### Recording an Agent
 
-Nobody has run a step with a real login, so every agent is untested under `[network]`. A person with Docker, a terminal and a login does this once for each agent, each runtime and each way of signing in that [Authentication](../authentication.md#agent-logins) lists. It cannot be done in CI, because a login is needed. Do not use or create a token for a test: log in as the user the agent is for.
+Claude Code and Codex have recorded steps (login, task and search, with one way of signing in each, on Docker), and no agent has all four for every way of signing in, so every agent is still untested under `[network]`. A person with Docker, a terminal and a login does this once for each agent, each runtime and each way of signing in that [Authentication](../authentication.md#agent-logins) lists. It cannot be done in CI, because a login is needed. Do not use or create a token for a test: log in as the user the agent is for.
 
 **First pass: record, in rounds.** Replace `AGENT` with `antigravity`, `claude`, `codex`, `copilot`, `kiro` or `opencode`.
 
@@ -212,7 +212,7 @@ This runs with `unknown = "deny"`. Do the four steps again. Look for what stops 
 
 **Where the results go.**
 
-- The hosts go in `internal/agent/agent.go`, in `Network` of the agent. Paste the first snippet, and move each host into one list: `Always` for the model and the login, `Connectors` for account connectors, `Undecided` for a host that nobody has shown to be needed, and `Never` for one that must never be allowed. Set `Observed` to true only when all four steps have a result.
+- The hosts go in `internal/agent/agent.go`, in `Network` of the agent. Paste the first snippet, and move each host into one list: `Always` for the model and the login, `Connectors` for account connectors, `Undecided` for a host that nobody has shown to be needed, and `Never` for one that must never be allowed. Set `Observed` to true only when the login, the task and the search have a result. The refresh step takes hours, so it does not hold the list back, and the launch warns until it is recorded.
 - Each step goes in `recorded` in `internal/agent/netresults.go`, one row for each step that you ran, with the runtime, the way of signing in, `Passed` or `Failed`, the version that `AGENT --version` prints, and the date. A search says `Where`: `container` or `provider`. A failure says in `Note` what stopped, and the host. Leave out a step that you did not run.
 - Run `go test ./internal/agent ./internal/doccheck`. The first checks each row. The second compares the table in `docs/agent-support.md` with the record, so update that table in the same commit.
 
