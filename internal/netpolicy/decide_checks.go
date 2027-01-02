@@ -150,10 +150,6 @@ func checkDeny(c *Call) *Decision {
 	return nil
 }
 
-// checkLists is where task 16 refuses what a bad site or repository list names.
-// It comes after deny. It does nothing yet.
-func checkLists(*Call) *Decision { return nil }
-
 // checkBodyLimit refuses a body that may have been cut, unless the host is in
 // allow. iron-proxy shows this service only the first part of a large body and
 // still sends the rest, so the part after the cut is never checked. To a host

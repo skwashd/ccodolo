@@ -424,7 +424,7 @@ func TestBudgetLineDescribesNumbersAndADomain(t *testing.T) {
 // be placed in joinIgnored or left in the key on purpose: the list below says
 // which, and the test fails for a field that is on neither list.
 func TestJoinKeyClassifiesEveryField(t *testing.T) {
-	inKey := []string{"Kind", "Inspected", "Action", "Host", "Port", "Method", "Path", "Decision", "Code", "Reason", "Rule", "Secret", "Entry", "Repository", "Key", "SignKind", "PayloadSHA256", "Subject", "Msg", "Level", "Error", "Status", "BodyUnreadable", "Counted", "Requests", "Rejected"}
+	inKey := []string{"Kind", "Inspected", "Action", "Host", "Port", "Method", "Path", "Decision", "Code", "Reason", "Rule", "Secret", "Entry", "Repository", "Key", "SignKind", "PayloadSHA256", "Subject", "Msg", "Level", "Error", "Status", "BodyUnreadable", "Counted", "Requests", "Rejected", "Lists"}
 	ty := reflect.TypeOf(Line{})
 	for i := range ty.NumField() {
 		name := ty.Field(i).Name

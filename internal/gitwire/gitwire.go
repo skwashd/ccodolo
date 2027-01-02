@@ -4,7 +4,11 @@
 // host side can build the document without the SSH server.
 package gitwire
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/skwashd/ccodolo/internal/blocklist"
+)
 
 // Version is the interface version. The gateway image carries it in the label
 // ccodolo.interface, and both sides refuse a document or a reply with another.
@@ -60,6 +64,9 @@ type LoadRequest struct {
 	Email string `json:"email,omitempty"`
 	// Hosts are the forges the agent may reach.
 	Hosts []Host `json:"hosts"`
+	// Lists names the bad site and repository lists, as a file in the cache directory that
+	// the gateway has read only. Nil is none. The gateway uses the repositories in them.
+	Lists *blocklist.Ref `json:"lists,omitempty"`
 }
 
 // Host is one [[git.hosts]] entry after the merge.
@@ -105,6 +112,7 @@ func EncodeLoad(req LoadRequest, privateKey, signingKey []byte) ([]byte, error) 
 		Sign       bool            `json:"sign"`
 		Email      string          `json:"email,omitempty"`
 		Hosts      []Host          `json:"hosts"`
+		Lists      *blocklist.Ref  `json:"lists,omitempty"`
 	}{
 		Version:    req.Version,
 		Token:      req.Token,
@@ -112,6 +120,7 @@ func EncodeLoad(req LoadRequest, privateKey, signingKey []byte) ([]byte, error) 
 		Sign:       req.Sign,
 		Email:      req.Email,
 		Hosts:      req.Hosts,
+		Lists:      req.Lists,
 	}
 	if len(signingKey) > 0 {
 		wire.SigningKey = quoteBytes(signingKey)

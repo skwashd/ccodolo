@@ -39,6 +39,10 @@ type GitSessionSpec struct {
 	// LogDir is the project's sidecar/logs directory on the host, which the
 	// gateway writes its log to. It is the only mount.
 	LogDir string
+	// CacheDir is the project's sidecar/cache directory, which the gateway reads the bad
+	// site and repository lists from, read only. Empty means no lists: the gateway then
+	// has no extra argument and no extra mount.
+	CacheDir string
 	// Doc is the document that "load" reads: the settings and the key. The
 	// caller makes it and clears it after StartGit returns. It is only ever
 	// the standard input of one call.
@@ -88,7 +92,7 @@ func (b Backend) StartGit(ctx context.Context, spec GitSessionSpec) (*GitSession
 		return nil, err
 	}
 
-	if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Project, spec.Image, s.Network, spec.LogDir)); err != nil {
+	if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Project, spec.Image, s.Network, spec.LogDir, spec.CacheDir)); err != nil {
 		return fail(fmt.Errorf("starting the git gateway: %w", err))
 	}
 	addr, err := b.SidecarAddress(ctx, s.Gateway, s.Network)
@@ -139,10 +143,15 @@ func (s *GitSession) RunExtras(token string) *RunExtras {
 	}
 }
 
+// ListsCacheDir is where a sidecar has the project's sidecar/cache directory: the copy of
+// the bad site and repository lists. The gateway has it read only, and the proxy has it
+// writable, because it refreshes the lists.
+const ListsCacheDir = "/var/cache/ccodolo"
+
 // gatewayStartSpec is the gateway's container on network. It is the same with
 // [network] on and off: only the network differs.
-func gatewayStartSpec(id, project, image, network, logDir string) SidecarSpec {
-	return SidecarSpec{
+func gatewayStartSpec(id, project, image, network, logDir, cacheDir string) SidecarSpec {
+	spec := SidecarSpec{
 		Role:    RoleGitGateway,
 		ID:      id,
 		Project: project,
@@ -152,6 +161,13 @@ func gatewayStartSpec(id, project, image, network, logDir string) SidecarSpec {
 		Mounts:  []SidecarMount{{Host: logDir, Container: gatewayLogDir}},
 		Tmpfs:   []SidecarTmpfs{{Path: gitwire.RunDir, UID: sidecarUID, GID: sidecarUID, Mode: "0700"}},
 	}
+	if cacheDir != "" {
+		// The gateway only reads the lists. It has no refresh: a long session keeps the copy it
+		// started with.
+		spec.Args = append(spec.Args, "-cache-dir", ListsCacheDir)
+		spec.Mounts = append(spec.Mounts, SidecarMount{Host: cacheDir, Container: ListsCacheDir, ReadOnly: true})
+	}
+	return spec
 }
 
 // loadGateway sends the gateway its settings and reads its answer. The answer

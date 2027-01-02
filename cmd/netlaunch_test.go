@@ -723,7 +723,7 @@ func TestNetworkLaunchLines(t *testing.T) {
 	if !strings.Contains(allow, `unknown = "allow"`) || !strings.Contains(allow, "nearly everything") || strings.Contains(allow, "Unknown hosts are refused") {
 		t.Errorf("allow lines:\n%s", allow)
 	}
-	for _, want := range []string{"only limit on how much text", "8 KB for each domain and 64 KB", "provisional", "A host in allow has no budget"} {
+	for _, want := range []string{"only limit on how much text", "8 KB for each domain and 64 KB", "provisional", "A host in allow has no budget", "refused outright"} {
 		if !strings.Contains(allow, want) {
 			t.Errorf("the lines for unknown allow do not say %q:\n%s", want, allow)
 		}

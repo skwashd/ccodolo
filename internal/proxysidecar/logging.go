@@ -124,6 +124,7 @@ func (l *Log) Decision(o decisiond.Observation) {
 		Host: d.Host, Port: d.Port, Rule: d.Rule,
 		// The name of the variable, from the user's own config. Never a value.
 		Secret: d.Secret,
+		Lists:  d.Lists,
 		MS:     float64(o.Duration.Microseconds()) / 1000,
 	}
 	if d.Allow {

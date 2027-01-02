@@ -29,6 +29,8 @@ const (
 // mount, built the way the agent's are: --mount on Docker, -v on Apple.
 type SidecarMount struct {
 	Host, Container string
+	// ReadOnly mounts it so the sidecar cannot change it.
+	ReadOnly bool
 }
 
 // SidecarTmpfs is a writable directory in memory for a sidecar whose root file
@@ -188,7 +190,7 @@ func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
 		}
 	}
 	for _, m := range spec.Mounts {
-		pair, err := mountArg(rt, m.Host, m.Container, false)
+		pair, err := mountArg(rt, m.Host, m.Container, m.ReadOnly)
 		if err != nil {
 			return nil, err
 		}

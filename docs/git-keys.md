@@ -210,6 +210,8 @@ as the proxy's: see [The Log](network.md#the-log). The agent container never get
 that directory: a `[[volumes]]` entry that contains it, is inside it, or links to
 it stops the launch.
 
+A repository that a list names, in `blocklists` of `[network]`, is refused by the gateway even when it is in `push` or `fetch`, or let in by `public = true`. The launch says which of your repositories are on a list. See [Bad Site and Repository Lists](network.md#bad-site-and-repository-lists).
+
 ### Setting Up the Forge
 
 Once per account. Use the public key that the first launch prints, which is the

@@ -1064,6 +1064,51 @@ net_budget_checks() {
   not_run "container/budget: net allow lifts the budget of its host in a running session" "needs the project and home of the net command checks; the Go tests do the reload against the real iron-proxy"
 }
 
+# net_lists_checks TMP IMAGE: the bad site and repository lists (task 16) in a real session. The
+# copy is written to the session's cache directory as a launch writes it, the proxy has the
+# directory writable and is told where it is, and the agent never has it. A host that is in allow
+# and on a list is refused, one URL of an allowed host is refused and the rest of the host works,
+# and the refusal carries the version. The daily refresh cannot be waited for here.
+net_lists_checks() {
+  local tmp=$1 nimage=$2
+  local d=$tmp/net-lists agent=ccodolo-verify-net-lists-$$
+  if ! net_start "$d" -unknown deny -allow httpbin.org,postman-echo.com,registry.npmjs.org -list-host postman-echo.com -list-url httpbin.org/anything/listed-file; then
+    fail "container/lists: the sidecars start with lists" "netsession start failed"
+    return
+  fi
+  pass "container/lists: the sidecars start with lists"
+  local net_in=$NETWORK_IN net_out=$NETWORK_OUT proxy=$PROXY
+  check "container/lists: the proxy has the cache directory as a writable mount and the log directory, and nothing else" \
+    bash -c "test \"\$(docker inspect -f '{{range .Mounts}}{{.Destination}}={{.RW}} {{end}}' $proxy | tr ' ' '\n' | grep . | sort | tr '\n' ' ')\" = '/var/cache/ccodolo=true /var/log/ccodolo=true '"
+  if ! net_agent "$agent" "$d" "$nimage"; then
+    fail "container/lists: the agent starts" "docker run failed"
+    docker rm -f "$proxy" >/dev/null 2>&1
+    docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+    return
+  fi
+  sleep 6
+  NETAGENT=$agent
+  net_must_work "lists: a host that is in allow and on a list is refused with listed_site" \
+    'test "$(curl -s -m 30 -o /dev/null -D - https://postman-echo.com/get | tr -d "\r" | grep -i "^x-ccodolo-denied:" | cut -d" " -f2)" = listed_site'
+  net_must_work "lists: a listed URL of an allowed host is refused with listed_site" \
+    'test "$(curl -s -m 30 -o /dev/null -D - https://httpbin.org/anything/listed-file | tr -d "\r" | grep -i "^x-ccodolo-denied:" | cut -d" " -f2)" = listed_site'
+  net_must_work "lists: another URL of that host works, so a listed URL does not block its host" \
+    'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://httpbin.org/anything/other-file)" = 200'
+  net_must_work "lists: a host that is not on a list works" \
+    'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://registry.npmjs.org/left-pad)" = 200'
+  net_must_work "lists: the agent does not have the cache directory" \
+    'test ! -e /var/cache/ccodolo && ! find / -xdev -name "lists-*.json" 2>/dev/null | grep -q .'
+  check "container/lists: the proxy's log says which version it loaded" \
+    bash -c "grep -rq 'lists loaded: version ' '$d/logs'"
+  check "container/lists: a refusal by a list carries that version in the log" \
+    bash -c "v=\$(grep -rho 'lists loaded: version [0-9a-f]*' '$d/logs' | head -n1 | awk '{print \$4}'); [ -n \"\$v\" ] && grep -rh '\"code\":\"listed_site\"' '$d/logs' | grep -q \"\\\"lists\\\":\\\"\$v\\\"\""
+  docker kill "$agent" >/dev/null 2>&1
+  sleep 5
+  docker rm -f "$agent" >/dev/null 2>&1
+  docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+  not_run "container/lists: the proxy fetches the lists again each day in a real container" "the refresh runs every 24 hours and cannot be shortened in a launch: the code is tested against the real iron-proxy with a short interval (scripts/verify.sh proxy)"
+}
+
 # net_allow_checks TMP HOME PROJECT AGENT: ccodolo net, against the session that
 # net_session_checks just started. The agent keeps running through all of it: the
 # point is that a refused host works after net allow, with no restart, and that a
@@ -1304,6 +1349,8 @@ net_session_checks() {
 
   # --- the budget for hosts that no rule names ---
   net_budget_checks "$tmp" "$nimage"
+  # --- the bad site and repository lists ---
+  net_lists_checks "$tmp" "$nimage"
 
   # --- two sessions of one project at the same time ---
   local d3=$tmp/net3 d4=$tmp/net4 sub3 sub4 agent3=ccodolo-verify-net-agent3-$$ agent4=ccodolo-verify-net-agent4-$$ n3 o3 n4 o4

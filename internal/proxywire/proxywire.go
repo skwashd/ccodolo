@@ -7,6 +7,7 @@ package proxywire
 import (
 	"encoding/json"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 )
@@ -81,6 +82,9 @@ type LoadRequest struct {
 	// CACert and CAKey are the PEM of the CA, from netca.
 	CACert string `json:"ca_cert"`
 	CAKey  string `json:"ca_key"`
+	// Lists names the bad site and repository lists, as a file in the cache directory
+	// that the proxy mounts. Nil is none.
+	Lists *blocklist.Ref `json:"lists,omitempty"`
 	// Secrets are the secrets of the session: the values of the credentials, and
 	// the values that the user passed in. They are the only part of this document
 	// besides CAKey that is secret. See SecretValue.
@@ -165,6 +169,8 @@ type StatusReply struct {
 	// LogFull is true when the log file reached its size limit. Requests are
 	// decided as before.
 	LogFull bool `json:"log_full,omitempty"`
+	// Lists is the version of the bad site and repository lists that are loaded, or empty.
+	Lists string `json:"lists,omitempty"`
 }
 
 // StatusDocument is the document that "status" sends.
@@ -223,10 +229,11 @@ func EncodeLoad(req LoadRequest, caKey []byte) ([]byte, error) {
 		Ports     []int           `json:"ports,omitempty"`
 		CACert    string          `json:"ca_cert"`
 		CAKey     json.RawMessage `json:"ca_key"`
+		Lists     *blocklist.Ref  `json:"lists,omitempty"`
 	}{
 		Kind: KindLoad, Version: Version, Project: req.Project, Policy: req.Policy,
 		InsideIP: req.InsideIP, OutsideIP: req.OutsideIP, Ports: req.Ports,
-		CACert: req.CACert, CAKey: quoteBytes(caKey),
+		CACert: req.CACert, CAKey: quoteBytes(caKey), Lists: req.Lists,
 	}
 	out, err := json.Marshal(wire)
 	clear(wire.CAKey)

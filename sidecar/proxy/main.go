@@ -47,7 +47,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "usage: ccodolo-proxy serve [-socket PATH] [-log-dir DIR] [-session ID]")
+	_, _ = fmt.Fprintln(w, "usage: ccodolo-proxy serve [-socket PATH] [-log-dir DIR] [-session ID] [-cache-dir DIR]")
 	_, _ = fmt.Fprintln(w, "       ccodolo-proxy load [-socket PATH] < settings.json")
 	_, _ = fmt.Fprintln(w, "       ccodolo-proxy reload [-socket PATH] < policy.json")
 	_, _ = fmt.Fprintln(w, "       ccodolo-proxy status [-socket PATH]")
@@ -58,6 +58,7 @@ func serve(args []string) error {
 	socket := fs.String("socket", proxywire.SocketPath, "control socket")
 	logDir := fs.String("log-dir", "", "write the log to DIR/proxy.log instead of standard output")
 	session := fs.String("session", "", "the session id that each line of the log carries")
+	cacheDir := fs.String("cache-dir", "", "where the copy of the bad site and repository lists is, and where a refresh keeps the new one")
 	loadWait := fs.Duration("load-wait", 0, "how long to wait for settings, and then for the lifeline (default 2m)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -82,7 +83,7 @@ func serve(args []string) error {
 	if err := proxysidecar.HardenProcess(); err != nil {
 		return fmt.Errorf("harden the process: %w", err)
 	}
-	p := proxysidecar.New(proxysidecar.Options{Log: logw, Session: *session, LogSize: logSize, LoadWait: *loadWait, LifelineWait: *loadWait})
+	p := proxysidecar.New(proxysidecar.Options{Log: logw, Session: *session, LogSize: logSize, LoadWait: *loadWait, LifelineWait: *loadWait, CacheDir: *cacheDir})
 	err = p.Run(ctx, ln)
 	if errors.Is(err, context.Canceled) {
 		return nil

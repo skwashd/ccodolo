@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/ctlsock"
 	"github.com/skwashd/ccodolo/internal/decisiond/transformv1"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
@@ -51,6 +52,9 @@ type Config struct {
 	// a session always has a budget. It is the same for every policy that a reload
 	// sets, which is how a reload keeps the counts.
 	Budget *netpolicy.Budget
+	// Lists is netpolicy.State.Lists: the bad site and repository lists. The proxy swaps
+	// them when it refreshes them, with SetLists. Nil is none.
+	Lists *blocklist.Set
 	// Timeout is how long a decision may take. Zero means AnswerTimeout.
 	Timeout time.Duration
 	// Review is called with each decision that allows a request, and may turn it
@@ -81,6 +85,9 @@ type Server struct {
 	review       func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision
 	observe      func(Observation)
 
+	// smu serialises the writers of state, so a swap of the policy and a swap of the
+	// lists cannot undo each other. A reader takes no lock.
+	smu   sync.Mutex
 	gmu   sync.Mutex
 	grpc  *grpc.Server
 	state atomic.Pointer[netpolicy.State]
@@ -110,6 +117,9 @@ func New(cfg Config) (*Server, error) {
 		s.budget = netpolicy.NewBudget(netpolicy.DefaultBudgetLimits(), time.Now())
 	}
 	s.SetPolicy(cfg.Policy)
+	if cfg.Lists != nil {
+		s.SetLists(cfg.Lists)
+	}
 	return s, nil
 }
 
@@ -121,6 +131,12 @@ func (s *Server) SetPolicy(p *netpolicy.Policy) {
 	if p == nil {
 		return
 	}
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	var lists *blocklist.Set
+	if old := s.state.Load(); old != nil {
+		lists = old.Lists
+	}
 	s.state.Store(&netpolicy.State{
 		Policy:       p,
 		Project:      s.project,
@@ -128,12 +144,39 @@ func (s *Server) SetPolicy(p *netpolicy.Policy) {
 		DeferConnect: s.deferConnect,
 		Secrets:      s.secrets,
 		Budget:       s.budget,
+		Lists:        lists,
 	})
 }
 
 // Budget returns the budget of the session, for the proxy to tell about a
 // reload and to write to the log.
 func (s *Server) Budget() *netpolicy.Budget { return s.budget }
+
+// SetLists swaps the lists for the next request, and keeps the policy. A nil set
+// is ignored: the old lists stay, because a refresh that failed must not turn them
+// off. A request that is being decided finishes on the old ones.
+func (s *Server) SetLists(l *blocklist.Set) {
+	if l == nil {
+		return
+	}
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	old := s.state.Load()
+	if old == nil {
+		return
+	}
+	next := *old
+	next.Lists = l
+	s.state.Store(&next)
+}
+
+// Lists returns the lists that are loaded now, or nil.
+func (s *Server) Lists() *blocklist.Set {
+	if st := s.state.Load(); st != nil {
+		return st.Lists
+	}
+	return nil
+}
 
 // Register adds the service to a gRPC server.
 func (s *Server) Register(g grpc.ServiceRegistrar) {

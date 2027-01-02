@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/ctlsock"
 	"github.com/skwashd/ccodolo/internal/decisiond"
 	"github.com/skwashd/ccodolo/internal/ironpin"
@@ -96,6 +97,15 @@ type Options struct {
 	WatchFailures int
 	// DecisionTimeout is decisiond.Config.Timeout. Zero means its default.
 	DecisionTimeout time.Duration
+	// CacheDir is where the copy of the lists is, and where a refresh keeps the new one.
+	// Empty means a load that names lists is refused, because there is nowhere to read
+	// them from.
+	CacheDir string
+	// ListsEvery is how often the lists are fetched again. Zero means a day.
+	ListsEvery time.Duration
+	// ListsFetcher is for a test, which needs one that trusts its own server. Nil is
+	// the one that ccodolo uses.
+	ListsFetcher *blocklist.Fetcher
 }
 
 // Proxy is one session's proxy sidecar. Make it with New, then give it its
@@ -118,6 +128,7 @@ type Proxy struct {
 	guard   *Guard
 
 	budgetLog budgetLogger
+	lists     listsState
 	conns     ConnSet
 	digest    string
 	agent     string
@@ -346,6 +357,16 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the policy was refused: %w", err)
 	}
+	// The lists are read first: a load that names a copy that is not there, or not the
+	// version that was sent, stops here, before anything is started.
+	var listSet *blocklist.Set
+	if req.Lists != nil {
+		var err error
+		listSet, err = req.Lists.LoadSet(p.o.CacheDir, gitHostNames(&pol))
+		if err != nil {
+			return nil, fmt.Errorf("the lists were refused: %w", err)
+		}
+	}
 	inside, err := netip.ParseAddr(req.InsideIP)
 	if err != nil || !inside.Is4() {
 		return nil, errors.New("inside_ip is not an IPv4 address")
@@ -421,6 +442,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	guard := NewGuard(private, lookup)
 	srv, err := decisiond.New(decisiond.Config{
 		Policy: &pol, Project: req.Project, Timeout: p.o.DecisionTimeout, Secrets: plan.set,
+		Lists:  listSet,
 		Review: Review(guard, ironpin.ForwardsBodyRemainder), Observe: p.log.Decision,
 	})
 	if err != nil {
@@ -476,6 +498,13 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	}()
 	go p.watchdog()
 	go p.budgetLoop(srv.Budget())
+	if listSet != nil {
+		p.lists.set.Store(listSet)
+		logLists(p.log, "loaded", listSet)
+		if len(req.Lists.Sources) > 0 {
+			go p.refreshLists(*req.Lists, gitHostNames(&pol))
+		}
+	}
 	p.log.Event("loaded")
 	return &proxywire.LoadReply{
 		Version: proxywire.Version, Warnings: private.Warnings,
@@ -801,5 +830,5 @@ func (p *Proxy) status(doc []byte) (any, error) {
 	if !ok {
 		return nil, errors.New(proxywire.NotLoadedMessage)
 	}
-	return &proxywire.StatusReply{Version: proxywire.Version, Policy: digest, Agent: agent, LogFull: p.log.Full()}, nil
+	return &proxywire.StatusReply{Version: proxywire.Version, Policy: digest, Agent: agent, LogFull: p.log.Full(), Lists: p.Lists()}, nil
 }

@@ -41,7 +41,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "usage: ccodolo-git-gateway serve [-socket PATH] [-log-dir DIR] [-session ID]")
+	_, _ = fmt.Fprintln(w, "usage: ccodolo-git-gateway serve [-socket PATH] [-log-dir DIR] [-session ID] [-cache-dir DIR]")
 	_, _ = fmt.Fprintln(w, "       ccodolo-git-gateway load [-socket PATH] < settings.json")
 }
 
@@ -50,6 +50,7 @@ func serve(args []string) error {
 	socket := fs.String("socket", gitwire.SocketPath, "control socket")
 	logDir := fs.String("log-dir", "", "write the log to DIR/git-gateway.log instead of standard output")
 	session := fs.String("session", "", "the session id that each line of the log carries")
+	cacheDir := fs.String("cache-dir", "", "where the copy of the bad site and repository lists is, read only")
 	loadWait := fs.Duration("load-wait", 0, "how long to wait for settings, and then for the lifeline (default 2m)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -78,6 +79,7 @@ func serve(args []string) error {
 		Public:       &gitgateway.HTTPPublicChecker{},
 		LoadWait:     *loadWait,
 		LifelineWait: *loadWait,
+		CacheDir:     *cacheDir,
 	})
 	err = gw.Run(ctx, ln)
 	if errors.Is(err, context.Canceled) {

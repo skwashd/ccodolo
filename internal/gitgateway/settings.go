@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/gitrules"
 	"github.com/skwashd/ccodolo/internal/gitwire"
 )
@@ -30,6 +31,9 @@ type Settings struct {
 	pins      map[string][]ssh.PublicKey // by lower case Address
 	sign      bool
 	email     string
+	// lists are the bad site and repository lists, or nil. Only the repositories
+	// in them are used here.
+	lists *blocklist.Set
 }
 
 // NewSettings checks req and makes this session's host key.

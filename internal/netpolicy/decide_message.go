@@ -50,8 +50,16 @@ func (d Decision) Message(project string) string {
 			what = "what the agent may send to " + name + " and the other hosts of its domain, which are not in allow"
 		}
 		fmt.Fprintf(&sb, "this project has used up %s. The limit is on the text the agent writes: paths, queries, bodies and unusual headers.%s", what, noRoute)
+	case CodeStream:
+		fmt.Fprintf(&sb, "that request to %s asks for a stream (a WebSocket or another protocol upgrade, or a tunnel), and what is sent on a stream cannot be counted, so it is refused to a host that is not in allow. Add %s to allow if the project needs it.%s", name, name, noRoute)
+	case CodeHeaders:
+		fmt.Fprintf(&sb, "that request to %s has more header lines, or more header bytes, than any normal client sends, so it was refused.%s", name, noRoute)
 	case CodeDenied:
 		fmt.Fprintf(&sb, "%s is denied for this project.%s", name, noRoute)
+	case CodeListedSite:
+		fmt.Fprintf(&sb, "that request to %s matches a list of bad sites that this project uses, so it was refused.%s", name, noRoute)
+	case CodeListedRepository:
+		fmt.Fprintf(&sb, "that repository on %s is on a list of bad repositories that this project uses, and is refused, even where its [git] settings would allow it.%s", name, noRoute)
 	case CodeIPAddress:
 		fmt.Fprintf(&sb, "%s is an IP address. Only names can be inspected.%s", name, noRoute)
 	case CodeDNSOverHTTPS:

@@ -1,0 +1,29 @@
+{
+  "why": "One table of lists and repositories. The web check, the git gateway over SSH and the launch warning each read it, and each must give the answer in 'listed'. A 'ssh' of false leaves a case out of the real git run, because the test forge's file names are case sensitive.",
+  "urls": [
+    "gitlab.com/badgroup/tools",
+    "gitlab.com/solo/proj",
+    "gitlab.com/grp/p/-/releases/1",
+    "github.com/acme/bad",
+    "git.example.com/Team/App"
+  ],
+  "git_hosts": ["git.example.com"],
+  "cases": [
+    { "host": "gitlab.com", "repo": "badgroup/tools", "listed": true },
+    { "host": "gitlab.com", "repo": "badgroup/tools/payload", "listed": true },
+    { "host": "gitlab.com", "repo": "badgroup/tools/a/b", "listed": true },
+    { "host": "gitlab.com", "repo": "badgroup/other", "listed": false },
+    { "host": "gitlab.com", "repo": "badgroup/toolsx", "listed": false },
+    { "host": "gitlab.com", "repo": "badgroup/tools2/payload", "listed": false },
+    { "host": "gitlab.com", "repo": "solo/proj", "listed": true },
+    { "host": "gitlab.com", "repo": "grp/p", "listed": false },
+    { "host": "gitlab.com", "repo": "grp/p/sub", "listed": false },
+    { "host": "github.com", "repo": "acme/bad", "listed": true },
+    { "host": "github.com", "repo": "acme/good", "listed": false },
+    { "host": "github.com", "repo": "ACME/Bad", "listed": true, "ssh": false },
+    { "host": "git.example.com", "repo": "Team/App", "listed": true },
+    { "host": "git.example.com", "repo": "Team/App/sub", "listed": true },
+    { "host": "git.example.com", "repo": "team/app", "listed": false },
+    { "host": "git.example.com", "repo": "Team/Other", "listed": false }
+  ]
+}

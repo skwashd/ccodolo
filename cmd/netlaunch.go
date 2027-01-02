@@ -110,6 +110,8 @@ type netLaunch struct {
 	agentVars []secrets.Var
 	// credInfo is what the launch lines about credentials need.
 	credInfo netcred.LaunchInfo
+	// lists is the bad site and repository lists, or nil.
+	lists *blockLaunch
 }
 
 // netPlan is what the launch works out from the config before it builds or starts
@@ -256,6 +258,12 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 			}
 		}
 	}
+	// The lists are fetched first: a first fetch that fails, with no copy, stops the launch
+	// before anything is made.
+	lists, err := prepareBlocklists(ctx, cfg, projectPath)
+	if err != nil {
+		return nil, err
+	}
 	token, err := newToken()
 	if err != nil {
 		return nil, err
@@ -286,13 +294,13 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	}
 
 	spec := docker.NetSessionSpec{
-		ID: id, Project: project, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir,
+		ID: id, Project: project, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir, CacheDir: lists.cacheDirOrEmpty(),
 		TCPIPs: tcpIPs, Layout: layout, Ports: ports,
 	}
 	var info gitLaunchInfo
 	var keys gitKeys
 	if cfg.GitEnabled() {
-		doc, k, err := prepareGit(ctx, cfg, token)
+		doc, k, err := prepareGit(ctx, cfg, token, lists.listsRef())
 		if err != nil {
 			return nil, err
 		}
@@ -305,7 +313,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	spec.LoadProxy = func(inside, outside string) ([]byte, error) {
 		return proxywire.EncodeLoadSecrets(proxywire.LoadRequest{
 			Project: project, Policy: policyJSON, InsideIP: inside, OutsideIP: outside,
-			Ports: pubPorts, CACert: string(ca.CertPEM),
+			Ports: pubPorts, CACert: string(ca.CertPEM), Lists: lists.listsRef(),
 		}, ca.KeyPEM, secretWire)
 	}
 
@@ -319,7 +327,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	if err != nil {
 		return nil, err
 	}
-	nl := &netLaunch{session: s, token: token, policy: policy}
+	nl := &netLaunch{session: s, token: token, policy: policy, lists: lists}
 	nl.certEnv, nl.warnings = certVars(cfg)
 	nl.agentVars = bundle.AgentVars(vars)
 	nl.credInfo = netcred.LaunchInfo{
@@ -404,6 +412,12 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 	}
 	for _, line := range netcred.LaunchLines(nl.credInfo) {
 		fmt.Fprintln(os.Stderr, line)
+	}
+	for _, line := range nl.lists.lines(cfg) {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	if nl.lists != nil && nl.lists.stale != "" {
+		fmt.Fprintln(os.Stderr, "Warning:", nl.lists.stale)
 	}
 	for _, w := range nl.warnings {
 		fmt.Fprintln(os.Stderr, "Warning:", w)
@@ -495,7 +509,7 @@ func networkLaunchLines(info networkLaunchInfo) []string {
 	budgetLine := fmt.Sprintf("%d KB for each domain and %d KB for all of them together, provisional", netpolicy.DomainBudget>>10, netpolicy.TotalBudget>>10)
 	switch info.Unknown {
 	case "allow":
-		lines = append(lines, `unknown = "allow": a host that nothing names is allowed. That is nearly everything on the web, so only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name. The only limit on how much text the agent can send to such a host is a budget: "+budgetLine+". A host in allow has no budget.")
+		lines = append(lines, `unknown = "allow": a host that nothing names is allowed. That is nearly everything on the web, so only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name. The only limit on how much text the agent can send to such a host is a budget: "+budgetLine+". It counts the path, query, body, headers that are not standard, and the host name. A WebSocket or other stream, a tunnel, and a flood of headers are refused outright, because they cannot be counted. A host in allow has no budget and may stream.")
 	default:
 		lines = append(lines, "Unknown hosts are refused. "+hosts+".")
 	}

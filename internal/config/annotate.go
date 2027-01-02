@@ -597,7 +597,7 @@ func writeNetwork(b *strings.Builder, global, project, merged *Config) {
 	for _, l := range []struct {
 		key          string
 		merged, g, p []string
-	}{{"allow", n.Allow, gn.Allow, pn.Allow}, {"tcp", n.TCP, gn.TCP, pn.TCP}, {"deny", n.Deny, gn.Deny, pn.Deny}} {
+	}{{"allow", n.Allow, gn.Allow, pn.Allow}, {"tcp", n.TCP, gn.TCP, pn.TCP}, {"deny", n.Deny, gn.Deny, pn.Deny}, {"blocklists", n.Blocklists, gn.Blocklists, pn.Blocklists}} {
 		writeNameList(b, l.key, l.g, l.p, l.merged, func(i int) StepOrigin { return merged.NetworkListOrigin(l.key, i) })
 	}
 	flag("allow_runtime_socket", n.AllowRuntimeSocket, gn.AllowRuntimeSocket)

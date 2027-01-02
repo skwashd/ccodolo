@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
 
@@ -46,11 +47,12 @@ func EncodeLoadSecrets(req LoadRequest, caKey []byte, secrets []SecretValue) ([]
 		Ports     []int           `json:"ports,omitempty"`
 		CACert    string          `json:"ca_cert"`
 		CAKey     json.RawMessage `json:"ca_key"`
+		Lists     *blocklist.Ref  `json:"lists,omitempty"`
 		Secrets   json.RawMessage `json:"secrets"`
 	}{
 		Kind: KindLoad, Version: Version, Project: req.Project, Policy: req.Policy,
 		InsideIP: req.InsideIP, OutsideIP: req.OutsideIP, Ports: req.Ports,
-		CACert: req.CACert, CAKey: quoteBytes(caKey), Secrets: encodeSecrets(secrets),
+		CACert: req.CACert, CAKey: quoteBytes(caKey), Lists: req.Lists, Secrets: encodeSecrets(secrets),
 	}
 	out, err := json.Marshal(wire)
 	clear(wire.CAKey)

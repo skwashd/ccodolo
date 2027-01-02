@@ -637,7 +637,8 @@ ordered list of named checks, and a request that no check decides is refused.
    in `[network.credentials]`, anywhere, is `secret_leak`; its placeholder anywhere but a header of a request to one of its hosts over TLS is
    `secret_leak`; the value of another secret that was passed in is `secret_host` unless the host is in `allow`; and a host that has a credential refuses a
    credential that is not our placeholder (`credential_pinned`). See [Credentials](#credentials).
-5. **`deny`**, then the **bad site lists** (task 16, not built).
+5. **`deny`**, then the **bad site and repository lists** (`lists`): a host, a URL or a repository that a list names, except the
+   agent's own provider hosts. See [Bad Site Lists](#bad-site-lists).
 6. **Git over HTTPS.** The repository rules of `[git]`, for a host that `[git]` lists. It runs
    before `allow`, so a preset does not go round it. It only refuses: a request that passes
    goes on to `allow` and `unknown`. See [Git over HTTPS](#git-over-https).
@@ -653,7 +654,7 @@ ordered list of named checks, and a request that no check decides is refused.
     agent in a session: 8 KB for a registered domain and 64 KB for all unknown hosts together, both provisional.
     The cost of a request is the path and query as written, the body (the larger of what was seen and what was
     declared), the labels of the host name left of its registered domain, a method that is not standard, every
-    header that is not standard in full, and the value of a standard header the first time the session sends it.
+    header that is not standard in full, and a standard header only when it differs from the last request to the same domain (one line, same value). A request that upgrades or opens a tunnel, or has over 64 header lines or 16 KB of headers, is refused first, with `stream_uncounted` or `headers_excess`.
     The take is one step under one lock, covers both budgets, and gives nothing back. A refusal is `budget_spent`
     with the rule `budget: domain` or `budget: all unknown hosts`, and names `ccodolo net allow`. The reasons for
     each part are in [Budgets for Unknown Hosts](../network.md#budgets-for-unknown-hosts), which is the one home of the rule.
@@ -663,7 +664,7 @@ ordered list of named checks, and a request that no check decides is refused.
 The names of the checks, in order, are `request`, `port`, `ip_address`, `dns_over_https`,
 `secrets`, `deny`, `lists`, `git`, `body_limit`, `allow`, `unknown`, `budget` and `judge`. A test
 pins them. A later task puts its check in the place above by name and changes that test.
-`lists` does nothing yet, and `judge` is the refusal. The budget is `netpolicy.Budget`, held by
+`judge` is the refusal. A host that a list refuses never reaches the budget: `lists` runs before `unknown` and the budget is taken in `unknown` or after it. The budget is `netpolicy.Budget`, held by
 `State.Budget`, and the one part of `Decide` that has state: a lock of its own, an injectable start, counts
 and hashes of standard header values, and a `String` that prints counts only. Every `State` of a session
 shares one, which the decision service makes, so a reload keeps the counts. `Budget.Apply` forgets the domains
@@ -918,17 +919,67 @@ The check also keeps task 06's rule: a volume that overlaps the project's `sidec
 
 ### Bad Site Lists
 
-The proxy sidecar loads the lists you name when it starts, refreshes them daily, and
-keeps the last good copy. A failed refresh prints a warning and does not stop
-the session.
+`[network] blocklists` names HTTPS lists of known bad sites and repositories. The user page is
+[Bad Site and Repository Lists](../network.md#bad-site-and-repository-lists). What the design settled, where the
+task file left it open:
 
-- ccodolo ships no list. Some are under licences that do not fit, and abuse.ch
-  needs a personal key.
-- Match the full URL where the list has one. Malware is often hosted on GitHub.
-- Tunnels, webhook catchers, paste sites and dynamic DNS matter as much as
-  command and control servers.
-- A new attacker domain is on no list. This is a cheap extra check, not a
-  control to rely on.
+- **ccodolo ships no list.** Some are under licences that do not fit, and abuse.ch needs a personal key, which has to
+  go in the URL. A source with a user name, a query or a fragment is refused, because a key could be in any of them.
+- **One package, `internal/blocklist`,** imports only the standard library and `gitrules`, so the host, the proxy and the
+  gateway share it. `Parse` finds the format from the first line of data (hosts file, domain, URL) and refuses any line
+  that is not that format, with no tolerance: a tolerance would let a page of HTML through, and a list that is read half
+  is a limit that is not there. The machine's own lines of a hosts file are skipped, which a real hosts file needs
+  (`255.255.255.255 broadcasthost`, `fe80::1%lo0 localhost`); a first version refused them, and a real file found it.
+  `Compile` sorts and deduplicates, and gives the result a version: 16 hex digits of a SHA-256 over the lengths and the
+  sorted entries.
+- **A domain entry matches the name and what is below it,** also in a hosts file, where one name for a line is what the
+  format says. That is the safer reading for malware, and it is written in the user page.
+- **A URL entry is a key:** `host[:port]/path[?query]`, with the scheme dropped (http and https are one), the default port
+  dropped, an escape of an unreserved character decoded, the other escapes in upper case, the fragment gone and an empty
+  path `/`. Entry and request both go through `blocklist.KeyOf`, so there is one rule. A request is also tried with its
+  slashes collapsed. Anything near is a different URL, and tests say so.
+- **A repository is a URL entry that is exactly one.** Two segments on a known forge or a host of `[[git.hosts]]`; two or more
+  with no `-` on gitlab.com, where a file or a release is under `/-/`. A port in the entry is ignored for this. The set keeps
+  `host/repository`, compared as task 03 does (`gitrules.NormalizeRepository`). The check on the web walks each prefix of the
+  path of two or more segments, over every form a forge might read (`pathVariants`, which Git over HTTPS uses), and reads
+  `raw.githubusercontent.com`, `codeload.github.com` and `api.github.com/repos` as `github.com`. The entries on a git
+  host that are not repositories are the ones that "were not applied to Git", and each sidecar writes them to its log at
+  load. The shape cannot tell `github.com/acme/mal.exe` from a repository, so it is one.
+- **Memory.** `MaxEntries` is 1,000,000 and is counted as the lists are parsed, across all of them, into one pair of slices that are sorted in place, so the lists are held once. The copy is checked and read as a stream (`scanFile`, with a digest that needs no count up front), so a sidecar builds its set without a list of entries in between, and the gateway keeps only the repositories (`Ref.LoadRepositories`). The proxy's refresh lets the parsed lists go and builds the new set from the file. The peaks are in the tests and in the comment on `proxyMemory`.
+- **Maps.** `Set` has a map for hosts, one for URL keys and one for repositories, and does not change once built, so the
+  decision service swaps the whole set on a refresh (`decisiond.Server.SetLists`). A host is looked up by walking its
+  labels. 500,000 hosts and 100,000 URLs take about 30 MiB beside the 38 MiB of strings that the parsed lists hold (the
+  maps share them), and `TestReadingALargeCopy` reads such a copy in about 110 ms. `BenchmarkSet` has the cost of a
+  request on one machine (Linux, arm64): 13 to 20 ns for a host that is listed or not, 94 ns for a name with seven labels, 32 to
+  52 ns for a URL, and 290 ns for a path on a forge that has listed repositories. A request to any other host skips the
+  repository search. The repository rule is one function, `Set.RepositoryListed`, which the gateway, the launch warning and the web check (`RepositoryInPath`) all end in: it tries each prefix of two or more segments, so a GitLab group that a list names covers its projects everywhere. `testdata/repositories.json` is one table that each of them is tested with. The URL check tries each form of the path that `pathVariants` gives. The arithmetic for the proxy's 1 GiB is in a comment on `proxyMemory`.
+- **Where the fetch happens.** ccodolo fetches on the host at launch and writes the parsed copy to
+  `sidecar/cache/lists-<digest of the sources>-<version>.json`. The control socket takes only 1 MiB, and a real copy is
+  well over that, so the load document names the file (`blocklist.Ref`) and the sidecar reads it, checks the version and
+  checks the name, which must be exactly that form with no path. The same file is the last good copy: a failed fetch uses the
+  copy of the latest good fetch of the same sources, which a small record names (`latest-<digest>.json`, written by rename, with the time of the fetch, so that nothing depends on a file time that another process can change), and else the newest that verifies, with a warning, and with none the launch stops. `Refresh` reads an existing copy of that name and writes it again if it does not verify. The proxy has
+  `sidecar/cache` as a writable mount (`-cache-dir`), because it writes the refreshed copy, and the gateway has it read
+  only. The directory holds nothing but copies of lists. It is 0777 under `sidecar/` at 0700, as the log directory is, and
+  `CheckSidecarMount` already covers it. A launch with no `blocklists` makes no directory, adds no argument and no mount.
+- **The refresh** runs in the proxy, every 24 hours, with the HTTP client of its own container: straight to the list's
+  server, never through iron-proxy and so never through the decision service, so a list cannot block its own refresh. A
+  failure is a line in the log and changes nothing. It is the one thing the proxy fetches itself, from a URL that the user
+  wrote, so it is not held to the private address rules of `allow`. The gateway has no refresh: with `[git]` alone a long
+  session keeps its copy, and with both the version in the log says which copy refused.
+- **The check** is `netpolicy.checkLists`, after `deny` and before `git`. It reads `State.Lists`, a `*blocklist.Set`, and
+  refuses with `listed_site` (host or URL) or `listed_repository`. A rule of the policy with the reason `agent` that
+  covers the host skips the whole check, so a list cannot end every session. `Decision.Lists` carries the version, and
+  `logline.Line.Lists` writes it for a refusal by a list, from the proxy and the gateway alike. `net status` shows what
+  each proxy has loaded.
+- **`blocklists` does not turn `[network]` on,** and is exempt from the rule that any other key needs `unknown`. With
+  `[network]` off and `[git]` on it is for Git alone. With neither section it does nothing, and the launch prints a note and
+  fetches nothing. It merges as a union, so a project cannot take a global list away: the other merges, `deny` among them,
+  also only add.
+- **Lists that exist.** Task 16 asked whether a maintained list of bad repositories exists. None was found in a form
+  ccodolo reads: the OpenSSF malicious packages repository and GitHub's advisories are OSV JSON for packages. The user page
+  says so and does not suggest that `public = true` is protected.
+- Tunnels, webhook catchers, paste sites and dynamic DNS matter as much as command and control servers. A new attacker domain
+  is on no list. This is a cheap extra check, not a control to rely on.
 
 ## The Judge
 

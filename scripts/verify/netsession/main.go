@@ -20,6 +20,9 @@
 //	    -cred NAME=host+host a name in [network.credentials]. The real value is read from the
 //	                       environment variable NAME, as a launch reads it, and goes to the proxy
 //	                       only. agent.env gets the placeholder. Repeat the flag for more.
+//	    -list-host a,b -list-url x/y,z/w   bad site and repository lists, as a launch keeps them: written to DIR/cache,
+//	                       mounted into the proxy writable and into the gateway read only. A URL is a key
+//	                       (host/path). The hosts of the policy's [[git.hosts]] are the gateway's -host.
 //	    -gateway-image IMAGE -key KEYFILE -host NAME -hostkey "ssh-ed25519 AAAA..."
 //	                       with these the git gateway is started too, as [git] does
 //	    writes DIR/session.sh, which the script sources (NETWORK_IN, NETWORK_OUT,
@@ -42,6 +45,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/docker"
 	"github.com/skwashd/ccodolo/internal/gitkey"
@@ -93,6 +97,8 @@ func start(args []string) error {
 	keyFile := fs.String("key", "", "private key file, for the gateway")
 	host := fs.String("host", "forge", "forge host name")
 	hostKey := fs.String("hostkey", "", "forge host key")
+	listHost := fs.String("list-host", "", "hosts on the bad site list")
+	listURL := fs.String("list-url", "", "URL keys on the bad site list")
 	var creds credFlags
 	fs.Var(&creds, "cred", "NAME=host+host, a credential: the value is read from the variable NAME")
 	if err := fs.Parse(args); err != nil {
@@ -172,11 +178,33 @@ func start(args []string) error {
 		return err
 	}
 
+	var ref *blocklist.Ref
+	cacheDir := ""
+	if *listHost != "" || *listURL != "" {
+		l, err := blocklist.Compile(blocklist.Entries{Hosts: split(*listHost), URLs: split(*listURL)})
+		if err != nil {
+			return err
+		}
+		cacheDir = filepath.Join(*dir, "cache")
+		if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+			return err
+		}
+		if err := os.Chmod(cacheDir, 0o777); err != nil { //nolint:gosec // a test directory that the sidecars' user must write
+			return err
+		}
+		sources := []string{"https://lists.example.com/verify.txt"}
+		file := blocklist.FileName(sources, l.Version)
+		if err := blocklist.WriteFile(filepath.Join(cacheDir, file), l); err != nil {
+			return err
+		}
+		ref = &blocklist.Ref{File: file, Version: l.Version, Sources: sources}
+	}
+
 	spec := docker.NetSessionSpec{
-		ID: id, ProxyImage: *image, LogDir: logDir, TCPIPs: tcpIPs, Layout: layout, Ports: portMaps,
+		ID: id, ProxyImage: *image, LogDir: logDir, CacheDir: cacheDir, TCPIPs: tcpIPs, Layout: layout, Ports: portMaps,
 		LoadProxy: func(inside, outside string) ([]byte, error) {
 			return proxywire.EncodeLoadSecrets(proxywire.LoadRequest{
-				Project: "verify", Policy: policyJSON, InsideIP: inside, OutsideIP: outside, Ports: published, CACert: string(ca.CertPEM),
+				Project: "verify", Policy: policyJSON, InsideIP: inside, OutsideIP: outside, Ports: published, CACert: string(ca.CertPEM), Lists: ref,
 			}, ca.KeyPEM, wire)
 		},
 	}
@@ -189,6 +217,7 @@ func start(args []string) error {
 		doc, err := gitwire.EncodeLoad(gitwire.LoadRequest{
 			Version: gitwire.Version, Token: token, Sign: true, Email: "dave@example.com",
 			Hosts: []gitwire.Host{{Host: *host, HostKey: *hostKey, Push: []string{"owner/app"}}},
+			Lists: ref,
 		}, key.PrivatePEM(), nil)
 		if err != nil {
 			return err

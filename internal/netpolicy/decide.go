@@ -2,6 +2,8 @@ package netpolicy
 
 import (
 	"time"
+
+	"github.com/skwashd/ccodolo/internal/blocklist"
 )
 
 // DefaultBodyLimit is the number of request body bytes that iron-proxy shows
@@ -51,6 +53,10 @@ type State struct {
 	// decodes what is inside every tunnel: with SNI only passthrough, the
 	// CONNECT is the only request there is.
 	DeferConnect bool
+	// Lists are the bad site and repository lists of the launch, for the lists check. They are
+	// parsed by the host and read by the sidecar from a file, never by Decide. Nil is none. A Set
+	// does not change, so the proxy swaps the whole set when it refreshes the lists.
+	Lists *blocklist.Set
 	// Secrets are the secrets of the session, for the check before deny. They
 	// are the real values, so the set lives only in the memory of the proxy
 	// sidecar, comes from its load document and never from the policy, and
@@ -88,6 +94,8 @@ const (
 	CodeDenied           Code = "denied"            // a rule in deny
 	CodeGitRepository    Code = "git_repository"    // a repository that [git] does not list
 	CodeGitRequest       Code = "git_request"       // a Git request that cannot be read
+	CodeListedSite       Code = "listed_site"       // a host or a URL on a list of bad sites
+	CodeListedRepository Code = "listed_repository" // a repository on a list, whatever [git] allows
 	CodeBodyCut          Code = "body_cut"          // a body that may be cut, to a host not in allow
 	CodePrivateAddress   Code = "private_address"   // a name that leads to the address of a private web host listed with its port
 	CodeBodyTooLarge     Code = "body_too_large"    // an allowed request whose body the proxy cannot send on whole
@@ -96,6 +104,8 @@ const (
 	CodeNotAllowed       Code = "not_allowed"       // no rule, and unknown does not allow it
 	CodeJudgeUnavailable Code = "judge_unavailable" // no rule, unknown is "judge", and there is no judge yet
 	CodeBudget           Code = "budget_spent"      // a host that no rule names has had its share of what the agent may send to such hosts
+	CodeStream           Code = "stream_uncounted"  // a protocol upgrade or an undecoded tunnel to a host that no rule names: what follows the first request cannot be counted
+	CodeHeaders          Code = "headers_excess"    // more header lines or header bytes than any normal client sends, to a host that no rule names
 	CodeSecretLeak       Code = "secret_leak"       // a placeholder where it does not belong, or the real value of a credential: a likely leak
 	CodeSecretHost       Code = "secret_host"       // a secret that was passed in, to a host that is not in allow
 	CodePinned           Code = "credential_pinned" // a credential that is not ours, to a host that has one
@@ -109,8 +119,8 @@ func Codes() []Code {
 	return []Code{
 		CodeAllowed, CodeUnknownAllowed, CodeConnectDeferred,
 		CodeBadRequest, CodeHostMismatch, CodePort, CodePlainHTTP, CodeIPAddress,
-		CodeDNSOverHTTPS, CodeDenied, CodeGitRepository, CodeGitRequest,
-		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision, CodeBudget,
+		CodeDNSOverHTTPS, CodeDenied, CodeListedSite, CodeListedRepository, CodeGitRepository, CodeGitRequest,
+		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision, CodeBudget, CodeStream, CodeHeaders,
 		CodeSecretLeak, CodeSecretHost, CodePinned, CodeBodyUnreadable,
 		CodeInternal, CodeTimeout,
 	}
@@ -141,6 +151,10 @@ type Decision struct {
 	// is a name from the user's own config and never a value, and it is for the log
 	// and the dashboard. The text for the agent does not repeat it.
 	Secret string
+	// Lists is the version of the lists that decided it, for a refusal by a list, and empty
+	// for any other. The log carries it, so a refusal of the proxy and one of the gateway can
+	// be compared.
+	Lists string
 	// Hint is true when adding Host to allow would make the request pass. Only
 	// then does the refusal mention `ccodolo net allow`.
 	Hint bool

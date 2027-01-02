@@ -252,6 +252,17 @@ lines say the versions of container and macOS: copy them into the table at the e
 |------|-------|-----------|--------|--------|
 | Not run | | | | |
 
+### Bad Site and Repository List Checks for a Person
+
+`scripts/verify.sh container` starts a session with a list in the cache directory and checks the mounts, a listed host and a listed URL at hosts in `allow`, and the version in the log. It does not fetch a list from a real server, and cannot wait a day for the refresh.
+
+1. Set `[network]` with `unknown = "deny"`, `allow = ["@github"]` and `blocklists = ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"]`, and `[git]` with a repository in `push`. Launch. The lines must give the number of hosts (tens of thousands), the version, and say that the proxy fetches again each day. Read `~/.ccodolo/projects/<project>/sidecar/cache/`: one file named `lists-<12 hex>-<16 hex>.json`.
+2. Break the URL (a path that gives 404) and launch again. It must use the copy, and warn with its version and the time. Change the list to another one: with no copy for it, the launch must stop and start nothing.
+3. In the agent, `curl -sI https://<a name from the list>/` must be refused with `listed_site`, and the log line must have `"lists":"<the version>"`. `ccodolo net status` must show the same version.
+4. With a hosts file of your own that has `github.com/<owner>/<a repository you can reach>` as a URL, launch and `git ls-remote` that repository over SSH and over HTTPS. Both must be refused, and the launch must say if the repository is in `push` or `fetch`. A repository of the same owner must still work.
+5. Leave a session running past 24 hours with `docker exec` and `ccodolo net status`: the version changes when the list does. The proxy's log has `lists refreshed` or `refreshing the lists failed`.
+6. With `[network]` off and `[git]` on, repeat step 4 over SSH only. The launch must say that the lists are for Git alone.
+
 ### Judge Candidates
 
 The judge runs on the Mac, and the config examples give it as `http://host.docker.internal:8000`. That name does not exist on

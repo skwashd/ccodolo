@@ -535,6 +535,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	// Run container. The launch arguments go in front of the user's.
 	runArgs := append(slices.Clone(ext.Args), args...)
 
+	reportUnusedBlocklists(cfg)
 	// With [network] on (Docker only: checkNetworkReady stopped the rest), the
 	// proxy comes up first, and with [git] the gateway beside it.
 	if cfg.NetworkEnabled() {

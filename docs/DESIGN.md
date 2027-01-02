@@ -146,6 +146,7 @@ proxy sidecar will use the same pieces.
   launch may have just made one.
 - **The sidecar directory** of a project is never mounted into the agent.
   `CheckMounts` refuses a volume that contains it, is inside it, or links to it.
+- **The lists' cache.** `sidecar/cache/` holds the parsed bad site and repository lists. The proxy mounts it writable and the gateway read only, and only when `blocklists` is set (`SidecarMount.ReadOnly`, `NetSessionSpec.CacheDir`, `GitSessionSpec.CacheDir`). A launch without it has no argument and no mount that it did not have before.
 
 ## The Dashboard
 

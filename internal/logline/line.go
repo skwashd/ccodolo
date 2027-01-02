@@ -100,6 +100,10 @@ type Line struct {
 	MS             float64 `json:"ms,omitempty"`
 	Entry          int     `json:"entry,omitempty"`
 
+	// Lists is the version of the bad site and repository lists, on a refusal that a
+	// list made. The proxy and the git gateway write the same version for the same copy.
+	Lists string `json:"lists,omitempty"`
+
 	// Fields of the git gateway.
 	Repository    string `json:"repository,omitempty"`
 	Key           string `json:"key,omitempty"`
@@ -166,6 +170,7 @@ func (l *Line) Sanitize() {
 	c(&l.Reason, maxText)
 	c(&l.Rule, maxText)
 	c(&l.Secret, maxWord)
+	c(&l.Lists, maxWord)
 	c(&l.Repository, maxText)
 	c(&l.Key, maxWord)
 	c(&l.SignKind, maxWord)

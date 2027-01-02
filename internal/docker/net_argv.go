@@ -332,12 +332,35 @@ const (
 	//
 	//   Search total, worst case: 32 + 3 + 96 = 131 MiB, of the 1 GiB. The limit stays.
 	//
-	// The rest is what was here before: iron-proxy holds each body, up to 8 MiB, and
-	// copies it into the message for the decision service, which copies it again. If
-	// 64 bodies of 8 MiB were in flight at once, that is about 64 x 40 MiB = 2.5 GiB,
-	// which is over this limit. That has not been measured, a real npm install never
-	// had more than 15 connections open and sent 181 KB, and the limit is not changed
-	// here.
+	// What the bad site and repository lists add (blocklist, task 16). The most that they accept is
+	// MaxEntries = 1,000,000 entries, counted as they are read. Measured on Linux arm64 with the most
+	// the limits allow (internal/blocklist, memory_test.go, with the default collector and the heap
+	// sampled every millisecond, garbage included):
+	//   holding the set of 1,000,000 entries: 92 MiB.
+	//   a refresh, above the set that it already holds: a peak of 205 to 220 MiB, which is the
+	//   parsed lists while they are written (the copy that is there is checked as a stream) and then
+	//   the new set, made from the file as a stream, with a collection between them. So 92 + 220
+	//   = about 310 MiB at the moment of a swap. The limit was 2,000,000 before this was measured,
+	//   which scales to about 620 MiB, and was lowered because that did not leave room.
+	//   the first load, at launch, from a fetch: 155 MiB at the peak, on the host, which has no limit.
+	//   the first load in the proxy, which reads the copy as a stream into the maps: under that (not measured apart).
+	// The git gateway, which has 128 MiB, reads the same copy as a stream and keeps the repositories:
+	// 3 MiB at the peak for 500,000 hosts and 100,000 URLs.
+	//
+	// What the budget adds (task 17): counts for each registered domain and a hash for each header
+	// value that was sent, and each costs at least a byte of a budget of 64 KB in all, so at most
+	// about 64,000 entries of under 100 bytes. Under 10 MiB (estimated, not measured).
+	//
+	// One sum, for what the proxy holds apart from the bodies, at the most and at a swap:
+	//   search 131 MiB + lists 92 MiB (310 MiB at a swap) + budget 10 MiB = about 235 MiB (450 MiB).
+	// That leaves about 790 MiB (570 MiB at a swap) for bodies. iron-proxy holds each body, up to 8
+	// MiB, and copies it into the message for the decision service, which copies it again, about 40
+	// MiB for each body in flight: so about 19 bodies of the largest size, and 14 at a swap. 64
+	// bodies of 8 MiB at once, which is 2.5 GiB with the copies, does not fit in this limit with or
+	// without the lists. That was so before task 16, has not been measured, a real npm install never
+	// had more than 15 connections open and sent 181 KB, and the limit is not changed here. The
+	// lists, at the most they may be, fit beside the search and the typical load. The worst case of
+	// 64 large bodies does not fit, and a swap at that moment is one more reason that it does not.
 	proxyMemory = "1g"
 
 	proxyLogDir = "/var/log/ccodolo"

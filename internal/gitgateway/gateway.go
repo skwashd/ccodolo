@@ -61,6 +61,9 @@ type Options struct {
 	// how many bytes the log file already holds.
 	Session string
 	LogSize int64
+	// CacheDir is where the copy of the bad site and repository lists is, read only. Empty
+	// means a load that names lists is refused.
+	CacheDir string
 }
 
 const (
@@ -246,6 +249,19 @@ func (g *Gateway) Load(doc []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if req.Lists != nil {
+		names := make([]string, len(req.Hosts))
+		for i, h := range req.Hosts {
+			names[i] = h.Host
+		}
+		// The gateway uses only the repositories, so it keeps only those: its memory is small and
+		// does not grow with the hosts of the lists. The version is that of the whole copy.
+		lists, err := req.Lists.LoadRepositories(g.o.CacheDir, names)
+		if err != nil {
+			return nil, fmt.Errorf("the lists were refused: %w", err)
+		}
+		set.lists = lists
+	}
 	sshLn, err := net.Listen("tcp", g.o.SSHAddr)
 	if err != nil {
 		return nil, errors.New("could not listen for SSH")
@@ -276,6 +292,9 @@ func (g *Gateway) Load(doc []byte) (any, error) {
 	})
 	g.mu.Unlock()
 	go g.acceptSSH(sshLn)
+	for _, line := range set.lists.LogLines("loaded") {
+		g.log.event(line)
+	}
 	go func() {
 		// The gateway stops when the held connection ends. See
 		// internal/lifeline for why the port has no token.

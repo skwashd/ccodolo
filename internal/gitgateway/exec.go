@@ -72,6 +72,15 @@ func (g *Gateway) runExec(ch ssh.Channel, user string, t target, command, proto 
 	}
 	entry.Repository = repo
 
+	// A repository on a list is refused whatever [git] says: in fetch, in push, or let in by
+	// public. The list is the only thing that says that this one is bad.
+	if g.set.lists.RepositoryListed(rule.Name, repo) {
+		entry.Reason, entry.Lists = "listed repository", g.set.lists.Version()
+		refuse(entry, fmt.Sprintf("ccodolo: %s is on a list of bad repositories that this project uses, so it is refused even where its [git] settings would allow it.\n"+
+			"Do not try another route. Ask the user to take the list off, or the repository out of [git].\n", repo))
+		return
+	}
+
 	read, write, viaPublic := g.set.rules.Access(t.address(), cmd.Path)
 	allowed, reason := false, "not listed"
 	switch cmd.Service {

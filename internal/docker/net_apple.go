@@ -321,6 +321,7 @@ func (b Backend) startNetworkApple(ctx context.Context, spec NetSessionSpec) (*N
 		CapAdd:   []string{appleProxyCap},
 		Publish:  publishArgs(spec.Ports),
 	}
+	proxySpec.addLists(spec.CacheDir)
 	if err := b.StartSidecar(ctx, proxySpec); err != nil {
 		return fail(fmt.Errorf("starting the proxy: %w", err))
 	}
@@ -336,7 +337,7 @@ func (b Backend) startNetworkApple(ctx context.Context, spec NetSessionSpec) (*N
 
 	// 3. The gateway.
 	if s.Gateway != "" {
-		gw := gatewayStartSpec(spec.ID, spec.Project, spec.GatewayImage, s.Outside, spec.LogDir)
+		gw := gatewayStartSpec(spec.ID, spec.Project, spec.GatewayImage, s.Outside, spec.LogDir, spec.CacheDir)
 		gw.Networks = []string{s.Outside, s.Inside}
 		if err := b.StartSidecar(ctx, gw); err != nil {
 			return fail(fmt.Errorf("starting the git gateway: %w", err))

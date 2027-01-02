@@ -266,6 +266,7 @@ security bug, not a style issue.
   falls back to a direct SSH connection. The sidecar's directory,
   `~/.ccodolo/projects/<project>/sidecar/`, is never mounted into the agent: the
   launch refuses a volume that contains it, is inside it, or links to it.
+  Its `cache/` directory, which holds only copies of the bad site and repository lists, is mounted into the proxy (writable) and the gateway (read only) when `blocklists` is set, and into nothing else. A sidecar refuses a load whose list file has a path in its name or is not the version that was sent, and the host never sends a list URL with a user name, a query or a fragment, so a key is not in one.
   The same holds with `[network]`: a failure after the first of its two networks exists, and Ctrl+C, remove the proxy, the
   gateway, the holder and both networks, and the agent never falls back to the open network. A launch whose agent
   cannot prove its network ends the container before the agent starts.

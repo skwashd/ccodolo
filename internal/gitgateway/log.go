@@ -28,6 +28,9 @@ type Entry struct {
 	Kind          string `json:"kind,omitempty"`
 	PayloadSHA256 string `json:"payload_sha256,omitempty"`
 	Subject       string `json:"subject,omitempty"`
+	// Lists is the version of the bad site and repository lists, on a refusal that a list
+	// made.
+	Lists string `json:"lists,omitempty"`
 }
 
 // Result values for Entry.
@@ -49,6 +52,14 @@ func newLogger(w io.Writer, o logline.Options) *logger {
 	return &logger{w: logline.NewWriter(w, o)}
 }
 
+// event writes a line of the gateway itself: what it loaded.
+func (l *logger) event(msg string) {
+	if l == nil || l.w == nil {
+		return
+	}
+	l.w.Write(logline.Line{Kind: logline.KindProxy, Msg: msg})
+}
+
 func (l *logger) close() {
 	if l != nil {
 		l.w.Close()
@@ -62,7 +73,7 @@ func (l *logger) write(e Entry) {
 	line := logline.Line{
 		Kind: logline.KindDecision, Action: e.Action, Inspected: logline.InspectedFull,
 		Decision: e.Result, Reason: e.Reason, Repository: e.Repository,
-		Key: e.Key, SignKind: e.Kind, PayloadSHA256: e.PayloadSHA256, Subject: e.Subject,
+		Key: e.Key, SignKind: e.Kind, PayloadSHA256: e.PayloadSHA256, Subject: e.Subject, Lists: e.Lists,
 	}
 	switch e.Action {
 	case "fetch":

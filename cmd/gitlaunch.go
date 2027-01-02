@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/docker"
 	"github.com/skwashd/ccodolo/internal/extensions"
@@ -344,6 +345,8 @@ type gitLaunch struct {
 	session *docker.GitSession
 	token   string
 	info    gitLaunchInfo
+	// lists is the bad site and repository lists, or nil.
+	lists *blockLaunch
 }
 
 // newToken returns a session token: 43 characters of URL safe base64, which is
@@ -373,6 +376,10 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 	if err != nil {
 		return nil, err
 	}
+	lists, err := prepareBlocklists(ctx, cfg, projectPath)
+	if err != nil {
+		return nil, err
+	}
 	logDir, err := ensureSidecarDirs(projectPath, id, runningSessionIDs(ctx, rt))
 	if err != nil {
 		return nil, err
@@ -384,7 +391,7 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 		}
 	}()
 
-	doc, keys, err := prepareGit(ctx, cfg, token)
+	doc, keys, err := prepareGit(ctx, cfg, token, lists.listsRef())
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +404,7 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 	if _, err := b.CleanStaleNetworks(ctx, gitNow()); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "Note:", err)
 	}
-	s, err := b.StartGit(ctx, docker.GitSessionSpec{ID: id, Project: filepath.Base(projectPath), Image: image, LogDir: logDir, Doc: doc})
+	s, err := b.StartGit(ctx, docker.GitSessionSpec{ID: id, Project: filepath.Base(projectPath), Image: image, LogDir: logDir, CacheDir: lists.cacheDirOrEmpty(), Doc: doc})
 	if err != nil {
 		return nil, err
 	}
@@ -412,12 +419,12 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 	if g.SignOn() {
 		info.SigningKey = s.Reply.SigningKey
 	}
-	return &gitLaunch{session: s, token: token, info: info}, nil
+	return &gitLaunch{session: s, token: token, info: info, lists: lists}, nil
 }
 
 // prepareGit loads the key and makes the document that the gateway's load reads.
 // The caller clears the document and zeroes the keys, on every path.
-func prepareGit(ctx context.Context, cfg *config.Config, token string) ([]byte, gitKeys, error) {
+func prepareGit(ctx context.Context, cfg *config.Config, token string, lists *blocklist.Ref) ([]byte, gitKeys, error) {
 	g := cfg.Git
 	keys, err := loadGitKeys(ctx, cfg)
 	if err != nil {
@@ -433,6 +440,7 @@ func prepareGit(ctx context.Context, cfg *config.Config, token string) ([]byte, 
 		Sign:    g.SignOn(),
 		Email:   g.Email,
 		Hosts:   gitHosts(g),
+		Lists:   lists,
 	}, keys.auth.PrivatePEM(), signPEM)
 	if err != nil {
 		keys.zero()
@@ -515,6 +523,12 @@ func runWithGit(ctx context.Context, stop context.CancelFunc, rt docker.Runtime,
 
 	for _, line := range gitLaunchLines(cfg, gl.info) {
 		fmt.Fprintln(os.Stderr, line)
+	}
+	for _, line := range gl.lists.lines(cfg) {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	if gl.lists != nil && gl.lists.stale != "" {
+		fmt.Fprintln(os.Stderr, "Warning:", gl.lists.stale)
 	}
 	if gl.info.FirstLaunch {
 		markGitKeyNoted(projectPath, gl.info.Fingerprint)

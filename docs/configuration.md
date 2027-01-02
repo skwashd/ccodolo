@@ -121,6 +121,7 @@ and names the file.
 | `push`, `fetch`, `public` (in a host) | The project value replaces the global one for that host. It is not a union, unlike `ports` and `mcp`. A repository that is still wanted has to be listed again. `push = []` means none. |
 | `unknown`, `purpose`, `proxy_image`, `allow_runtime_socket`, `enabled` (in `[network]`) | Project overrides global. `enabled = false` in a project turns a global `[network]` off. See [Network Controls](network.md). |
 | `allow`, `tcp`, `deny` (in `[network]`) | Union, global entries first. `deny` always wins, whichever file it is in. |
+| `blocklists` (in `[network]`) | Union, global entries first. A project cannot remove a global list: the merge only adds, which is the safe side. |
 | `credentials` (in `[network]`) | By name. The project's hosts for a name replace the global ones. |
 | `url`, `threshold` (in `[network.judge]`) | Project overrides global, each on its own. |
 

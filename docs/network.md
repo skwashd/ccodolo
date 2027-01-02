@@ -1,3 +1,4 @@
+| `blocklists` | HTTPS URLs of lists of bad sites and repositories. **It does not turn `[network]` on.** See [Bad Site and Repository Lists](#bad-site-and-repository-lists). |
 # Network Controls
 
 > **Experimental, on Docker only, and no one has run a launch yet.** With `[network]` on
@@ -144,6 +145,7 @@ everything is allowed, and that a budget is the only limit on how much text the 
 policy and of the proxy follow. With `[network.credentials]`, a line says which names are placeholders and for which hosts. With
 or without it, a line says whether the agent's own provider is pinned. A classic GitHub token and a value that is too short get a warning,
 and a line counts the values from `passthrough_vars` and `[secrets]` that the proxy looks for.
+With `blocklists`, lines say how many lists, hosts, URLs and repositories were loaded and their version, whether they are for the web and Git or for Git alone, which repositories in `fetch` or `push` are on a list, and a warning when an earlier copy was used because a fetch failed.
 
 ## Turning It On
 
@@ -178,7 +180,7 @@ enabled = false
 
 Any other `[network]` setting without an `unknown` in the merged config stops
 ccodolo with a message, so nobody thinks they are limited when they are not. The
-exception is `proxy_image`, which turns nothing on. A company can set it once in the
+exceptions are `proxy_image`, which turns nothing on, and `blocklists`, which applies to Git alone when `[network]` is off. A company can set `proxy_image` once in the
 global file without limiting any project.
 
 ```toml
@@ -512,6 +514,167 @@ login of any of the six agents.
 `git clone`, `git push` and `gh pr view` were tested with a real git against a test server that speaks enough of smart HTTP, and not against GitHub: see
 [What Was Tested](#what-was-tested).
 
+## Bad Site and Repository Lists
+
+`blocklists` names lists of known bad sites and repositories. Nothing on them is reached, even a host that you put in `allow`.
+
+```toml
+[network]
+unknown = "deny"
+blocklists = ["https://lists.example.com/domains.txt", "https://lists.example.com/urls.txt"]
+```
+
+ccodolo ships no list. You choose them, and [Lists You Could Use](#lists-you-could-use) says which ones were looked at and
+what their licences are. A list is a cheap extra check and not a control to rely on: a new attacker domain is on no list,
+and the check is only as good as the list.
+
+**It does not turn `[network]` on.** `blocklists` is not one of the settings that stop a launch for lacking `unknown`.
+
+| `[network]` | `[git]` | What `blocklists` does |
+|-------------|---------|------------------------|
+| on | either | The proxy refuses listed hosts, URLs and repositories before `allow`. With `[git]` on, the git gateway refuses a listed repository over SSH as well. |
+| off | on | Git alone. A listed repository is refused over SSH, and the launch says so. The web is not limited, and a long session keeps the copy it started with, because only the proxy fetches again. |
+| off | off | Nothing is fetched and nothing is limited. The launch prints a note, so you do not think you are protected. |
+
+### Where It Sits
+
+After `deny` and before `git` and `allow`, so a preset or an entry in `allow` does not go round a list. It comes before
+`unknown`, so a host that is on a list is refused with `listed_site` and the judge is never asked.
+
+The agent's own provider hosts are not asked. A host of the rule with the reason `agent`, such as `api.anthropic.com`,
+passes even if a list names it, because a bad list must not be able to end every session. A host that you also put in
+`allow` is still the agent's. The same holds for an entry that names a URL on one of those hosts.
+
+### What a List May Hold
+
+The format is found from the content, never from the name or the content type. The format of a list is that of its first
+line of data, and every other line has to be the same.
+
+| Format | A line is |
+|--------|-----------|
+| Hosts file | `0.0.0.0` or `127.0.0.1` (or `::` or `::1`), then one or more names. The machine's own names (`localhost`, `broadcasthost`, `ip6-loopback` and the like) are skipped, and so are lines such as `255.255.255.255 broadcasthost` that give the machine's names an address. |
+| Domains | One name, with a dot. `*.example.com` is read as `example.com`. |
+| URLs | One URL. `https://` and `http://` are the only schemes. A line with no scheme, such as `github.com/acme/bad.git`, is read as `https`. |
+
+A blank line, a line that starts with `#` and a `#` after a space or tab are skipped. A byte order mark at the start is ignored.
+
+A list that is none of these **stops the launch**. There is no tolerance: one line that fits no format, a line over 8192
+bytes, a byte that is not printable ASCII, a name with no dot (which would cover a whole top level domain), an IP address where a
+domain should be, a user name or password in a URL, or a list with no entries refuses the list. A page of HTML is refused
+on its first line. The message gives the line number and a fixed reason and never repeats the line. Adblock rules
+(`||example.com^`), regular expressions and CIDR ranges are not supported.
+
+A list may be up to 50 MiB, and all the lists of a launch together up to 1,000,000 entries, counted as they are read. The launch stops at the list that goes over, and names it: it does not read the rest. Real lists are far smaller: one
+list of 86,000 names read in 21 ms, and one of 239,000 in 49 ms (see [What Was Tested](#what-was-tested)).
+
+### What Matches
+
+- **A domain or a hosts entry matches the name and everything below it.** `example.com` covers `example.com` and
+  `sub.example.com`, and not `notexample.com`, `example.com.evil.test` or `example.co`. A hosts file means one name for a line, and
+  this widens it: a bad domain's subdomains are bad too.
+- **A URL entry matches the whole URL.** The key is the host, the port, the path and the query. A URL entry never turns into its
+  host, because malware is often hosted on a site that is otherwise fine. These steps make both sides the same:
+  - The scheme is not part of the match. A file that is served over `http` is served over `https`, so both are the same URL.
+  - The default port (80, 443) is dropped, and any other port is kept.
+  - The host is lower case with no trailing dot. The fragment is dropped.
+  - An empty path is `/`. The path keeps its case, and `/a` and `/a/` differ.
+  - The escape of an unreserved character (`%61` for `a`) is decoded, the hex digits of any other escape are made upper case, and
+    `%2F` stays an escape and is not a `/`.
+  - The query is kept as written, and the order of its parameters matters. A request with `?` and nothing after it matches the entry with none.
+  - A request is also tried in each form that a server might read its path as, with the query as it was written: dot segments (`/a/x/../b` is `/a/b`, and so is `/a/x/%2e%2e/b`), a run of slashes as one, a backslash as a slash, and an escape decoded (`%2F`, `%5C`, `%2e`, in either case, and an escape that was escaped again, up to three times). `curl --path-as-is` does not get round an entry.
+  - Not caught, because they name another URL: the query in another order, a part of the query, another query, another port, another case in the path, a longer or a shorter path, and a listed path that ends in `/` when the request does not (`/dir/` is listed and `/dir` is not). The opposite is caught: a request that ends in `/` is also tried without it, so `/a.exe/` is `/a.exe`. A server that treats those as the same file is not covered, and a list is a cheap check and not a control to rely on.
+- **Near misses pass.** Another file at the same host, a longer or shorter path, another case in the path, the query in
+  another order, a part of the query, and another port are all different URLs.
+
+### Repositories
+
+A list is how you stop `public = true` from fetching a known bad repository. **No maintained list of bad repositories was found** that ccodolo
+can read: see [Lists You Could Use](#lists-you-could-use). `public = true` is not protected by one, and ccodolo does not suggest that it is.
+A repository is refused if a list names it, and your own `fetch` and `push` entries are not a way round.
+
+An entry that is exactly a repository refuses the whole repository, for Git over SSH, Git over HTTPS and the web. A listed repository
+that is also in `fetch` or `push` is refused, and the launch says so. An entry for one file or one release of a repository refuses that URL only, and
+the repository itself still works. Whether an entry is exactly a repository depends on the host:
+
+| Host | An entry is exactly a repository when |
+|------|---------------------------------------|
+| `github.com`, `codeberg.org`, `bitbucket.org` and any host in `[[git.hosts]]` | It has two path segments, `owner/repository`, with an optional `.git` or `/` at the end. `github.com/acme/bad` is. `github.com/acme/bad/releases/tag/v1` is not. |
+| `gitlab.com` | It has two or more segments and none is `-`. GitLab puts `/-/` in the URL of a file or a release, and what comes before it is the project. A group can have more levels, so `gitlab.com/a/b/c` may be a project or a group, and the URL cannot say which. It is taken as a repository, so a group that a list names is refused as a whole. |
+| Any other host | Never. The entry is a URL only. |
+
+Because the rule reads the shape of the path, `github.com/acme/mal.exe` is the repository `acme/mal.exe`. A file at the top level of a host with
+no owner is not a repository.
+
+The match is by name, in the way `[git]` compares names: case does not matter on the four known forges, and does on a host of your own.
+**A repository that was renamed is not found by its old name.** A list that names the old name does not stop the new one, and a list that names the new one
+does not stop the old name, which the forge redirects.
+
+On the web, the repository check also covers the files of a repository that GitHub serves from other hosts: `raw.githubusercontent.com/owner/repository/...`,
+`codeload.github.com/owner/repository/...` and `api.github.com/repos/owner/repository/...`. Percent escapes, dot segments and backslashes are resolved in the ways
+that a forge might read them, as the Git over HTTPS rules do.
+
+The entries that name a part of a repository on a git host, which are not applied to Git, are listed in the log of the proxy at launch, one line
+each (up to 20). The launch prints how many there are.
+
+### Fetching and Refreshing
+
+ccodolo fetches the lists on the host at launch, with the host's own network, and parses them once. Each sidecar gets the same parsed copy, as a file in the
+project's `sidecar/cache` directory, and the load document says which file and which version. A sidecar refuses a load whose file is missing, whose name has
+a path in it, or whose version is not the one the launch sent. So the proxy and the gateway start with exactly one copy, and the lists have one version:
+the first 16 hex digits of a SHA-256 over the sorted hosts and URLs, the same whatever order the lists were named in.
+
+- **HTTPS only.** An `http` entry is refused when the config loads. A redirect may go to another host, but never to plain HTTP, and at most 5 are followed.
+- **No credential.** No header, no cookie, and a user name, a query or a fragment in the entry is refused, because a key could be in any of them. A list
+  that needs a key cannot be used. abuse.ch's feeds, for one, now need a key in the URL.
+- **50 MiB at most, enforced while it is read.** A server that never stops is cut off at the limit, and the body that is past it is never held. A list that is
+  compressed is limited after it is unpacked. The whole fetch has 2 minutes.
+- **A failed first fetch stops the launch.** If a list cannot be fetched or read and there is no earlier copy of these lists, nothing starts, because a list that cannot be
+  read is not one with nothing on it. If there is an earlier copy, the launch uses it and prints a warning that says so, with its version and when it was kept. A copy is
+  only used for the same set of lists: change `blocklists` and the old copy is no use.
+- **The proxy fetches again each day, and keeps the last good copy.** It does this from its own container, straight to the list's server, and never through its own
+  decision service, so a list that names its own server cannot stop its own refresh. A refresh that fails is a line in the log and changes nothing: the lists it had stay.
+  A refresh that gives the same version changes nothing. The git gateway does not fetch again and keeps the copy it started with, so in a long session with both, the version in
+  a refusal tells you which copy refused it.
+- **The cache directory.** `sidecar/cache` holds nothing but copies of lists. The proxy has it as a writable mount, because it keeps the refreshed copy there, and
+  the gateway has it read only. The gateway streams the copy and keeps only the repositories, because it has 128 MiB: with 500,000 hosts and 100,000 URLs it holds a few MiB, and the version it logs is that of the whole copy. The agent never has it: a `[[volumes]]` entry that contains it, is inside it or links to it stops the launch, as it does for the log. The three
+  newest copies of each set of lists are kept, and the copy of the latest good fetch is never removed. A small record, written by rename, says which copy that is and when it was fetched, so a list that serves A, then B, then A again falls back to A, whatever the times of the files. A copy that is there but does not verify is written again at the next fetch.
+
+### What You See
+
+The launch prints how many lists, hosts, URLs and repositories there are, and the version. It says when `[network]` is off and the lists are for Git alone, which repositories in `fetch` or `push`
+are on a list, how many entries apply to the web only, and a warning when it used an earlier copy. A refusal by a list is `listed_site` for a host or a URL and `listed_repository` for a repository, and its text tells
+the agent to do nothing else. It has no `ccodolo net allow` line, because allowing the host would not help. To use a host that a list names, take the list off.
+
+The log line of a list refusal has `"lists":"<version>"`, from the proxy or the gateway alike. `ccodolo net status` shows the version that each running proxy has loaded. The proxy also writes the version and the counts
+when it loads and when it refreshes.
+
+### Lists You Could Use
+
+These were fetched and read on the day this was written, and the licence and the key are as each project says on its own page. Check them again before you rely on them, and read the
+licence yourself: some do not allow commercial use, and ccodolo does not decide that for you. ccodolo does not host or check any of them.
+
+| List | Format | Licence | Key |
+|------|--------|---------|-----|
+| [StevenBlack/hosts](https://github.com/StevenBlack/hosts), `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | Hosts file, about 86,000 names (ads, trackers and malware) | MIT | No |
+| [HaGeZi DNS blocklists](https://github.com/hagezi/dns-blocklists), the `wildcard/*-onlydomains.txt` files such as `.../main/wildcard/pro-onlydomains.txt` | Domains, about 239,000 names in the Pro list | GPL 3.0 | No |
+| [Phishing Army](https://phishing.army/), `https://phishing.army/download/phishing_army_blocklist.txt` | Domains, about 147,000 | The file says free for personal and individual use, and data from one source from 1 January 2027 is CC BY NC 4.0 | No |
+| [malware-filter urlhaus-filter](https://gitlab.com/malware-filter/urlhaus-filter), `https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt` | Hosts file, about 3,000 names of sites that serve malware. The project's `urlhaus-filter-online.txt` is an adblock list and is refused. | CC0 and MIT, from its own page. The data is URLhaus's, which is CC0 | No |
+| [OpenPhish Community Feed](https://openphish.com/phishing_feeds.html), `https://openphish.com/feed.txt` | URLs, a few hundred | Its terms allow academic, independent or personal research, and not the security operations of an organisation | No |
+| [abuse.ch URLhaus](https://urlhaus.abuse.ch/api/) | URLs | CC0 | **Yes.** The key goes in the URL, and ccodolo sends no credential, so it cannot be used. |
+
+The sizes are from the day each was read. ccodolo's reader read the first five without error. It was not run on the abuse.ch feed, which needs a key.
+
+**Lists of bad repositories.** I looked for a maintained list of bad repositories and found none that ccodolo can read.
+
+- The [OpenSSF malicious-packages](https://github.com/ossf/malicious-packages) repository (Apache 2.0) holds one OSV JSON report for each malicious package, in
+  directories for each ecosystem. It has a `git` ecosystem, which held one report when it was read, and a `go` one, whose module paths can be `github.com/...`. It is thousands of small files, not a list.
+- The [GitHub Advisory Database](https://github.com/github/advisory-database) (CC BY 4.0) has advisories of the type malware. The ones read were for `npm`, `pip` and `rubygems` packages and
+  a few Go modules. They are JSON through an API, and not a list of repositories.
+- The URLhaus feed holds URLs of files, some on GitHub, but needs a key.
+
+So `public = true` is **not** protected by a list of bad repositories. A repository that is public and bad is fetched. What `blocklists` gives you is the repositories that your own
+list names.
+
 ## The Judge
 
 `unknown = "judge"` sends each unknown request to an endpoint that you run. It needs a
@@ -559,15 +722,16 @@ it. A request that no check names is refused.
 5. **Known secrets.** A request that carries a secret where it does not belong, or a credential that is not yours to a host that
    has one. See [Credentials](#credentials).
 6. **`deny`.**
-7. **Git over HTTPS.** See below.
-8. **A large body.** See below.
-9. **`allow`**, the hosts of the agent and the hosts of `mcp` servers.
-10. **`unknown`.** `deny` refuses. `allow` lets the request through on ports 443 and 80, after the budget.
+7. **Bad site and repository lists.** A host, a URL or a repository on a list is refused, even in `allow`, but not the agent's own provider hosts. It comes before the budget, so a host that a list refuses is never counted. See [Bad Site and Repository Lists](#bad-site-and-repository-lists).
+8. **Git over HTTPS.** See below.
+9. **A large body.** See below.
+10. **`allow`**, the hosts of the agent and the hosts of `mcp` servers.
+11. **`unknown`.** `deny` refuses. `allow` lets the request through on ports 443 and 80, after the budget.
    `judge` goes on to the budget and then the judge, which is not built, so for now it refuses with the code
    `judge_unavailable` and never allows.
-11. **The budget**, for `judge` and `allow`. See [Budgets for Unknown Hosts](#budgets-for-unknown-hosts).
+12. **The budget**, for `judge` and `allow`. See [Budgets for Unknown Hosts](#budgets-for-unknown-hosts).
 
-The bad site lists and the judge are not built. The method does not decide anything: a `GET` with a token in its URL leaks as
+The judge is not built. The method does not decide anything: a `GET` with a token in its URL leaks as
 well as a `POST`. A redirect is a new request to a new host, and is decided again.
 
 ### Large Bodies
@@ -621,7 +785,7 @@ Ask the user to run: ccodolo net allow --project triage example.com
 ```
 
 The second line is there only when adding the host to `allow` would let the request pass. It is
-not there for a `deny` rule, an IP address, DNS over HTTPS, a port that is never allowed, a Git
+not there for a `deny` rule, a host or repository on a list, an IP address, DNS over HTTPS, a port that is never allowed, a Git
 repository, a body that was cut, a placeholder or a credential that is not yours. It is there for `secret_host`. The text never repeats anything from the request except the
 host name that was checked. The name of a variable is in the log, and in the text of `secret_host` only. A value is in neither.
 
@@ -629,8 +793,11 @@ host name that was checked. The name of a variable is in the log, and in the tex
 |------|-----|
 | `not_allowed` | No rule names the host, and `unknown` is `deny` |
 | `judge_unavailable` | No rule names the host, and `unknown` is `judge`, which is not built |
+| `stream_uncounted` | A protocol upgrade (a WebSocket) or a `CONNECT` to a host that no rule names: what follows the first request cannot be counted. Adding the host to `allow` lets it pass |
+| `headers_excess` | More than 64 header lines, or 16 KB of headers, in a request to a host that no rule names |
 | `budget_spent` | A host that no rule names has used up its share of what the agent may send. The text says which budget, and ends with the line for `ccodolo net allow` |
 | `denied` | An entry of `deny` names it |
+| `listed_site`, `listed_repository` | A host or a URL on a list (`listed_site`), or a repository on a list (`listed_repository`). Nothing allows it: see [Bad Site and Repository Lists](#bad-site-and-repository-lists). |
 | `bad_request`, `host_mismatch` | The request could not be read, or names more than one host |
 | `port`, `plain_http` | Port 22, or plain HTTP with more than a bare `GET` or `HEAD`, or to port 443 |
 | `ip_address`, `dns_over_https` | An address, or DNS over HTTPS |
@@ -670,17 +837,24 @@ user to run: `ccodolo net allow --project <project> <host>`. That host then goes
 
 The text that the agent wrote, by its length in bytes as it was sent:
 
-- The path and the query of the request line, as written, with every escape counted as the three bytes that it is. A
-  link written in full loses its scheme and host here.
+- The path and the query of the request line, byte for byte as written, with every escape counted as the three bytes that it is.
+  Only a target that starts with `http://` or `https://` in lower case (a request to a proxy, in absolute form) loses its scheme and
+  host, and the host is charged when it is not spelled as the `Host` header is. A `://` anywhere else is just text: it
+  does not end anything. Every request costs at least one byte.
 - The body. A body that was cut, or that could not be read, counts at the larger of what the proxy saw and the length
   that the request declared. A compressed body counts at its packed length, because no more can be in it. (A request to
   a host that is not in `allow` with a cut or unreadable body is refused before it gets to the budget.)
 - The labels of the host name to the left of its registered domain. A lookup of `<data>.evil.test` carries the data in
   the name, so `<data>` counts on each request. A `CONNECT` that is the only request there is counts the same. When the proxy decides
   the request inside the tunnel, the `CONNECT` is free and the request inside pays.
-- The method, when it is not one of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`.
+- The method, when it is not spelled exactly as one of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`. `get` is not.
 - Every header that is not a standard one, by the length of its name and each value. `Cookie`, `Authorization` and
   `Proxy-Authorization` are not standard here and count in full, every time, even when the value repeats.
+- The `Host` header, the TLS server name and the tunnel target, in full, when one is not spelled exactly as the host is. The case of each
+  letter and a trailing dot are bits, and a client does not send them.
+- `Content-Length`, when it is not the plain decimal number (leading zeros are bits) and for any second line of it.
+- A body sent in chunks with no length counts at what was read, which is all of it unless it was cut, and a cut body to a host that
+  no rule names is refused.
 
 **The standard headers** are the request fields that a normal client sends, compared in lower case: `accept`,
 `accept-charset`, `accept-encoding`, `accept-language`, `cache-control`, `connection`, `content-encoding`,
@@ -689,13 +863,44 @@ The text that the agent wrote, by its length in bytes as it was sent:
 `upgrade-insecure-requests`, `user-agent`, `sec-fetch-dest`, `sec-fetch-mode`, `sec-fetch-site`, `sec-fetch-user`,
 `sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform`. They come from the IANA registry of HTTP field names, which
 holds the request fields of RFC 9110, RFC 9111 and RFC 9112, and from the Fetch Metadata and client hint fields
-that browser style clients send. `host` is checked to be the host of the request, and `content-length` is the length of the
-body, so neither is counted as a header.
+that browser style clients send.
 
-A standard header is not free. A client sends the same `User-Agent` and `Accept` on every request, so a value costs its
-length the first time the session sends it under that name, and nothing after that. A value that the agent made up for a
-request is new each time, and costs its whole length. A fixed cap for each header would have left that many free bytes in every
-request, which is a way out with no end.
+**A standard header is free only in the shape that a normal client sends it:** one line for the name, with the same value as the last
+request that was let through to the same registered domain. A client sends the same `User-Agent` and `Accept` on every request, so
+that costs nothing after the first. Anything else is charged:
+
+| What the agent does | What it costs |
+|---------------------|---------------|
+| The first value of a name to a domain, or a value that is not the last one | The whole value each time it changes, and at least one byte. Changing back costs again. |
+| A second line of the same name in one request | The whole line, every time |
+| A header that was in the last request and is not in this one | One byte |
+| A header that is back after it went away | Its value, as a new one |
+| A method that is not the last one | One byte |
+| A header that is not standard | Its name and value, every time |
+
+A free allowance for each header, or "free once it has been paid for", would leave a channel with no end: two bytes paid once buy a
+stream of `Accept: 0` and `Accept: 1`, or thousands of lines in one request. A refused request does not change what the last
+request was.
+
+A request to a host that no rule names with more than 64 header lines, or more than 16 KB of header names and values, is refused
+outright with the code `headers_excess`. No normal client sends that, and a count of lines is something to send.
+
+### What Is Refused Outright
+
+Some requests turn one decided request into a stream, and what is sent on a stream afterwards is not seen, so it cannot be counted. To a
+host that no rule names they are refused with the code `stream_uncounted`, before the budget, with a message that says so and that the
+host can go in `allow` if it is wanted (`ccodolo net allow`):
+
+- A request that announces trailers (a `Trailer` header), because they come after the body and are not shown to the service.
+- A request for a protocol upgrade: an `Upgrade` header, `Connection: upgrade`, and the HTTP/2 form of a WebSocket, which iron-proxy's
+  server gives with a `:protocol` header. A WebSocket to a host in `allow` still works, and only its opening request is checked, as
+  before.
+- A `CONNECT`, unless the proxy decides the requests inside the tunnel. This version never does: iron-proxy sees a `CONNECT` on its
+  front as a request and sends it to the server, and no tunnel is made. It is refused anyway, so that no later version of iron-proxy
+  turns it into one for a host nobody named.
+
+Both are tested against the real iron-proxy, except the HTTP/2 form, which the Go test client cannot send: that rests on the pseudo header
+check and a unit test.
 
 ### Which Hosts Share a Budget
 
@@ -740,6 +945,15 @@ are to be set from that, with a margin, and then this section stops calling them
 - **It does not stop a slow leak into a host in `allow`.** It is for what no rule names.
 - **It is a ceiling and not a detector.** 8 KB to each of many domains, up to 64 KB, can still leave. The judge, when it is built, is for the rest.
 - **It does not look at responses.** An agent can send nothing and read a lot.
+- **It does not count a stream, so it refuses one.** See [What Is Refused Outright](#what-is-refused-outright). A host in `allow` is not counted at all.
+- **What the agent can still send for nothing.** A change to the standard headers or the method costs at least one byte for each bit that it
+  carries, which is the rate of plain text or worse, so none of that is free. What costs nothing is the *when* and the *how many* of
+  requests, the HTTP version and the connection they use, and the order of the headers. The order is not in what the decision service is
+  given (a map), and iron-proxy writes headers from a map, so it is not the agent's to choose. If it were, the most that n headers carry is
+  log2(n!) bits a request: 123 bits for all 33 standard names. Each request costs at least one byte, so at most 65,536 requests fit in
+  the 64 KB of a session. The gaps between them carry whatever the agent can time, which this does not count. That is a slow channel that
+  needs the other side to read a clock, and the budget does not close it. The fields of the TLS handshake and of the HTTP/2 frames are not shown to the service either, and are not counted.
+- **What streams without ending is not verified.** A request body that never ends, such as a streaming gRPC call, is read by iron-proxy up to its limit and a body that reaches it is refused to a host that no rule names. How iron-proxy behaves while it waits was not tested.
 
 ## The Hosts of the Agent
 
@@ -865,11 +1079,13 @@ budget shows counts only. The leak set has cases for many subdomains of one doma
 a header, a retry, and 50 requests at once, with the number that must pass worked out by hand and checked against the code. `FuzzDecide` ran for 20
 seconds with a budget. The real iron-proxy was run as a process (`scripts/verify.sh proxy`): a refusal for the budget reaches the client as a 403 with the
 header and the text, another domain has a budget of its own, a reload that changes something else keeps the count, a reload that puts the host in `allow`
-lets the request through to the server, and taking it out again starts it fresh. **The normal set is a stand in.** No agent session was recorded. It is
+lets the request through to the server, and taking it out again starts it fresh. A WebSocket to a host that no rule names is refused before the upgrade and one to a host in `allow` still opens, a `CONNECT` to an unknown host is refused, and a chunked body of 9000 bytes is counted from what iron-proxy gave the service, all against the real iron-proxy. The cost of a target (a `://` inside it, an absolute form, a fragment) has a property test that it is never less than the path and query, the standard header shapes are tested one by one (a stream of `Accept: 0` and `Accept: 1`, many lines, one value to two domains, 500 repeats), and the leak set has a case for each. The HTTP/2 form of a WebSocket (`:protocol`) is checked by a unit test and a leak case only, because the Go test client cannot send one. **The normal set is a stand in.** No agent session was recorded. It is
 requests that `curl` and `git` made to public documentation pages and a public repository on the machine that wrote the tests, with only the method, path,
 query, header names, a few harmless header values and sizes kept (`scripts/recordnormal`), and every request in it must pass. It shows that ordinary
 reading is nowhere near the size of the budget. It does not show what an agent session sends, so the 8 KB and the 64 KB are still provisional. The race detector was not run, because
 it needs a C compiler that the machine did not have. The budget has not run in a container.
+
+The bad site and repository lists were tested without a container, and not against any real list server. Each of the three formats, a broken list, one with one bad line, a page of HTML, a list over the limit (read from a server that never ends, and stopped at the limit while it was read), a failed first fetch with no copy and a failed refresh with one, a redirect to plain HTTP, and a server that sees no credential were tested with a Go TLS server. The host and URL matching, the near misses, the repository rules for each known forge, and the leak set (a listed URL at a host in `allow`, a listed repository with `public = true`, in `fetch` and in `push`, the agent's own host, and one bad file that does not block its repository) were tested through `netpolicy.Decide`. The proxy was run against the real iron-proxy (`scripts/verify.sh proxy`): a listed URL refused at a host in `allow`, a reload that keeps the lists, a refresh that takes effect and one that fails and keeps them, and a list that names its own server. The gateway was run with real git against a test forge: a listed repository in `push`, in `fetch` and by `public` is refused over SSH, and another is fetched. Real lists were read once, by hand, and are not part of the tests. With 500,000 hosts and 100,000 URLs, one machine (Linux, arm64) held the set in about 30 MiB of heap beside the parsed lists, read the copy from disk in about 110 ms, and answered a host in about 20 ns and a URL in about 30 to 50 ns, and a request to a forge with listed repositories in under 300 ns. Not tested: the cache mount in a real container, the refresh inside the proxy container, and a fetch from a real list server.
 
 Not tested, because it needs Docker, a Mac or a person: **every real container, a real GitHub token and `gh`.** That is the isolated network on any of
 the runtimes above, the sysctl that lets the proxy and the holder open ports below 1024 as a user that is not root,
@@ -899,6 +1115,7 @@ A line has the time, the session, the policy (see below), whether the request wa
 part or not at all, the action (`http`, `tcp`, `git-fetch`, `git-push` or `sign`), the host, the port, the
 method, the path, the decision, the reason code, and the bytes the agent sent. A line of the kind `budget` is
 different: it has a registered domain and the counts of the [budget](#setting-the-sizes), and nothing that the agent wrote.
+A refusal by a bad site or repository list also has `lists`, the version of the lists that refused it.
 
 - **Inspected in full, in part or not at all.** `full` is a request that the decision service read.
   `part` is one whose body may have been cut. `none` is a `tcp` connection, which nothing reads.
@@ -994,5 +1211,5 @@ a log is full.
 
 ## Not in This Version
 
-The bad site lists and the judge are not built.
+The judge is not built.
 A launch with `unknown = "judge"` stops until they are, and so does a launch on Apple's runtime until the checks above have run.

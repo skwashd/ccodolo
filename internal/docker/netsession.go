@@ -36,6 +36,10 @@ type NetSessionSpec struct {
 	// LogDir is the project's sidecar/logs directory, which the proxy and the
 	// gateway write their logs to. It is the only mount of either.
 	LogDir string
+	// CacheDir is the project's sidecar/cache directory. The proxy has it writable, because
+	// it refreshes the bad site and repository lists, and the gateway has it read only. It
+	// holds nothing but copies of lists. Empty means no lists: no extra argument or mount.
+	CacheDir string
 	// TCPIPs are the IP addresses among the tcp entries: the agent's subnet
 	// is chosen so that none is in it.
 	TCPIPs []netip.Addr
@@ -211,6 +215,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		Sysctls: []string{unprivilegedPortSysctl},
 		Publish: publishArgs(spec.Ports),
 	}
+	proxySpec.addLists(spec.CacheDir)
 	if err := b.StartSidecar(ctx, proxySpec); err != nil {
 		return fail(fmt.Errorf("starting the proxy: %w", err))
 	}
@@ -233,7 +238,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 	// 4. The gateway: on the outside network, to reach the forge, and on the
 	// inside network, so that the agent can reach it.
 	if s.Gateway != "" {
-		if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Project, spec.GatewayImage, s.Outside, spec.LogDir)); err != nil {
+		if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Project, spec.GatewayImage, s.Outside, spec.LogDir, spec.CacheDir)); err != nil {
 			return fail(fmt.Errorf("starting the git gateway: %w", err))
 		}
 		if _, err := b.call(ctx, networkConnectArgs(s.Inside, s.Gateway, addrs.Gateway.String()), nil); err != nil {
@@ -456,4 +461,14 @@ func (s *NetSession) RunExtras(token string) *RunExtras {
 		x.Secrets = []secrets.Var{{Name: GitSessionVar, Value: token}}
 	}
 	return x
+}
+
+// addLists gives the proxy the project's sidecar/cache directory, writable, and tells it
+// where it is. With no directory it changes nothing.
+func (s *SidecarSpec) addLists(cacheDir string) {
+	if cacheDir == "" {
+		return
+	}
+	s.Args = append(s.Args, "-cache-dir", ListsCacheDir)
+	s.Mounts = append(s.Mounts, SidecarMount{Host: cacheDir, Container: ListsCacheDir})
 }

@@ -68,7 +68,7 @@ func TestBudgetCharge(t *testing.T) {
 			t.Fatalf("request refused: %+v", d)
 		}
 		_, ch := budgetCharge(c)
-		return ch.Fixed, ch.Novel
+		return ch.Fixed, ch.Std
 	}
 	t.Run("path and query as written", func(t *testing.T) {
 		n, _ := cost(get("other.test", "/a%20b/c?x=1&y=%41", nil))
@@ -129,16 +129,17 @@ func TestBudgetCharge(t *testing.T) {
 	t.Run("a connect is free when the request inside is decided", func(t *testing.T) {
 		d := *st
 		d.DeferConnect = true
-		c := &Call{Req: Request{Method: "CONNECT", URL: "//data.evil.test:443", Host: "data.evil.test:443"}, State: &d}
-		if r := checkRequest(c); r != nil {
-			t.Fatal(r)
+		d.Budget = NewBudget(BudgetLimits{}, time.Time{})
+		r := Request{Method: "CONNECT", URL: "//data.evil.test:443", Host: "data.evil.test:443"}
+		if got := Decide(r, &d); !got.Allow {
+			t.Fatalf("%+v", got)
 		}
-		if _, ch := budgetCharge(c); ch.Fixed != 0 {
-			t.Fatalf("cost %d", ch.Fixed)
+		if s := d.Budget.Snapshot(); s.Total != 0 || s.Requests != 0 {
+			t.Fatalf("a deferred CONNECT was charged: %+v", s)
 		}
-		d.DeferConnect = false
-		if _, ch := budgetCharge(c); ch.Fixed != len("data") {
-			t.Fatalf("cost %d", ch.Fixed)
+		// Not deferred, it is a tunnel that nothing inside is decided for.
+		if got := Decide(r, st); got.Allow || got.Code != CodeStream {
+			t.Fatalf("%+v", got)
 		}
 	})
 }
@@ -173,34 +174,6 @@ func TestBudgetTakeIsAtomicAndNotGivenBack(t *testing.T) {
 	}
 	if len(s.Domains) != 2 {
 		t.Fatalf("a domain that was never paid for has an entry: %+v", s.Domains)
-	}
-}
-
-func TestBudgetStandardHeaderValueIsChargedOnce(t *testing.T) {
-	b := NewBudget(BudgetLimits{Domain: 1000, Total: 1000}, time.Time{})
-	ch := Charge{Novel: []NamedValue{{"user-agent", "curl/8.5.0"}}}
-	for i := 0; i < 5; i++ {
-		if ok, _ := b.Take("a.test", ch); !ok {
-			t.Fatal("refused")
-		}
-	}
-	if s := b.Snapshot(); s.Total != len("curl/8.5.0") {
-		t.Fatalf("total %d", s.Total)
-	}
-	// The same text under another name is another value.
-	if ok, _ := b.Take("a.test", Charge{Novel: []NamedValue{{"accept", "curl/8.5.0"}}}); !ok {
-		t.Fatal("refused")
-	}
-	if s := b.Snapshot(); s.Total != 2*len("curl/8.5.0") {
-		t.Fatalf("total %d", s.Total)
-	}
-	// A request that is refused does not make its values look as if they were paid for.
-	tight := NewBudget(BudgetLimits{Domain: 5, Total: 5}, time.Time{})
-	big := Charge{Novel: []NamedValue{{"user-agent", "0123456789"}}}
-	for i := 0; i < 3; i++ {
-		if ok, _ := tight.Take("a.test", big); ok {
-			t.Fatal("a refused value became free")
-		}
 	}
 }
 

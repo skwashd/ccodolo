@@ -27,6 +27,7 @@ ccodolo/
 │   ├── netlog.go                    # net log (refusals, --all, --follow) and net status
 │   ├── git.go                       # checkGitIdentityEnvironment and checkGitIdentityVars: the committer address checks
 │   ├── gitlaunch.go                 # The launch with [git] on: early checks (host keys, op:// build, reserved names), startGit (keys, session id and token, load document, StartGit), runWithGit (git settings, Apply, launch lines, run), the first launch marker, ensureSidecarDirs. Seams: gitBackend, gitKeyLoad, dockerRunWith, gitNow, gitRandom, gitContext
+│   ├── blocklists.go                # `[network] blocklists` on the host: prepareBlocklists (fetch, keep the copy in sidecar/cache, fall back to the last good one, stop with none), the launch lines, the repositories in fetch or push that a list names, the note when nothing would use the lists. Seam: blockFetcher
 │   ├── netlaunch.go                 # The launch with [network] on (Docker): reserved names, container ports, startNetwork (policy, the values of [network.credentials], CA, git key, the two load documents, StartNetwork), checkNetworkCredentialValues, runWithNetwork (files, launch lines, startAgent), networkLaunchLines. Shares gitlaunch.go's seams and startAgent
 │   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
 │   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime (appleNetworkVerified, one variable), unknown = "judge"
@@ -133,6 +134,7 @@ ccodolo/
 │   ├── gitgateway/                  # The git gateway: token line, SSH server, command parser (fuzzed), repository rules, upstream relay, public check, lifeline, log. known_hosts.txt holds the shipped forge keys and where each came from. sign.go: the ccodolo-sign command, ParseSignable (fuzzed) and the SSH signature. Tests use an in process forge and real git; sshsig_verify_test.go checks signatures without ssh-keygen
 │   ├── gitenv/                      # The git settings of [git] as GIT_CONFIG_* entries, one list with the covered file entries (Env), and the check for a committer address that signing would refuse
 │   ├── gitrules/                    # Standard library only: Access, KnownForge, NormalizeRepository, CheckRepository. internal/config and the gateway both call it
+│   ├── blocklist/                   # Bad site and repository lists, standard library and gitrules only. parse.go (the three formats, strict), url.go (the URL key, one rule for entries and requests), lists.go (Compile, the version, the cache file, Ref), set.go (the maps, domain and repository matching, RepositoryOf), fetch.go (HTTPS fetch with the cap while reading, Resolve, the last good copy). bench_test.go has the 500,000 host benchmark
 │   ├── decisiond/                   # The gRPC decision service for iron-proxy (task 10 imports it, ccodolo does not, so gRPC stays out of its binary). server.go holds the limits, the time limit and the refusal on any error. proto/ is iron-proxy's proto, byte for byte, with its commit, hash and licence. transformv1/ is generated: `go generate ./internal/decisiond`
 │   ├── gitwire/                     # Standard library only: the `load` document and reply, ports, the socket path, the token line format
 │   ├── proxywire/                   # The proxy sidecar's `load`, `reload` and `status` documents and replies, ports, paths. No gRPC: the host side builds them
@@ -154,8 +156,9 @@ ccodolo/
 │   │   ├── policy.go                # Input, Build, Policy (the JSON wire format), Denied, Allowed
 │   │   ├── decide.go                # Decide, Request, State, Decision, the reason codes and the ordered list of checks. Pure
 │   │   ├── decide_host.go           # The host and port a request reaches, and the check that the URL, Host, server name and tunnel target agree
-│   │   ├── decide_checks.go         # Port and protocol, addresses, DNS over HTTPS, deny, the body limit, allow, unknown, and the no op places for tasks 13, 16, 17 and 18
+│   │   ├── decide_checks.go         # Port and protocol, addresses, DNS over HTTPS, deny, the body limit, allow, unknown, and the no op places for tasks 17 and 18
 │   │   ├── decide_git.go            # Git over HTTPS against the repository rules, with gitrules
+│   │   ├── decide_lists.go          # checkLists: the bad site and repository lists, after deny. The agent's own hosts are skipped. pathVariants (decide_git.go) gives the forms of a path
 │   │   ├── decide_message.go        # The text of a refusal, the header and the status
 │   │   ├── leak_test.go             # Loads testdata/leak/*.json: the leak set, one table test. The format is in the comment at its top
 │   │   ├── decide_fuzz_test.go      # FuzzDecide against a simple oracle

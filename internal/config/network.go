@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/skwashd/ccodolo/internal/agent"
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
 
@@ -44,6 +45,11 @@ type NetworkConfig struct {
 	Credentials map[string][]string `toml:"credentials,omitempty"`
 
 	// Purpose says what the session is for. The judge needs it.
+	// Blocklists are HTTPS URLs of lists of bad sites and repositories. They do not
+	// turn the section on: with [network] off they apply to Git alone. See
+	// internal/blocklist for the formats.
+	Blocklists []string `toml:"blocklists,omitempty"`
+
 	Purpose string `toml:"purpose,omitempty"`
 
 	// ProxyImage names where the proxy sidecar image comes from. It does not
@@ -72,6 +78,15 @@ func (cfg *Config) NetworkEnabled() bool {
 // On is NetworkEnabled for the section. It is safe on a nil section.
 func (n *NetworkConfig) On() bool {
 	return n != nil && n.Unknown != "" && (n.Enabled == nil || *n.Enabled)
+}
+
+// BlocklistSources returns the lists in blocklists. It is safe on a nil section.
+// Having them does not turn [network] on: see the launch.
+func (n *NetworkConfig) BlocklistSources() []string {
+	if n == nil {
+		return nil
+	}
+	return slices.Clone(n.Blocklists)
 }
 
 // RuntimeSocketAllowed reports whether allow_runtime_socket is true.
@@ -132,6 +147,8 @@ type NetworkOrigins struct {
 	// Allow, TCP and Deny run parallel to the lists of the merged section. An
 	// entry that both files list is marked global.
 	Allow, TCP, Deny []StepOrigin
+	// Blocklists runs parallel to the merged blocklists.
+	Blocklists []StepOrigin
 	// Credentials is keyed by variable name.
 	Credentials map[string]StepOrigin
 	// RemovedCredentials holds the global hosts of each credential that the
@@ -172,6 +189,8 @@ func (cfg *Config) NetworkListOrigin(list string, i int) StepOrigin {
 		return listOrigin(cfg.NetworkOrigins.Allow, i)
 	case "tcp":
 		return listOrigin(cfg.NetworkOrigins.TCP, i)
+	case "blocklists":
+		return listOrigin(cfg.NetworkOrigins.Blocklists, i)
 	default:
 		return listOrigin(cfg.NetworkOrigins.Deny, i)
 	}
@@ -193,6 +212,14 @@ func (cfg *Config) NetworkCredentialOrigin(name string) StepOrigin {
 // written.
 func entryKey(list, s string) string {
 	switch list {
+	case "blocklists":
+		// The scheme and the host are not case sensitive, and the path and the query are: Bad.txt and
+		// bad.txt are two files, and a merge must not drop one for the other.
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			u.Scheme, u.Host = strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+			return u.String()
+		}
+		return s
 	case "tcp":
 		if e, err := netpolicy.ParseTCP(s); err == nil {
 			return e.String()
@@ -273,6 +300,7 @@ func mergeNetwork(global, project *Config) (*NetworkConfig, *NetworkOrigins) {
 	union("allow", &m.Allow, &o.Allow, g.Allow, p.Allow)
 	union("tcp", &m.TCP, &o.TCP, g.TCP, p.TCP)
 	union("deny", &m.Deny, &o.Deny, g.Deny, p.Deny)
+	union("blocklists", &m.Blocklists, &o.Blocklists, g.Blocklists, p.Blocklists)
 
 	if len(g.Credentials)+len(p.Credentials) > 0 {
 		m.Credentials = make(map[string][]string)
@@ -381,6 +409,14 @@ func validateNetwork(n *NetworkConfig) error {
 			if _, err := netpolicy.ParseCredentialHost(h); err != nil {
 				return fmt.Errorf("[network.credentials] %s: %w", name, err)
 			}
+		}
+	}
+	if len(n.Blocklists) > blocklist.MaxSources {
+		return fmt.Errorf("[network] blocklists names %d lists, and the most is %d", len(n.Blocklists), blocklist.MaxSources)
+	}
+	for i, s := range n.Blocklists {
+		if _, err := blocklist.ParseSource(s); err != nil {
+			return fmt.Errorf("invalid [network] blocklists entry %d: %w. The value is not shown", i+1, err)
 		}
 	}
 	if n.ProxyImage != "" && !validImageRef(n.ProxyImage) {
@@ -565,6 +601,8 @@ func validateNetworkMerged(cfg *Config) error {
 			{"credentials", len(n.Credentials) > 0},
 			{"purpose", n.Purpose != ""},
 			{"judge", n.Judge != nil},
+			// blocklists is not here, on purpose: it does not turn [network] on, so it needs no
+			// unknown. With [network] off it applies to Git alone.
 		} {
 			if f.set {
 				set = append(set, f.name)

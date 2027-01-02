@@ -265,6 +265,9 @@ func runNetStatus(ctx context.Context, w io.Writer, name string) error {
 			verdict = "differs from the saved rules: run `ccodolo net allow` or `net deny` again to send them, or start a new session"
 		}
 		_, _ = fmt.Fprintf(w, "Session %s: loaded %s, %s\n", s.ID, st.Policy, verdict)
+		if st.Lists != "" {
+			_, _ = fmt.Fprintf(w, "  Bad site lists: version %s. A refusal by a list carries it in the log.\n", logline.Clean(st.Lists, 40))
+		}
 		if st.Agent != "" && st.Agent != p.merged.Agent {
 			_, _ = fmt.Fprintf(w, "  It was started with --agent %s, so it is compared with the rules for that agent.\n", logline.Clean(st.Agent, 40))
 		}

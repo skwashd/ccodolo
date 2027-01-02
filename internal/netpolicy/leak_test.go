@@ -18,6 +18,13 @@ package netpolicy_test
 //	             "allow": true, "code": "allowed",
 //	             "not_fully_checked": true, "hint": true } ]
 //
+// Lists are defined once too, in a top level "lists" key, and a case names one in its state. Hosts
+// and URLs are as a list holds them (a URL is a key, as blocklist.NormalizeURL writes it), and
+// git_hosts are the hosts of [[git.hosts]] that the set reads repositories for:
+//
+//	"lists": { "<name>": { "hosts": [...], "urls": [...], "git_hosts": [...] } }
+//	"state": { "lists": "<name>" }
+//
 // Secrets are defined once too, in a top level "secrets" key of any file, and a
 // case names one in its state:
 //
@@ -57,7 +64,8 @@ package netpolicy_test
 //
 // "times" (default 1) sends the request that many times, one after the other, or all at
 // once with "concurrent". The text "{N}" in the url, host, sni, a header value or the
-// body becomes the number of the request in the step, from 0, so each can differ.
+// body becomes the number of the request in the step, from 0, so each can differ, and "{P}"
+// becomes that number modulo 2, for a value that alternates.
 // Without "passes" every request must be decided as "allow" and "code" say. With "passes"
 // exactly K of them must be allowed with "pass_code" (default "unknown_allowed"), and the
 // rest refused with "code". In order that is the first K. At once it is any K, which is
@@ -74,6 +82,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skwashd/ccodolo/internal/blocklist"
 	"github.com/skwashd/ccodolo/internal/gitrules"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
@@ -84,6 +93,7 @@ type leakPolicy struct {
 	Allow       []string            `json:"allow"`
 	TCP         []string            `json:"tcp"`
 	Deny        []string            `json:"deny"`
+	AgentHosts  []string            `json:"agent_hosts"`
 	Git         []struct {
 		Host   string   `json:"host"`
 		Port   int      `json:"port"`
@@ -121,6 +131,7 @@ type leakCase struct {
 			Domain int `json:"domain"`
 			Total  int `json:"total"`
 		} `json:"budget"`
+		Lists string `json:"lists"`
 	} `json:"state"`
 	Allow           bool   `json:"allow"`
 	Code            string `json:"code"`
@@ -146,11 +157,23 @@ type leakStep struct {
 	PassCode   string      `json:"pass_code"`
 }
 
+// leakLists is a set of lists, defined in a file and named by a case: the hosts, the URLs, and the
+// git hosts that the set is built for. A URL is as a list writes it.
+type leakLists struct {
+	Hosts    []string `json:"hosts"`
+	URLs     []string `json:"urls"`
+	GitHosts []string `json:"git_hosts"`
+}
+
 type leakFile struct {
 	Policies map[string]leakPolicy  `json:"policies"`
+	Lists    map[string]leakLists   `json:"lists"`
 	Secrets  map[string]leakSecrets `json:"secrets"`
 	Cases    []leakCase             `json:"cases"`
 }
+
+// leakListSets are the sets of lists that the files define, by name. loadLeakSet fills it.
+var leakListSets map[string]leakLists
 
 func loadLeakSet(t *testing.T) (map[string]*netpolicy.Policy, []leakCase, map[string]leakSecrets) {
 	t.Helper()
@@ -158,6 +181,7 @@ func loadLeakSet(t *testing.T) (map[string]*netpolicy.Policy, []leakCase, map[st
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no leak set files: %v", err)
 	}
+	leakListSets = map[string]leakLists{}
 	policies := map[string]*netpolicy.Policy{}
 	secretDefs := map[string]leakSecrets{}
 	var cases []leakCase
@@ -177,7 +201,7 @@ func loadLeakSet(t *testing.T) (map[string]*netpolicy.Policy, []leakCase, map[st
 			if policies[name] != nil {
 				t.Fatalf("%s: policy %q is defined twice", f, name)
 			}
-			in := netpolicy.Input{Agent: "claude", Unknown: lp.Unknown, Allow: lp.Allow, TCP: lp.TCP, Deny: lp.Deny, Credentials: lp.Credentials}
+			in := netpolicy.Input{Agent: "claude", Hosts: netpolicy.AgentHosts{Observed: true, Always: lp.AgentHosts}, Unknown: lp.Unknown, Allow: lp.Allow, TCP: lp.TCP, Deny: lp.Deny, Credentials: lp.Credentials}
 			for _, g := range lp.Git {
 				in.Git = append(in.Git, gitrules.Host{Name: g.Host, Port: g.Port, Push: g.Push, Fetch: g.Fetch, Public: g.Public})
 			}
@@ -186,6 +210,12 @@ func loadLeakSet(t *testing.T) (map[string]*netpolicy.Policy, []leakCase, map[st
 				t.Fatalf("%s: policy %q: %v", f, name, err)
 			}
 			policies[name] = &p
+		}
+		for name, ll := range lf.Lists {
+			if _, dup := leakListSets[name]; dup {
+				t.Fatalf("%s: lists %q is defined twice", f, name)
+			}
+			leakListSets[name] = ll
 		}
 		for name, ls := range lf.Secrets {
 			if _, dup := secretDefs[name]; dup {
@@ -254,6 +284,17 @@ func TestLeakSet(t *testing.T) {
 			}
 			st := &netpolicy.State{Policy: p, Project: "triage", BodyLimit: c.State.BodyLimit, DeferConnect: c.State.DeferConnect}
 			st.Budget = netpolicy.NewBudget(netpolicy.BudgetLimits{Domain: c.State.Budget.Domain, Total: c.State.Budget.Total}, time.Unix(0, 0))
+			if name := c.State.Lists; name != "" {
+				def, ok := leakListSets[name]
+				if !ok {
+					t.Fatalf("no lists %q", name)
+				}
+				l, err := blocklist.Compile(blocklist.Entries{Hosts: def.Hosts, URLs: def.URLs})
+				if err != nil {
+					t.Fatal(err)
+				}
+				st.Lists = blocklist.NewSet(l, def.GitHosts)
+			}
 			if len(c.Steps) > 0 {
 				runLeakSteps(t, c, st)
 				return
@@ -309,7 +350,9 @@ func TestLeakSet(t *testing.T) {
 
 // fill puts the number of the request in place of "{N}".
 func (r leakRequest) fill(n int) leakRequest {
-	f := func(s string) string { return strings.ReplaceAll(s, "{N}", strconv.Itoa(n)) }
+	f := func(s string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(s, "{N}", strconv.Itoa(n)), "{P}", strconv.Itoa(n%2))
+	}
 	r.URL, r.Host, r.SNI, r.Target, r.Body = f(r.URL), f(r.Host), f(r.SNI), f(r.Target), f(r.Body)
 	if r.Headers != nil {
 		h := make(map[string][]string, len(r.Headers))

@@ -283,7 +283,7 @@ func (m model) viewNet() string {
 
 // allowableCodes are the refusals that adding the host to allow would let
 // through, the ones whose message names `ccodolo net allow`.
-var allowableCodes = []string{string(netpolicy.CodeNotAllowed), string(netpolicy.CodeJudgeUnavailable), string(netpolicy.CodeBudget)}
+var allowableCodes = []string{string(netpolicy.CodeNotAllowed), string(netpolicy.CodeJudgeUnavailable), string(netpolicy.CodeBudget), string(netpolicy.CodeStream), string(netpolicy.CodeHeaders)}
 
 // netEntry is the entry of allow for a refusal: the host, with its port when it
 // is not a web port. It is "" when the refusal has no host that can be allowed.

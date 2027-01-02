@@ -800,6 +800,13 @@ var mergeTable = []mergeRow{
 		}
 		expect(t, "deny wins", [3]bool{pol.AllowsHost("a.example.com"), pol.AllowedTCP("10.0.0.5", 5432), pol.Denied("a.example.com", 443)}, [3]bool{false, false, true})
 	}},
+	{"`blocklists` (in `[network]`)", "Union, global entries first", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Blocklists: []string{"https://lists.example.com/a.txt"}}}
+		p := config.Config{Network: &config.NetworkConfig{Blocklists: []string{"https://lists.example.com/a.txt", "https://lists.example.com/b.txt"}}}
+		expect(t, "blocklists", config.Merge(&g, &p).Network.Blocklists, []string{"https://lists.example.com/a.txt", "https://lists.example.com/b.txt"})
+		// A project cannot remove a global list: an empty project list changes nothing.
+		expect(t, "kept", config.Merge(&g, &config.Config{Network: &config.NetworkConfig{Blocklists: []string{}}}).Network.Blocklists, []string{"https://lists.example.com/a.txt"})
+	}},
 	{"`credentials` (in `[network]`)", "By name", func(t *testing.T) {
 		g := config.Config{Network: &config.NetworkConfig{Credentials: map[string][]string{"A": {"a.example.com", "b.example.com"}, "B": {"b.example.com"}}}}
 		p := config.Config{Network: &config.NetworkConfig{Credentials: map[string][]string{"A": {"c.example.com"}}}}
