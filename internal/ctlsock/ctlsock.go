@@ -64,12 +64,22 @@ type envelope struct {
 // secret. It also ends Serve.
 type Handler func(doc []byte) (reply any, err error)
 
-// Listen opens the socket at path. Its directory is created with mode 0700 and
-// the socket has mode 0600, so only the user of the process can load. A stale
+// Listen opens the socket at path. Its directory is created with mode 0700, or
+// set to 0700 if it was more open, before the socket exists, so no other user
+// can reach the socket in the moment between listen and chmod. The socket has
+// mode 0600 as well, so only the user of the process can load. A stale
 // socket at path is replaced, and anything else there is an error.
 func Listen(path string) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create the control socket directory: %w", err)
+	}
+	dir := filepath.Dir(path)
+	if fi, err := os.Stat(dir); err != nil {
+		return nil, err
+	} else if fi.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("the control socket directory is open to other users and cannot be closed: %w", err)
+		}
 	}
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&os.ModeSocket == 0 {

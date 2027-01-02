@@ -105,6 +105,7 @@ ccodolo/
 │   │   └── testdata/                # Golden files: args and file contents per case
 │   ├── gitgateway/                  # The git gateway: token line, SSH server, command parser (fuzzed), repository rules, upstream relay, public check, lifeline, log. known_hosts.txt holds the shipped forge keys and where each came from. Tests use an in process forge and real git
 │   ├── gitrules/                    # Standard library only: Access, KnownForge, NormalizeRepository, CheckRepository. internal/config and the gateway both call it
+│   ├── decisiond/                   # The gRPC decision service for iron-proxy (task 10 imports it, ccodolo does not, so gRPC stays out of its binary). server.go holds the limits, the time limit and the refusal on any error. proto/ is iron-proxy's proto, byte for byte, with its commit, hash and licence. transformv1/ is generated: `go generate ./internal/decisiond`
 │   ├── gitwire/                     # Standard library only: the `load` document and reply, ports, the socket path, the token line format
 │   ├── fsutil/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
@@ -114,7 +115,14 @@ ccodolo/
 │   │   ├── entry.go                 # ParseAllow, ParseDeny, ParseTCP, NormalizeHost, AddressLike, Pattern matching
 │   │   ├── presets.go               # @github, @npm and the rest, each host with how it was found
 │   │   ├── policy.go                # Input, Build, Policy (the JSON wire format), Denied, Allowed
-│   │   └── testdata/                # Golden policies: each agent, with and without connectors
+│   │   ├── decide.go                # Decide, Request, State, Decision, the reason codes and the ordered list of checks. Pure
+│   │   ├── decide_host.go           # The host and port a request reaches, and the check that the URL, Host, server name and tunnel target agree
+│   │   ├── decide_checks.go         # Port and protocol, addresses, DNS over HTTPS, deny, the body limit, allow, unknown, and the no op places for tasks 13, 16, 17 and 18
+│   │   ├── decide_git.go            # Git over HTTPS against the repository rules, with gitrules
+│   │   ├── decide_message.go        # The text of a refusal, the header and the status
+│   │   ├── leak_test.go             # Loads testdata/leak/*.json: the leak set, one table test. The format is in the comment at its top
+│   │   ├── decide_fuzz_test.go      # FuzzDecide against a simple oracle
+│   │   └── testdata/                # Golden policies, and leak/ (the leak set: requests, policy, expected decision and code)
 │   ├── project/
 │   │   ├── project.go               # Dir creation, template copying
 │   │   ├── project_test.go

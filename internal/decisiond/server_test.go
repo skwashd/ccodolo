@@ -1,0 +1,339 @@
+package decisiond
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	"github.com/skwashd/ccodolo/internal/decisiond/transformv1"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
+)
+
+func policy(t *testing.T, in netpolicy.Input) *netpolicy.Policy {
+	t.Helper()
+	in.Agent = "claude"
+	p, err := netpolicy.Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &p
+}
+
+// start runs a server on a Unix socket, the way the proxy sidecar does, and
+// returns a client for it.
+func start(t *testing.T, cfg Config, tweak func(*Server)) (*Server, transformv1.TransformServiceClient) {
+	t.Helper()
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tweak != nil {
+		tweak(s)
+	}
+	// A short path: a Unix socket path is limited to about 100 bytes.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "d.sock")
+	l, err := ListenUnix(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.Serve(l) }()
+	t.Cleanup(func() { _ = l.Close() })
+	// The dialer and not a unix:// target: a Windows path has a colon, which gRPC reads as
+	// a port.
+	conn, err := grpc.NewClient("passthrough:///decisiond",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(1<<30), grpc.MaxCallRecvMsgSize(1<<30)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return s, transformv1.NewTransformServiceClient(conn)
+}
+
+func httpsReq(host, method, path string, body []byte) *transformv1.TransformRequestRequest {
+	return &transformv1.TransformRequestRequest{
+		Context: &transformv1.TransformContext{Sni: host},
+		Request: &transformv1.HttpRequest{Method: method, Url: path, Host: host, Body: body},
+	}
+}
+
+func call(t *testing.T, c transformv1.TransformServiceClient, in *transformv1.TransformRequestRequest) *transformv1.TransformRequestResponse {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := c.TransformRequest(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func requireRefusal(t *testing.T, out *transformv1.TransformRequestResponse, code netpolicy.Code) {
+	t.Helper()
+	if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_REJECT {
+		t.Fatalf("action %v, want REJECT", out.GetAction())
+	}
+	r := out.GetResponse()
+	if r.GetStatusCode() != 403 {
+		t.Fatalf("status %d", r.GetStatusCode())
+	}
+	if got := r.GetHeaders()["X-Ccodolo-Denied"].GetValues(); len(got) != 1 || got[0] != string(code) {
+		t.Fatalf("X-Ccodolo-Denied is %v, want %s", got, code)
+	}
+	if got := r.GetHeaders()["Content-Type"].GetValues(); len(got) != 1 || got[0] != "text/plain" {
+		t.Fatalf("Content-Type is %v", got)
+	}
+	if !strings.HasPrefix(string(r.GetBody()), "ccodolo: ") {
+		t.Fatalf("body %q", r.GetBody())
+	}
+	if out.GetModifiedRequest() != nil {
+		t.Fatal("a refusal that changes the request")
+	}
+}
+
+// The decision service, over a socket, with the refusal that the task gives.
+func TestRefusalOverASocket(t *testing.T) {
+	p := policy(t, netpolicy.Input{Unknown: "deny", Allow: []string{"allowed.example.com"}})
+	_, c := start(t, Config{Policy: p, Project: "triage"}, nil)
+
+	out := call(t, c, httpsReq("example.com", "GET", "/", nil))
+	requireRefusal(t, out, netpolicy.CodeNotAllowed)
+	want := "ccodolo: example.com is not allowed for this project. Do not try another route.\n" +
+		"Ask the user to run: ccodolo net allow --project triage example.com\n"
+	if got := string(out.GetResponse().GetBody()); got != want {
+		t.Fatalf("body\n%q\nwant\n%q", got, want)
+	}
+
+	out = call(t, c, httpsReq("allowed.example.com", "GET", "/", nil))
+	if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE || out.GetResponse() != nil || out.GetModifiedRequest() != nil {
+		t.Fatalf("an allowed request got %v", out)
+	}
+	if out.GetAnnotations()["ccodolo.code"] != "allowed" {
+		t.Fatalf("annotations %v", out.GetAnnotations())
+	}
+
+	// What iron-proxy has: headers in a map, and a Host header with a port.
+	out = call(t, c, &transformv1.TransformRequestRequest{
+		Context: &transformv1.TransformContext{Sni: "allowed.example.com"},
+		Request: &transformv1.HttpRequest{
+			Method: "GET", Url: "/x", Host: "allowed.example.com:443",
+			Headers: map[string]*transformv1.HeaderValues{"Accept": {Values: []string{"*/*"}}},
+		},
+	})
+	if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE {
+		t.Fatalf("got %v", out)
+	}
+
+	// The server name that does not match is refused.
+	in := httpsReq("allowed.example.com", "GET", "/", nil)
+	in.Context.Sni = "example.com"
+	requireRefusal(t, call(t, c, in), netpolicy.CodeHostMismatch)
+}
+
+func TestTunnelTargetIsRead(t *testing.T) {
+	p := policy(t, netpolicy.Input{Unknown: "deny", Allow: []string{"allowed.example.com"}})
+	_, c := start(t, Config{Policy: p}, nil)
+	in := httpsReq("allowed.example.com", "GET", "/", nil)
+	in.Context.Tunnel = &transformv1.TunnelInfo{Target: "evil.test:443"}
+	requireRefusal(t, call(t, c, in), netpolicy.CodeHostMismatch)
+	in.Context.Tunnel = &transformv1.TunnelInfo{Target: "allowed.example.com:443"}
+	if out := call(t, c, in); out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE {
+		t.Fatalf("got %v", out)
+	}
+}
+
+func TestMissingPartsAreRefused(t *testing.T) {
+	p := policy(t, netpolicy.Input{Unknown: "allow"})
+	_, c := start(t, Config{Policy: p}, nil)
+	for name, in := range map[string]*transformv1.TransformRequestRequest{
+		"nothing":    {},
+		"no request": {Context: &transformv1.TransformContext{Sni: "example.com"}},
+		"no host":    {Request: &transformv1.HttpRequest{Method: "GET", Url: "/"}},
+		"no method":  {Request: &transformv1.HttpRequest{Url: "/", Host: "example.com"}},
+	} {
+		out := call(t, c, in)
+		if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_REJECT {
+			t.Errorf("%s: got %v", name, out)
+		}
+	}
+}
+
+// A check that blocks, and one that panics, are refusals, and in time.
+func TestBlockedAndPanickingChecksAreRefused(t *testing.T) {
+	p := policy(t, netpolicy.Input{Unknown: "allow"})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	_, c := start(t, Config{Policy: p, Timeout: 100 * time.Millisecond}, func(s *Server) {
+		s.decide = func(netpolicy.Request, *netpolicy.State) netpolicy.Decision {
+			<-release
+			return netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed}
+		}
+	})
+	began := time.Now()
+	out := call(t, c, httpsReq("example.com", "GET", "/", nil))
+	requireRefusal(t, out, netpolicy.CodeTimeout)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("the refusal took %s", took)
+	}
+
+	_, c = start(t, Config{Policy: p}, func(s *Server) {
+		s.decide = func(netpolicy.Request, *netpolicy.State) netpolicy.Decision { panic("boom") }
+	})
+	requireRefusal(t, call(t, c, httpsReq("example.com", "GET", "/", nil)), netpolicy.CodeInternal)
+}
+
+// The default limit is the one in the task, and it has room for the limit and
+// for the headers that come with it.
+func TestLimits(t *testing.T) {
+	if MaxRequestBodyBytes != 8<<20 {
+		t.Fatalf("body limit %d", MaxRequestBodyBytes)
+	}
+	if MaxReceiveMessageBytes <= MaxRequestBodyBytes || MaxReceiveMessageBytes <= 4<<20 {
+		t.Fatalf("receive limit %d", MaxReceiveMessageBytes)
+	}
+	if AnswerTimeout != 20*time.Second {
+		t.Fatalf("timeout %s", AnswerTimeout)
+	}
+	s, err := New(Config{Policy: &netpolicy.Policy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.timeout != AnswerTimeout {
+		t.Fatalf("default timeout %s", s.timeout)
+	}
+}
+
+// A body at the limit gets through gRPC, and is decided as one that may have
+// been cut. One past the message limit is not answered, which iron-proxy turns
+// into a 502.
+func TestLargeBodies(t *testing.T) {
+	p := policy(t, netpolicy.Input{Unknown: "deny", Allow: []string{"allowed.example.com"}})
+	_, c := start(t, Config{Policy: p}, nil)
+
+	body := make([]byte, MaxRequestBodyBytes)
+	out := call(t, c, httpsReq("allowed.example.com", "POST", "/", body))
+	if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE || out.GetAnnotations()["ccodolo.not_fully_checked"] != "true" {
+		t.Fatalf("a body at the limit, to an allowed host: %v", out)
+	}
+	out = call(t, c, httpsReq("allowed.example.com", "POST", "/", body[:len(body)-1]))
+	if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE || out.GetAnnotations()["ccodolo.not_fully_checked"] != "" {
+		t.Fatalf("a body under the limit: %v", out)
+	}
+
+	pOpen := policy(t, netpolicy.Input{Unknown: "allow"})
+	_, c2 := start(t, Config{Policy: pOpen}, nil)
+	requireRefusal(t, call(t, c2, httpsReq("other.example.com", "POST", "/", body)), netpolicy.CodeBodyCut)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := c.TransformRequest(ctx, httpsReq("allowed.example.com", "POST", "/", make([]byte, MaxReceiveMessageBytes)))
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("a message over the limit: %v", err)
+	}
+}
+
+func TestSetPolicySwaps(t *testing.T) {
+	s, c := start(t, Config{Policy: policy(t, netpolicy.Input{Unknown: "deny"}), Project: "p"}, nil)
+	requireRefusal(t, call(t, c, httpsReq("example.com", "GET", "/", nil)), netpolicy.CodeNotAllowed)
+	s.SetPolicy(policy(t, netpolicy.Input{Unknown: "deny", Allow: []string{"example.com"}}))
+	if out := call(t, c, httpsReq("example.com", "GET", "/", nil)); out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE {
+		t.Fatalf("after the swap: %v", out)
+	}
+	s.SetPolicy(nil) // ignored
+	if out := call(t, c, httpsReq("example.com", "GET", "/", nil)); out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE {
+		t.Fatalf("after a nil policy: %v", out)
+	}
+}
+
+func TestResponsesPass(t *testing.T) {
+	_, c := start(t, Config{Policy: &netpolicy.Policy{}}, nil)
+	out, err := c.TransformResponse(context.Background(), &transformv1.TransformResponseRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE || out.GetModifiedResponse() != nil {
+		t.Fatalf("got %v", out)
+	}
+}
+
+func TestNewNeedsAPolicy(t *testing.T) {
+	if _, err := New(Config{}); err == nil {
+		t.Fatal("a server with no policy")
+	}
+}
+
+func TestListenUnixOnlyReplacesASocket(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	sock := filepath.Join(dir, "d.sock")
+	l, err := ListenUnix(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Left behind by a run that did not clean up: Go removes a socket on Close,
+	// so make the file stay.
+	ul := l.(*net.UnixListener)
+	ul.SetUnlinkOnClose(false)
+	_ = l.Close()
+	l, err = ListenUnix(sock)
+	if err != nil {
+		t.Fatalf("a stale socket: %v", err)
+	}
+	_ = l.Close()
+
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListenUnix(file); err == nil {
+		t.Fatal("ListenUnix replaced a file that is not a socket")
+	}
+}
+
+// The directory of the socket is closed before the socket exists, so there is no
+// moment in which another user can connect.
+func TestListenUnixClosesItsDirectory(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := filepath.Join(base, "run")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, err := ListenUnix(filepath.Join(dir, "d.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	// Windows has no such mode, and the service only runs in a Linux container.
+	if fi, _ := os.Stat(dir); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
+		t.Fatalf("directory mode %v", fi.Mode().Perm())
+	}
+	fresh := filepath.Join(base, "new", "d.sock")
+	l2, err := ListenUnix(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l2.Close() }()
+	if fi, _ := os.Stat(filepath.Dir(fresh)); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("new directory mode %v", fi.Mode().Perm())
+	}
+}

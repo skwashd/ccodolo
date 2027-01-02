@@ -1,0 +1,213 @@
+package decisiond
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/grpc"
+
+	"github.com/skwashd/ccodolo/internal/ctlsock"
+	"github.com/skwashd/ccodolo/internal/decisiond/transformv1"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
+)
+
+// The limits that the proxy sidecar and this server have to agree on. Task 10
+// writes MaxRequestBodyBytes into iron-proxy's config as max_request_body_bytes
+// and uses these two numbers nowhere else.
+const (
+	// MaxRequestBodyBytes is the body size that iron-proxy shows this service.
+	// iron-proxy cuts a larger body here and still sends the rest on, so this
+	// is also the limit that netpolicy treats a body as possibly cut at.
+	MaxRequestBodyBytes = netpolicy.DefaultBodyLimit
+
+	// MaxReceiveMessageBytes is the largest request message this server takes.
+	// It is above the body limit, because the message holds the headers too,
+	// and gRPC's default of 4 MiB is below it. A larger message is not
+	// answered: gRPC fails the call, and iron-proxy refuses the request with a
+	// 502.
+	MaxReceiveMessageBytes = MaxRequestBodyBytes + 2<<20
+
+	// AnswerTimeout is how long a decision may take. iron-proxy sets no limit
+	// of its own, so a request that this service never answers would hang.
+	AnswerTimeout = 20 * time.Second
+)
+
+// Config is what a Server is made from.
+type Config struct {
+	Policy *netpolicy.Policy
+	// Project is the name that the refusal text gives to `ccodolo net allow`.
+	Project string
+	// DeferConnect is netpolicy.State.DeferConnect.
+	DeferConnect bool
+	// Timeout is how long a decision may take. Zero means AnswerTimeout.
+	Timeout time.Duration
+}
+
+// Server answers iron-proxy's TransformService from a policy. It decides with
+// netpolicy.Decide, and turns an error, a panic or a late answer into a
+// refusal: it never allows because something went wrong. It is safe for
+// concurrent use.
+type Server struct {
+	transformv1.UnimplementedTransformServiceServer
+
+	project      string
+	deferConnect bool
+	timeout      time.Duration
+	state        atomic.Pointer[netpolicy.State]
+	// decide is netpolicy.Decide. A test replaces it.
+	decide func(netpolicy.Request, *netpolicy.State) netpolicy.Decision
+}
+
+// New makes a Server. A Config without a policy is an error.
+func New(cfg Config) (*Server, error) {
+	if cfg.Policy == nil {
+		return nil, errors.New("the decision service needs a policy")
+	}
+	s := &Server{
+		project:      cfg.Project,
+		deferConnect: cfg.DeferConnect,
+		timeout:      cfg.Timeout,
+		decide:       netpolicy.Decide,
+	}
+	if s.timeout <= 0 {
+		s.timeout = AnswerTimeout
+	}
+	s.SetPolicy(cfg.Policy)
+	return s, nil
+}
+
+// SetPolicy swaps the policy for the next request. A request that is being
+// decided finishes on the old one. The server keeps p and does not copy it, so
+// the caller must not change it afterwards. A nil policy is ignored: the old
+// one stays.
+func (s *Server) SetPolicy(p *netpolicy.Policy) {
+	if p == nil {
+		return
+	}
+	s.state.Store(&netpolicy.State{
+		Policy:       p,
+		Project:      s.project,
+		BodyLimit:    MaxRequestBodyBytes,
+		DeferConnect: s.deferConnect,
+	})
+}
+
+// Register adds the service to a gRPC server.
+func (s *Server) Register(g grpc.ServiceRegistrar) {
+	transformv1.RegisterTransformServiceServer(g, s)
+}
+
+// Serve answers on l until it is closed or stopped. It makes the gRPC server
+// with the receive limit that a large body needs.
+func (s *Server) Serve(l net.Listener) error {
+	g := grpc.NewServer(grpc.MaxRecvMsgSize(MaxReceiveMessageBytes))
+	s.Register(g)
+	return g.Serve(l)
+}
+
+// ListenUnix listens on a Unix socket at path, which only its owner can use. The
+// directory is made 0700 before the socket exists, so there is no moment in
+// which another user can reach it. It replaces a socket left by an earlier run,
+// and nothing else. It is ctlsock.Listen, so both sidecar sockets are made the
+// same way.
+func ListenUnix(path string) (net.Listener, error) { return ctlsock.Listen(path) }
+
+// contentType is the type of the body of a refusal.
+const contentType = "text/plain"
+
+// TransformRequest decides one request. It never returns an error: an error
+// makes iron-proxy answer 502 with no reason, so every failure is a refusal
+// here, with a reason the agent can read.
+func (s *Server) TransformRequest(ctx context.Context, in *transformv1.TransformRequestRequest) (out *transformv1.TransformRequestResponse, err error) {
+	defer func() {
+		if recover() != nil {
+			out, err = s.respond(netpolicy.Decision{Code: netpolicy.CodeInternal}), nil
+		}
+	}()
+	return s.respond(s.within(ctx, toRequest(in))), nil
+}
+
+// TransformResponse lets every response through. This service decides requests
+// and never touches a response. iron-proxy still sends it the request, with its
+// body, for each response.
+func (s *Server) TransformResponse(context.Context, *transformv1.TransformResponseRequest) (*transformv1.TransformResponseResponse, error) {
+	return &transformv1.TransformResponseResponse{Action: transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE}, nil
+}
+
+// within runs the decision with a time limit, and recovers a panic. A decision
+// that does not come in time is a refusal, and the goroutine that is still
+// running is left to end by itself.
+func (s *Server) within(ctx context.Context, req netpolicy.Request) netpolicy.Decision {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	st := s.state.Load()
+	done := make(chan netpolicy.Decision, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				done <- netpolicy.Decision{Code: netpolicy.CodeInternal}
+			}
+		}()
+		done <- s.decide(req, st)
+	}()
+	select {
+	case d := <-done:
+		return d
+	case <-ctx.Done():
+		code := netpolicy.CodeTimeout
+		if errors.Is(ctx.Err(), context.Canceled) {
+			code = netpolicy.CodeInternal
+		}
+		return netpolicy.Decision{Code: code}
+	}
+}
+
+// toRequest reads what iron-proxy sent. Every getter is safe on a nil message,
+// so a request with parts missing is an empty one, and Decide refuses it.
+func toRequest(in *transformv1.TransformRequestRequest) netpolicy.Request {
+	r := in.GetRequest()
+	req := netpolicy.Request{
+		Method: r.GetMethod(),
+		URL:    r.GetUrl(),
+		Host:   r.GetHost(),
+		SNI:    in.GetContext().GetSni(),
+		Target: in.GetContext().GetTunnel().GetTarget(),
+		Body:   r.GetBody(),
+	}
+	if h := r.GetHeaders(); len(h) > 0 {
+		req.Headers = make(map[string][]string, len(h))
+		for k, v := range h {
+			req.Headers[k] = v.GetValues()
+		}
+	}
+	return req
+}
+
+// respond turns a decision into iron-proxy's answer. A refusal is a 403 with
+// the reason in a header and the text for the agent in the body. The
+// annotations are fixed words and flags, for iron-proxy's audit log.
+func (s *Server) respond(d netpolicy.Decision) *transformv1.TransformRequestResponse {
+	out := &transformv1.TransformRequestResponse{Annotations: map[string]string{"ccodolo.code": string(d.Code)}}
+	if d.NotFullyChecked {
+		out.Annotations["ccodolo.not_fully_checked"] = "true"
+	}
+	if d.Allow {
+		out.Action = transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE
+		return out
+	}
+	out.Action = transformv1.TransformAction_TRANSFORM_ACTION_REJECT
+	out.Response = &transformv1.HttpResponse{
+		StatusCode: netpolicy.RefusalStatus,
+		Headers: map[string]*transformv1.HeaderValues{
+			"Content-Type":           {Values: []string{contentType}},
+			netpolicy.DeniedHeader:   {Values: []string{string(d.Code)}},
+			"Cache-Control":          {Values: []string{"no-store"}},
+			"X-Content-Type-Options": {Values: []string{"nosniff"}},
+		},
+		Body: []byte(d.Message(s.project)),
+	}
+	return out
+}
