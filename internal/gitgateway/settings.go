@@ -22,7 +22,7 @@ import (
 type Settings struct {
 	tokenHash [sha256.Size]byte
 	signer    ssh.Signer // signs in to the forges
-	signing   ssh.Signer // signs commits, later
+	signing   ssh.Signer // signs commits
 	signPub   string
 	hostKey   ssh.Signer // this session's key for the agent's connection
 	hostPub   string
@@ -56,6 +56,11 @@ func NewSettings(req *gitwire.LoadRequest) (*Settings, error) {
 		}
 	}
 	if s.sign {
+		// Every commit is refused when the address is not one that can sit in
+		// a git identity, so a launch with such a setting stops here.
+		if req.Email == "" || strings.ContainsAny(req.Email, "\n\r\x00") || gitrules.EmailProblem(req.Email) != "" {
+			return nil, errors.New("sign is on, so email must be an address that git writes as it is: no leading or trailing space, no , : ; < > \" \\ ' at its ends, and no < or > in it")
+		}
 		s.signPub = authorizedLine(s.signing.PublicKey())
 	}
 	pins, rules, err := checkHosts(req.Hosts)

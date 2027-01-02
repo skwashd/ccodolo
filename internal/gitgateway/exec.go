@@ -30,8 +30,7 @@ func (g *Gateway) runExec(ch ssh.Channel, user string, t target, command, proto 
 	}
 
 	if t.sign {
-		refuse(Entry{Action: "sign", Reason: "signing is not available yet"},
-			"ccodolo: signing is not available yet.\n")
+		g.runSign(ch, command)
 		return
 	}
 	cmd, err := ParseCommand(command)

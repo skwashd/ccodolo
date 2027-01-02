@@ -376,6 +376,9 @@ func validateGit(g *GitConfig) error {
 			return fmt.Errorf("invalid [git] %s %q: it cannot hold a newline, a control character, < or >", f.name, f.value)
 		}
 	}
+	if why := gitrules.EmailProblem(g.Email); why != "" {
+		return fmt.Errorf("invalid [git] email: %s. Signing compares the address in each commit with it, and git would change it", why)
+	}
 	seen := make(map[string]bool)
 	for _, h := range g.Hosts {
 		if err := validateGitHost(h); err != nil {

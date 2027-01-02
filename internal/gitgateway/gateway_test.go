@@ -411,11 +411,11 @@ func TestWrongUpstreamHostKeyIsRefused(t *testing.T) {
 	}
 }
 
-func TestSigningHostIsRefusedUntilItIsBuilt(t *testing.T) {
+func TestSigningHostRunsNothingButSigning(t *testing.T) {
 	r := startRig(t, rigOptions{hosts: forgeHosts(nil, nil, false)})
 	r.lifeline()
 	_, errOut, status := r.exec(gitwire.SignHost, "ssh-keygen -Y sign")
-	if status != 1 || !strings.Contains(errOut, "signing is not available yet") {
+	if status != 1 || !strings.Contains(errOut, "only signing can run here") {
 		t.Fatalf("status %d, stderr %q", status, errOut)
 	}
 }
@@ -853,7 +853,7 @@ func TestLoadRefusesBadSettingsWithoutEchoingThem(t *testing.T) {
 		g := New(Options{SSHAddr: "127.0.0.1:0", LifelineAddr: "127.0.0.1:0"})
 		defer g.Close()
 		req := good()
-		req.Sign = true
+		req.Sign, req.Email = true, "dave@example.com"
 		rep, err := g.Load([]byte(mustJSON(req)))
 		if err != nil {
 			t.Fatal(err)

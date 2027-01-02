@@ -51,7 +51,7 @@ type LoadRequest struct {
 	// SigningKey is an optional second key for signing commits. Empty means
 	// PrivateKey signs.
 	SigningKey string `json:"signing_key,omitempty"`
-	// Sign says whether the gateway may sign. Signing is not built yet.
+	// Sign says whether the gateway may sign.
 	Sign bool `json:"sign"`
 	// Email is the address on the agent's commits. The gateway signs only
 	// for it.
