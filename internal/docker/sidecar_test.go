@@ -1043,3 +1043,51 @@ func TestCLIErrorNamesTheCallAndNotTheArguments(t *testing.T) {
 		t.Error("the error does not unwrap")
 	}
 }
+
+// The working directory is bound writable, so it gets the same check as a
+// volume: a parent of the sidecar directory, the directory itself, a child, a
+// symbolic link to it, and an unrelated directory.
+func TestCheckMountsRefusesAWorkingDirectoryThatHoldsTheSidecarDirectory(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	projectPath := filepath.Join(home, ".ccodolo", "projects", "p")
+	sidecar := filepath.Join(projectPath, "sidecar")
+	logs := filepath.Join(sidecar, "logs")
+	for _, d := range []string{logs, filepath.Join(root, "other")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(sidecar, filepath.Join(root, "link")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		workdir string
+		bad     bool
+	}{
+		"a parent (the home directory)": {home, true},
+		"the project directory":         {projectPath, true},
+		"the directory itself":          {sidecar, true},
+		"a child":                       {logs, true},
+		"a symlink to it":               {filepath.Join(root, "link"), true},
+		"an unrelated directory":        {filepath.Join(root, "other"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{Agent: "claude", Git: &config.GitConfig{Key: "~/k"}}
+			err := CheckMounts(RuntimeDocker, cfg, tc.workdir, projectPath)
+			if tc.bad && (err == nil || !strings.Contains(err.Error(), "sidecar directory")) {
+				t.Errorf("err = %v, want a refusal", err)
+			}
+			if !tc.bad && err != nil {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+	// With no sidecar in use, the launch is as it was.
+	cfg := &config.Config{Agent: "claude"}
+	other := filepath.Join(root, "home2")
+	_ = os.MkdirAll(filepath.Join(other, ".ccodolo", "projects", "q"), 0o755)
+	if err := CheckMounts(RuntimeDocker, cfg, other, filepath.Join(other, ".ccodolo", "projects", "q")); err != nil {
+		t.Errorf("a launch with no sidecar was stopped: %v", err)
+	}
+}

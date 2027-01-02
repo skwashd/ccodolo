@@ -35,6 +35,12 @@ not "unify" it back to `exec.Command`.
 that class of bug can recur, and CI cannot exercise it, so a real Windows
 launch is part of the release check: see [Testing](development/testing.md).
 
+A session with sidecars cannot clean up after itself on Unix, because execve
+replaces ccodolo. So a sidecar stops when the agent container's connection to it
+ends: see [Sidecar Sessions](#sidecar-sessions). `execCLIAfter` runs a callback
+when the CLI ends, which only the Windows file can do, and it stops the sidecars
+there as well. The Unix file ignores the callback. Do not make it wait for the CLI.
+
 ## Host Paths and Container Paths
 
 They are different things. Container paths are always Linux paths, so inspect
@@ -107,6 +113,39 @@ Sessions are found by the `ccodolo.*` labels that `runArgs` sets
 recovered from the `ccodolo-` name prefix, the `/workspace/<project>/…`
 mount and the image tag. Keep that fallback: those containers can still be
 running.
+
+## Sidecar Sessions
+
+A launch with `[git]` on makes a network, a gateway container on it and then
+the agent container on the same network (`internal/docker/gitsession.go`). The
+proxy sidecar will use the same pieces.
+
+- **One seam.** Every runtime call goes through `docker.CLI`, which a test replaces
+  with a recorder of argv, standard input and environment. Argv is built in pure
+  functions for both runtimes (`sidecar_argv.go`), and each runtime's output is read
+  in pure functions with recorded data (`sidecar_parse.go`). Do not call the CLI any
+  other way, or the tests that look for secrets in every call stop covering it.
+- **Names have no `ccodolo-`.** A sidecar is `ccodolosc-git-<id>` and its network is
+  `ccodolosc-net-<id>`, labelled `ccodolo.role` and `ccodolo.session`. The
+  dashboard's `docker ps --filter name=ccodolo-` matches any part of a name, and
+  `--exec` matches on the prefix, so a name that contained it would be listed as a
+  second session.
+- **The agent gets an address, not a name.** Apple's runtime has no names on a custom
+  network, so the launch reads the gateway's address with `inspect`.
+- **The lifeline.** The agent container holds a connection to each sidecar's port
+  7000, started by `ccodolo-agent hold` before anything else, and a sidecar stops when
+  it closes. A second connection is refused. If the gateway stops first, the session
+  goes on without it and never falls back.
+- **Secrets.** The key and the session token go to the gateway on standard input of
+  `exec -i <gateway> ... load`, built by `gitwire.EncodeLoad` from byte slices that
+  are cleared afterwards. The token reaches the agent as a bare `-e NAME`, with
+  its value in the environment of the CLI.
+- **Failure.** Any failure after the network exists, and Ctrl+C, stop the gateway and
+  remove the network, on a context of their own. A launch also removes networks of
+  ours that are empty and older than ten minutes: the age is there because another
+  launch may have just made one.
+- **The sidecar directory** of a project is never mounted into the agent.
+  `CheckMounts` refuses a volume that contains it, is inside it, or links to it.
 
 ## The Dashboard
 

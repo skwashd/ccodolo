@@ -124,15 +124,15 @@ func TestLaunchWithGitOffHasTheSameEnvironmentAndArguments(t *testing.T) {
 	}
 }
 
-// The checks sit in the launch where they run once the not ready stop is
-// gone. Today that stop comes first, and no identity check can be reached.
-func TestGitNotReadyStopStillComesFirst(t *testing.T) {
-	rec, _ := setupLaunch(t, gitGlobal, projectClaude+"\n[environment]\nGIT_COMMITTER_EMAIL = \"someone@else.example\"\n")
+// The environment check runs in the launch, before the image build: an address
+// that the gateway would refuse stops it with nothing built or started.
+func TestGitIdentityEnvironmentStopsTheLaunchBeforeTheBuild(t *testing.T) {
+	f := setupGit(t, gitGlobal, projectClaude+"\n[environment]\nGIT_COMMITTER_EMAIL = \"someone@else.example\"\n")
 	err := runRoot(rootCmd, nil)
-	if err == nil || !strings.Contains(err.Error(), "[git] is not ready in this version of ccodolo") {
+	if err == nil || !strings.Contains(err.Error(), "GIT_COMMITTER_EMAIL") {
 		t.Fatalf("err = %v", err)
 	}
-	if len(rec.calls) != 0 {
-		t.Errorf("calls = %v", rec.calls)
+	if len(f.rec.calls) != 0 || len(f.cli.calls) != 0 {
+		t.Errorf("calls = %v", f.rec.calls)
 	}
 }

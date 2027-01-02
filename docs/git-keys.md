@@ -1,20 +1,27 @@
 # Git Keys
 
-> **Not ready.** This page describes a feature that ccodolo reads and checks but
-> does not run yet. A launch with `[git]` turned on stops with
-> `[git] is not ready in this version of ccodolo`. `--exec` and `ccodolo dump` still work, and so does
-> `--build-only`, which also gets the gateway image: see
-> [Sidecar Images and the Helper](image-builds.md#sidecar-images-and-the-helper). Nothing here limits the agent today.
+> **New, and not yet run on a real forge.** A launch with `[git]` on starts the
+> gateway and the agent, and this page says what to expect. What has been
+> tested: the config, the key reader, the gateway and signing against a forge
+> that runs inside the test, real git on the agent's side, the launch steps with
+> a fake container runtime, and the image's Dockerfile. What has **not** been
+> run by anyone: a launch in a real container, on Docker or on Apple's runtime,
+> and a launch on Windows. Nothing here has been checked against GitHub, GitLab
+> or Bitbucket, so a signed commit shown as Verified has not been seen. Apple's
+> runtime and Windows are untested for `[git]`. `scripts/verify.sh container`
+> holds the checks for Docker and prints NOT RUN without it. The manual steps
+> for the rest are in [Testing](development/testing.md#git-launch-checks-for-a-person).
 
 `[git]` is for an agent that has to push to a forge or sign its commits with your
-SSH key, without holding the key. The plan is a small sidecar container, the
-git gateway, that keeps the key and lets the agent fetch and push only the
-repositories you list. The design is in
+SSH key, without holding the key. A small sidecar container, the git gateway,
+keeps the key and lets the agent fetch and push only the repositories you list.
+The agent container never has the key: it holds a random token for the session,
+which opens the gateway and nothing else. The design is in
 [Network Controls and Git Keys](development/network-controls.md#git-over-ssh).
 
-What works today is the config: ccodolo reads `[git]`, merges the global and
-project files, checks it, saves it and prints it with `ccodolo dump`. The tests
-cover that. They do not cover a launch, a key, a gateway or a forge.
+ccodolo reads `[git]`, merges the global and project files, checks it, and
+prints it with `ccodolo dump`. A launch then does the work described in
+[What a Launch Does](#what-a-launch-does).
 
 ## Turning It On
 
@@ -98,7 +105,7 @@ ccodolo stops with a message that names the key and the fix when:
 - one file lists the same host and port twice. ccodolo checks each file on its own, because merging would hide it;
 - `[git]` is on, with no `[[git.hosts]]` and `sign = false`, because it would do nothing.
 
-A host key for an unknown forge is checked at launch, in a later release.
+A host that is not `github.com`, `gitlab.com`, `bitbucket.org` or `codeberg.org` on port 22 needs a `host_key`. A launch with such a host and no `host_key` stops before it builds anything. The message shows the command to run, `ssh-keyscan -t ed25519 <host>`, with `-p <port>` for another port. Check what it prints against the forge's own documentation, because ccodolo never trusts a host key on first use.
 
 ## Key Forms
 
@@ -114,6 +121,121 @@ ccodolo reads OpenSSH, PKCS#1, SEC1 and PKCS#8 private keys, as Ed25519, ECDSA o
 - **Hardware keys.** A key that lives on a security key (a `sk-` key) or in the Secure Enclave cannot be exported, so ccodolo cannot use it. Make a software key for the agent. A separate key for the agent also limits what a leak costs.
 
 ccodolo's messages about a key name the path or the reference and say what to do. They never show the key or what a parser said about it.
+
+## What a Launch Does
+
+With `[git]` on, `ccodolo --project <name>` does this, in order. Anything that
+can fail without a container comes first.
+
+1. It checks the config, the host key of each host, whether this build can read an
+   `op://` key, and that no variable of yours has a name ccodolo sets
+   (`CCODOLO_LIFELINE`, `CCODOLO_HELD` and everything that starts with `CCODOLO_GIT_`).
+2. It gets the gateway image, checks it, and builds the project image. The image
+   gets `openssh-client` and a system SSH config, `/etc/ssh/ssh_config.d/00-ccodolo.conf`,
+   that sends every SSH connection to the gateway.
+3. It fetches your [secrets](secrets.md), then reads the key, so the approval
+   prompts come together. A passphrase is asked for on the terminal.
+4. It removes networks that an earlier launch left behind (see
+   [When a Session Ends](#when-a-session-ends)), makes one network for this session,
+   starts the gateway on it, and sends the gateway its settings and the key on
+   standard input. Nothing secret is in an argument, a file or the output of
+   `docker inspect`. Your copy of the key is cleared from memory once it is sent.
+5. It writes the files that `mcp`, `plugins` and `account_connectors` plan, then
+   starts the agent on the same network, with the address of the gateway, its host
+   key and the session token.
+
+If a step from 4 on fails, or you press Ctrl+C, ccodolo stops the gateway and
+removes the network. The agent never starts without its gateway.
+
+**What you see.** One line names each host, what can be fetched and pushed, and
+whether commits are signed:
+
+```text
+Git over SSH goes through a gateway that holds your key: github.com (push acme/web; fetch acme/lib) from your global config, so every project gets it. Commits and tags are signed with your key.
+```
+
+- A host that comes only from the global config is marked, because it applies to
+  every project.
+- When a project's `push`, `fetch` or `public` replaces the global one for a host,
+  the line says so.
+- Without `[network]`, a second line says that the lists limit what your key can
+  do, and that the agent can still reach the network by other routes. A key that
+  someone gives the agent is not limited by them.
+- With `public = true` on a host, a line says that it does not work in this
+  version: see [Not in This Version](#not-in-this-version).
+- The first launch with a key says how to add it to the forge: see the next
+  section. ccodolo remembers that it has said so in
+  `~/.ccodolo/projects/<project>/sidecar/git-key-noted`, by the key's fingerprint,
+  and says it again for another key. Nothing is written to your repository.
+
+The gateway is not a session. The dashboard and `--exec` list and attach to
+containers whose names start with `ccodolo-`, and the gateway and its network are
+named `ccodolosc-git-<id>` and `ccodolosc-net-<id>`, so the dashboard lists one
+session and not two. The gateway's log is in
+`~/.ccodolo/projects/<project>/sidecar/logs/`. The agent container never gets
+that directory: a `[[volumes]]` entry that contains it, is inside it, or links to
+it stops the launch.
+
+### Setting Up the Forge
+
+Once per account. Use the public key that the first launch prints, which is the
+public half of `key`.
+
+| Forge | What to do |
+|-------|------------|
+| GitHub | Add the key as an authentication key, and add the same key a second time with the type "Signing Key" |
+| GitLab | Add the key with the usage type "Authentication & Signing" |
+| Bitbucket Cloud | Add the key. Nothing more: the same key does both. |
+
+`email` must also be a verified address on the account. Without both, the push
+works and the commit shows as Unverified. The forge's own documentation says where
+in its settings each of these is, and none of it has been checked here.
+
+### When a Session Ends
+
+The gateway stops itself. The agent container holds one connection to the gateway
+from the moment it starts, and the gateway stops when that connection closes. A
+second connection is refused, so the agent cannot take the first one over. This
+works when you press Ctrl+D, when `docker stop` or `docker kill` ends the
+container, and when ccodolo is killed, because the connection belongs to the
+container and not to ccodolo.
+
+On Unix, ccodolo replaces itself with the runtime's CLI at the end of a launch, so
+it is not there to clean up. The lifeline is all there is. The network is left
+behind, empty. The next launch removes any network that has ccodolo's label, no
+containers, and is more than ten minutes old. The age is there because another
+launch may have just made one.
+
+On Windows ccodolo stays alive until the container ends, and then also stops the
+gateway and removes the network. The lifeline is still what stops the gateway
+when ccodolo is killed, for example by closing the console window.
+
+If the gateway stops first, the session goes on without git over SSH and without
+signing. Git says that the gateway has stopped and that there is no other route.
+It never falls back to a direct connection. Start a new session to get a new gateway.
+
+What happens to the gateway when you detach and reattach, or when the container is
+paused, is written in [Testing](development/testing.md#git-launch-checks-for-a-person).
+It has not been run.
+
+### Your Own SSH Config
+
+The agent can run anything in its container. A file in `~/.ssh/config`, in a
+repository or in a mounted directory can override the system config that sends
+connections to the gateway, for example with `ProxyCommand none` and a key that
+someone gave the agent. That would go round the gateway, and the lists would not
+apply to it. With `[network]` off, ccodolo cannot stop it, which is why the launch
+says that the lists limit your key only. With `[network]` on, a connection that does
+not go through the gateway has no route out.
+
+On Windows, use `[git]` for SSH and do not mount `.ssh`. The key stays in the gateway,
+so Docker Desktop's file modes do not matter. See [Windows](windows.md).
+
+### Git LFS
+
+Git LFS over SSH is refused. The `git-lfs-authenticate` command hands the agent an
+HTTPS token, and that token would skip the repository rules. Git LFS over HTTPS is
+not affected.
 
 ## What the Agent Can Do With a Repository
 
@@ -189,9 +311,6 @@ them, the project's list must be `["acme/website", "acme/tools", "acme/docs"]`.
 
 ## Signing Commits
 
-Signing does not work in a container yet. The launch is not built, and the
-image has no SSH client until it is. What follows is what it will do.
-
 With `sign = true`, the default, every commit and annotated tag that git writes
 in the container is signed with your SSH key. That covers a new commit, an
 amend, a merge, a rebase, a cherry-pick and `git tag -a`. The gateway makes the
@@ -251,15 +370,8 @@ and `user.email` are set.
 started, with your key. It does not say that you read it. The agent can have any
 commit signed that passes the checks, without asking.
 
-**Setting up the forge, once per account.** Use the public key you already have.
-`email` must also be a verified address on the forge account, or the commit
-shows as Unverified.
-
-| Forge | What to do |
-|-------|------------|
-| GitHub | Add the same key a second time, with the type "Signing Key" |
-| GitLab | Set the key's usage type to "Authentication & Signing" |
-| Bitbucket Cloud | Nothing more. The same key does both. |
+**Setting up the forge** is in [Setting Up the Forge](#setting-up-the-forge). `email` has to be a verified
+address on the account, or the commit shows as Unverified.
 
 **The log.** The gateway logs each signature with the key's fingerprint, the
 SHA256 of the text it signed, whether it was a commit or a tag, and the subject
@@ -276,11 +388,24 @@ file. Verify on your host, or on the forge.
 `ccodolo dump --project <name>` prints the merged config. Each `[git]` value
 and each host says which file it came from, and shows the global value that a
 project replaced. A host that came from the global file shows as `global`, so
-you can see what a project inherits without reading both files. A launch will
-list the same hosts once launching is built.
+you can see what a project inherits without reading both files. The launch line
+lists the same hosts.
 
 ## Not in This Version
 
-Starting the gateway, sending it the key, and a setup screen are not built.
-ccodolo can read a key, and the gateway and the container program can sign, but
-nothing starts them yet. A launch with `[git]` on stops until it does.
+- **A launch has not been run.** See the note at the top of this page.
+- **`public = true` does nothing yet.** The gateway image has no certificate bundle,
+  so it cannot check that a repository is public over `https://`. A fetch of a
+  repository that is not listed is refused, and the launch says so.
+- **Git LFS over SSH** is refused.
+- **A setup screen** is not built. Edit `ccodolo.toml`.
+- **Hardware keys** cannot be used.
+- **Repository rules with no SSH key.** The lists come from `[git]`, which needs a
+  `key`. Someone who only uses HTTPS cannot set them yet.
+- **The GitHub API** is not covered. `gh` can do whatever its token allows, so use a
+  token that is limited to the project's repositories.
+- **Verifying signatures in the container.** See [Signing Commits](#signing-commits).
+- **Apple's runtime and Windows** are untested. On Apple's runtime the gateway runs
+  without `--read-only` and without a tmpfs, because Apple's reference does not say
+  who owns a tmpfs and the gateway is not root. The gateway's container is a VM of its
+  own, with `--cap-drop ALL`.

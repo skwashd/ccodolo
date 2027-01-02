@@ -20,27 +20,6 @@ push = ["acme/tools"]
 	gitProjectOff = projectClaude + "\n[git]\nenabled = false\n"
 )
 
-// A launch with [git] on stops before the image build, the session listing
-// and the run, and says it is not ready.
-func TestLaunchWithGitStopsBeforeBuild(t *testing.T) {
-	for name, tc := range map[string]struct{ global, project string }{
-		"project section":      {"", projectClaude + "\n" + strings.TrimPrefix(gitGlobal, "")},
-		"global section":       {gitGlobal, projectClaude},
-		"global and a project": {gitGlobal, projectClaude + "\n[[git.hosts]]\nhost = \"github.com\"\npush = [\"acme/web\"]\n"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rec, _ := setupLaunch(t, tc.global, tc.project)
-			err := runRoot(rootCmd, nil)
-			if err == nil || !strings.Contains(err.Error(), "[git] is not ready in this version of ccodolo") {
-				t.Fatalf("error = %v", err)
-			}
-			if len(rec.calls) != 0 || rec.listed != 0 {
-				t.Errorf("calls = %v, sessions listed = %d: the stop must come before the build", rec.calls, rec.listed)
-			}
-		})
-	}
-}
-
 // --build-only and --exec start nothing that [git] changes, so they work.
 func TestBuildOnlyAndExecIgnoreGit(t *testing.T) {
 	for mode, want := range map[string]string{"build-only": "build", "exec": "exec"} {

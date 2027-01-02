@@ -408,19 +408,26 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		return dockerExec(rt, flagProject, workdir)
 	}
 
-	// A launch that [git] or [network] would change stops here, before
-	// anything is planned or built. --build-only starts no container, so it
-	// is not stopped.
+	// A launch that [network] would change stops here, before anything is
+	// planned or built. --build-only starts no container, so it is not
+	// stopped. With both sections on, this stop is the one the user sees.
 	if !flagBuildOnly {
-		if err := checkGitReady(cfg); err != nil {
-			return err
-		}
 		if err := checkNetworkReady(cfg); err != nil {
 			return err
 		}
-		// These run once checkGitReady is gone: [environment] is known now, so
-		// an address that the gateway would refuse stops the launch before the
-		// build.
+		// What can be checked about [git] without a container, before the
+		// build: the host key of each host, whether this build can read the
+		// key, a variable that ccodolo owns, and an address that the gateway
+		// would refuse.
+		if err := checkGitHostKeys(cfg); err != nil {
+			return err
+		}
+		if err := checkGitKeyBuild(cfg); err != nil {
+			return err
+		}
+		if err := checkGitReservedNames(cfg, nil); err != nil {
+			return err
+		}
 		if err := checkGitIdentityEnvironment(cfg); err != nil {
 			return err
 		}
@@ -483,6 +490,9 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if err := checkGitIdentityVars(cfg, secretVars, os.Getenv); err != nil {
 		return err
 	}
+	if err := checkGitReservedNames(cfg, secrets.Names(secretVars)); err != nil {
+		return err
+	}
 
 	// Secrets and passthrough_vars are known now, so names can be compared:
 	// a clash with a variable ccodolo sets is an error, and a variable a
@@ -497,12 +507,17 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "Warning:", w)
 	}
+	// Run container. The launch arguments go in front of the user's.
+	runArgs := append(slices.Clone(ext.Args), args...)
+
+	// With [git] on, the gateway comes up before anything is written, and the
+	// agent starts only if it did.
+	if cfg.GitEnabled() {
+		return launchWithGit(rt, cfg, ext, flagProject, projectPath, workdir, imageTag, runArgs, secretVars)
+	}
 	if err := ext.Apply(time.Now()); err != nil {
 		return err
 	}
-
-	// Run container. The launch arguments go in front of the user's.
-	runArgs := append(slices.Clone(ext.Args), args...)
 	return dockerRun(rt, ext.Configure(cfg), flagProject, workdir, imageTag, runArgs, secretVars)
 }
 

@@ -3,7 +3,7 @@
 A design for limiting where a container can connect, and for letting an agent
 push and sign with your SSH key without holding it.
 
-**Status: a proposal. Nothing here is enforced.** The config for `[git]` and `[network]` is read and checked: see [Entries and the Policy](#entries-and-the-policy). The work is broken into tasks in
+**Status: the git half is built and has not been run in a real container. The network half is a proposal, and nothing in it is enforced.** A launch with `[git]` on starts the gateway and the agent (see [The Launch](#the-launch)). The config for `[git]` and `[network]` is read and checked: see [Entries and the Policy](#entries-and-the-policy). A launch with `[network]` on still stops. The work is broken into tasks in
 [plans/network-and-git](../../plans/network-and-git/README.md). [What Was Checked](#what-was-checked) says what has
 been tried.
 
@@ -737,8 +737,6 @@ host_key = "ssh-ed25519 AAAA..."
   host and port twice. A section that is on with no `[[git.hosts]]` and `sign = false`
   would do nothing, so it stops. A `host_key` that is missing for a host not in the list
   of known forges is checked later, where that list is used.
-- **Until the launch is built,** a launch with `[git]` on stops with
-  "[git] is not ready in this version of ccodolo". `--build-only`, `--exec` and `dump` still work.
 - **Refused:** shells, other commands, port forwarding, agent forwarding and
   SFTP. Git LFS over SSH is refused as well at first, because it hands the agent an
   HTTPS token that skips the repository rules. LFS over HTTPS is not affected.
@@ -767,6 +765,21 @@ The base image has no SSH client, so ccodolo adds `openssh-client` when `[git]` 
 Without `[network]`, the lists limit what your key can do and nothing more.
 The agent could still reach the forge directly with a key that someone gave it.
 ccodolo says so at launch.
+
+### The Launch
+
+The order is in `cmd/gitlaunch.go` and `docs/git-keys.md#what-a-launch-does`. Where it differs from the design above, this is what the code does:
+
+- **Names and labels.** `ccodolosc-git-<id>` and `ccodolosc-net-<id>`, with `ccodolo.role` and `ccodolo.session`. `<id>` is 8 hex digits from `crypto/rand`. No name contains `ccodolo-`.
+- **The network** is an ordinary bridge made with `network create --label ...`. It is not `--internal`: the agent keeps its open network access and its own `ports`. The agent is given the gateway's address from `inspect`, never a name.
+- **The gateway container** is `run -d --rm` with `--cap-drop ALL` on both runtimes. Docker also gets `no-new-privileges`, the process limit of the agent, `--memory 128m`, `--read-only` and `--tmpfs /run/ccodolo:rw,noexec,nosuid,size=1m,uid=65532,gid=65532,mode=0700`. Apple's runtime gets none of those four, because its reference does not say who owns a tmpfs and the gateway is not root: the image makes `/run/ccodolo` owned by that user. The one mount is `sidecar/logs/`, which is made world writable below a directory that only the person can open, so the gateway's user can write to it. On Linux that leaves `git-gateway.log` owned by that user.
+- **Load.** `exec -i <gateway> /usr/local/bin/ccodolo-git-gateway load`, with the document on standard input. While the gateway starts, a failed load is tried again every quarter of a second for up to 30 seconds, as long as the container runs. A refusal stops the gateway, so it is not tried again, and its first message is the one shown.
+- **The agent container** gets `--network`, `CCODOLO_LIFELINE`, `CCODOLO_GIT_GATEWAY` (address and port), `CCODOLO_GIT_HOST` and git's settings as `-e` entries, and `CCODOLO_GIT_SESSION` as a bare `-e NAME`. `runArgs` takes a `*RunExtras`, and with nil the argv is unchanged.
+- **Cleanup.** The gateway stops through the lifeline. A failure before the agent starts, and Ctrl+C, stop it and remove the network on a context of their own. The next launch removes networks with our label, no containers and more than ten minutes of age (`docker.Backend.CleanStaleNetworks`, which takes the clock). On Windows `execCLIAfter` also stops the session when the CLI ends.
+- **The SSH config** is `/etc/ssh/ssh_config.d/00-ccodolo.conf`, written when the image is built with `[git]` on, with `openssh-client`. `ccodolo-agent connect` sends the token line and joins the streams, and `known-hosts` prints `ccodolo-gateway <public key>`. A user's own `~/.ssh/config` can override it, and the launch says that the lists limit the key only when `[network]` is off.
+- **A host with no `host_key`** that is not a known forge stops the launch before the build, with the `ssh-keyscan` command.
+- **The first launch** with a key is remembered in `sidecar/git-key-noted`, by fingerprint.
+- **Apple's runtime** uses only the flags in Apple's command reference and the JSON of its Codable types at the tags 1.2.0 to 1.8.0. None of it has run on a Mac.
 
 ## Signing Commits
 
@@ -888,8 +901,7 @@ stopped for a variable git would never use.
 `gitenv.CheckEnvironment` runs before the build on `[environment]`.
 `gitenv.CheckNames` takes names and a callback that compares a value and says only yes or
 no, and runs after the secrets fetch, so no value is read where it could be printed. Both
-are in `cmd/git.go`, which calls them in `runRoot` and which will run once the "not ready"
-stop is gone.
+are in `cmd/git.go`, which `runRoot` calls: the first before the build, the second after the secrets are fetched.
 
 ### Agents That Filter Variables
 
@@ -1086,6 +1098,8 @@ That run used a throwaway key. A second one used the session token instead: a fe
 worked, and a wrong token, a wrong gateway host key and an unlisted push were
 refused. With the wrong token, git waited until it was killed, so the gateway has to
 close the connection.
+
+**Tried for task 06.** The launch steps run against a fake runtime for both Docker and Apple's `container`: the order of the steps, a failure at each step, Ctrl+C at each point, the token and the key in no argv, environment or file, the key cleared after load, the launch lines, and the stale network rule on recorded listings. Real git also runs through the built `ccodolo-agent connect` as the transport, against the gateway in the test. **Not run:** any container, the path through OpenSSH and the SSH config (`scripts/verify.sh container` has the checks), a signature shown as Verified on a real forge, Apple's runtime, and Windows.
 
 **Read, not run.** The statements about iron-proxy come from its source and
 README. The Strands Decider figures are the project's own.

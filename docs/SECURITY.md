@@ -23,6 +23,12 @@ does not keep anything in the container away from the agent.
   [What the Agent Can Leave Behind](git-safety.md).
 - **Your account's integrations.** Account connectors are off until you turn
   them on: see [Account Connectors](account-connectors.md).
+- **Your SSH key, with `[git]` on.** The agent container never holds it. A gateway
+  in a container of its own does, and the agent holds a random token for the
+  session that opens the gateway and signs nothing. The gateway lets the agent
+  fetch and push only the repositories you list, and signs only commits and tags
+  for your address. See [Git Keys](git-keys.md). This is new, and no launch has
+  been run on a real forge, on Apple's runtime or on Windows yet.
 
 ## What It Does Not Protect
 
@@ -33,7 +39,12 @@ does not keep anything in the container away from the agent.
   your CI service: see [What the Agent Can Leave Behind](git-safety.md).
 - **Against a container escape.** The boundary is the container runtime's.
   [Container Hardening](#container-hardening) lists what ccodolo adds.
-- **The network.** The container can reach anything your host can.
+- **The network.** The container can reach anything your host can. `[git]` limits
+  what your key can do, and not where the agent can connect: with `[network]` off,
+  a key that someone gives the agent, or an SSH config that skips the gateway,
+  still works, and the launch says so. The agent can also sign any commit that
+  passes the gateway's checks, without asking you, and can turn signing off for a
+  commit.
 - **Against the agent ignoring its limits.** `mcp`, `plugins` and
   `account_connectors` shape what the agent loads. They are not a wall.
 
@@ -160,6 +171,18 @@ security bug, not a style issue.
   the check needs, and pass no value or parser message on.
 - **A failed fetch stops the launch.** The container never starts with some
   of its secrets missing.
+- **The key and the session token travel on standard input or by name.** The key
+  goes to the gateway on the standard input of `exec -i <gateway> ccodolo-git-gateway load`,
+  built from byte slices that are cleared afterwards, and is in no argument, file,
+  environment or error. The token goes to the gateway the same way, and to the
+  agent as a bare `-e NAME` with the value in the environment of the runtime CLI,
+  as `[secrets]` do. A test records every runtime call and looks for both.
+- **A session never starts without its sidecar.** A failure after the session
+  network exists, and Ctrl+C, stop the gateway and remove the network. The sidecar
+  also stops when the agent container's connection to it closes. The agent never
+  falls back to a direct SSH connection. The sidecar's directory,
+  `~/.ccodolo/projects/<project>/sidecar/`, is never mounted into the agent: the
+  launch refuses a volume that contains it, is inside it, or links to it.
 - **A secret cannot steer the runtime CLI.** Names that change how `docker`
   or `container` runs are refused: see
   [Secrets](secrets.md#some-names-are-not-allowed).

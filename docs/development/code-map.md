@@ -22,7 +22,8 @@ ccodolo/
 │   ├── dashboard.go                 # dashboard subcommand; deprecated --dashboard flag warning
 │   ├── connectorlookup.go           # dockerLookup seam, lookupFor (per-agent lookup), prepareLookup (checks, image build) and lookupRun.run (lookup, parse, save the table)
 │   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
-│   ├── git.go                       # checkGitReady: the stop for a launch with [git] on, until the git sidecar launches
+│   ├── git.go                       # checkGitIdentityEnvironment and checkGitIdentityVars: the committer address checks
+│   ├── gitlaunch.go                 # The launch with [git] on: early checks (host keys, op:// build, reserved names), startGit (keys, session id and token, load document, StartGit), runWithGit (git settings, Apply, launch lines, run), the first launch marker, ensureSidecarDirs. Seams: gitBackend, gitKeyLoad, dockerRunWith, gitNow, gitRandom, gitContext
 │   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
 │   ├── network.go                   # checkNetworkReady: the stop for a launch with [network] on, until the proxy sidecar launches
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
@@ -67,13 +68,21 @@ ccodolo/
 │   │   ├── golden_test.go           # Golden Dockerfile and tag with no section on (testdata/), and the helper variant
 │   │   ├── standin_test.go          # Made up agent and tools that the goldens render from, so a catalog bump does not change them
 │   │   ├── dockerfile_test.go
-│   │   ├── exec_unix.go             # execCLI: replace the process via execve (see Architecture Notes)
-│   │   ├── exec_windows.go          # execCLI: child process with inherited console (no execve on Windows)
+│   │   ├── exec_unix.go             # execCLI: replace the process via execve (see Architecture Notes). execCLIAfter ignores its callback
+│   │   ├── exec_windows.go          # execCLI: child process with inherited console (no execve on Windows). execCLIAfter runs the callback when the CLI ends: it stops the sidecars
+│   │   ├── gitsession.go            # Backend.StartGit: network, gateway, address, load; Stop; RunExtras (what the agent container gets). The model for the proxy sidecar
 │   │   ├── gitguard.go              # Read only mounts of .git/hooks and .git/config, notice about hooks the agent can change
 │   │   ├── hash.go                  # SHA-256 image tag computation
 │   │   ├── hash_test.go
 │   │   ├── hooks.go                 # Host-side startup-hook pre-flight warning
 │   │   ├── hooks_test.go
+│   │   ├── sidecar_names.go         # ccodolosc- names (no "ccodolo-"), the ccodolo.role and ccodolo.session labels, NewSessionID
+│   │   ├── sidecar_argv.go          # Pure argv for every sidecar runtime call, both backends: network create/remove, the sidecar run, inspect, load, remove, network listing
+│   │   ├── sidecar_parse.go         # Pure readers of each runtime's inspect and network output, and staleNetworks (the cleanup rule, with a clock)
+│   │   ├── sidecar_backend.go       # The seam (CLI, Invocation, OSExec), Backend: CreateNetwork, StartSidecar, SidecarAddress, Load (retry while it starts), CleanStaleNetworks
+│   │   ├── sidecarmount.go          # The sidecar directory of a project, and the refusal of a volume that contains, is inside or links to it
+│   │   ├── sidecar_test.go          # The fake CLI tests: order, one failure per step, Ctrl+C, secrets, stale networks, runArgs with and without extras, lookupArgs unchanged
+│   │   ├── gitssh_test.go           # The Dockerfile with [git] on: openssh-client and the SSH config. testdata/git.Dockerfile is the golden; testdata/sidecar/ holds the recorded runtime output
 │   │   ├── limits.go                # Hardening flags, CPU limit, published ports
 │   │   ├── lookup.go                # Lookup: one non-interactive run of the project's image (argv, stdin kept open until answered, timeout)
 │   │   ├── lookup_test.go
@@ -179,14 +188,15 @@ ccodolo/
 │   ├── PRODUCT.md, DESIGN.md, SECURITY.md  # Principles: read before changing behaviour
 │   └── development/                 # For people changing the code: testing, CI, this map, subsystem notes
 ├── sidecar/
-│   ├── agent-helper/                # ccodolo-agent: version, export, hold. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
+│   ├── agent-helper/                # ccodolo-agent: version, export, hold, connect (the image's ProxyCommand: sends the token line, joins the streams) and known-hosts (the gateway's host key under the alias ccodolo-gateway), in connect_linux.go. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
 │   └── git-gateway/                 # Dockerfile of the git gateway image: for now only the helper
 ├── scripts/
 │   ├── verify.sh                    # Self-verification: quick, agents, container modes (see Go Code Validation)
 │   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev) with the helper
 │   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command)
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
-│       └── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
+│       ├── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
+│       └── gitsession/              # Go helper: keygen, and start (the real StartGit with the real runtime), for the git session checks of verify.sh container
 ├── release/
 │   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build
 │   └── macos-frameworks/            # Link-time CoreFoundation stub for the darwin/arm64 ccodolo-1password cross-compile

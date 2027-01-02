@@ -50,7 +50,7 @@ It installs with `npm install --global=false --location=project --prefix <dir>`,
 
 ### `container`
 
-Builds an image and runs basic checks inside it. It builds a second image with `[git]` on, from the sidecar images of `scripts/build-sidecars.sh`, and checks that it holds `ccodolo-agent`, that the lifeline holds a connection, that `session.sh` is still PID 1 and that `docker stop` is still fast. It prints NOT RUN when Docker is missing.
+Builds an image and runs basic checks inside it. It builds a second image with `[git]` on, from the sidecar images of `scripts/build-sidecars.sh`, and checks that it holds `ccodolo-agent`, that the lifeline holds a connection, that `session.sh` is still PID 1 and that `docker stop` is still fast. It also runs a git session against an sshd container that stands in for the forge: `scripts/verify/gitsession` starts the network and the gateway with the same code a launch uses (the real argv and the real load), and the agent is the project image running `sleep`. It checks that the SSH config is in the image and that `/etc/ssh/ssh_config.d/*.conf` is read (`ssh -G`), a clone, a signed commit and a signed tag that the forge holds, a push to a repository that is only in `fetch` that is refused, a repository that is not listed that is refused, that `docker inspect` of the gateway holds no token or key, that the sidecar is not in the session listing, and that `docker kill` of the agent stops the gateway. `CCODOLO_VERIFY_SLOW=1` adds a pause of 100 seconds, which is longer than the keepalive. It prints NOT RUN when Docker is missing, and **nobody has run it yet**: the checks were written on a machine with no Docker.
 
 ## Manual Checks
 
@@ -84,6 +84,32 @@ exit
 # loading. while the connectors are fetched, r, Add a server), diff + confirmation before saving.
 # With any of --agent, --tools, --mcps, --connectors no screen opens at all
 ```
+
+### Git Launch Checks for a Person
+
+These need a Mac, a Windows machine or a GitHub account, and have not been run by anyone. Report each as NOT RUN until you have.
+
+**On Docker.** Run `scripts/verify.sh container` and read every line. Then, by hand:
+
+1. Make a throwaway key and add it to a test GitHub account twice, as an authentication key and as a Signing Key. Use an `email` that is verified on the account.
+2. Set `[git]` for a test project with that key, `github.com` and a repository you own. Launch it with `ccodolo --project test-git`. Check the launch line and the first launch note.
+3. In the agent, make a commit and an annotated tag with `git tag -m msg v0`, and push both. On GitHub, both must show as Verified.
+4. Press Ctrl+D. Run `docker ps -a` and `docker network ls`. The gateway must be gone. The network stays until the next launch removes it, after ten minutes.
+5. Launch again. Detach with Ctrl+], run `docker ps`, and reattach with the dashboard or `--exec`. Write down what git does after the reattach. The gateway's connection belongs to the agent container, so it is expected to stay open.
+6. Pause the agent with `docker pause <name>` for more than 75 seconds (the connection's keepalive is 15 seconds idle, then four probes 15 seconds apart), unpause it, and run `git fetch`. Write down what happens. The kernel answers the probes for a paused container, so the connection is expected to survive. If it does not, the gateway has stopped and git says so.
+7. In the agent, run `ssh -G github.com`. The `proxycommand` must be `ccodolo-agent connect`. Run `git clone` of a repository you did not list. It must be refused.
+8. Read `~/.ccodolo/projects/test-git/sidecar/logs/git-gateway.log`. On Linux the file may belong to another user id. Write down who owns it.
+9. Check `docker inspect` of the gateway while it runs: the token and the key must not be in the output.
+10. Check that `--tmpfs /run/ccodolo:rw,noexec,nosuid,size=1m,uid=65532,gid=65532,mode=0700` was accepted: the gateway runs. If Docker refuses the `uid` option, the launch stops with Docker's message.
+
+**On Apple's runtime.** Use `runtime = "apple"`, and build the sidecar images with `scripts/build-sidecars.sh container`. Then do steps 1 to 4 and 7 above with `container` in place of `docker`. Also check what the code could not:
+
+- `container network list --format json` and `container inspect <name>` print the shapes that `internal/docker/testdata/sidecar/apple-*.json` hold. If a field is named differently, `sidecar_parse.go` needs a change.
+- The agent reaches the gateway at the address in `CCODOLO_GIT_GATEWAY`, on a network made with `container network create`.
+- Whether the gateway can run with `--read-only` and `--tmpfs /run/ccodolo`, and who owns a tmpfs there. Today the code uses neither.
+- `container stop` then `container delete --force` leaves nothing behind, and `container network delete` removes the network.
+
+**On Windows.** Launch a project with `[git]` on from Windows Terminal. Type in the agent. Make a commit and push it. Press Ctrl+D, and check that the gateway and the network are gone. Launch again and close the console window: the gateway must stop when the container ends.
 
 ## The Docs Are Tested Too
 

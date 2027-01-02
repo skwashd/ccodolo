@@ -33,6 +33,10 @@ type RunExtras struct {
 	// Secrets reach the container as a bare -e NAME each, with the value in
 	// the environment of the CLI, exactly as the user's [secrets] do.
 	Secrets []secrets.Var
+	// After is called when the CLI has ended, on a platform where ccodolo
+	// stays alive to wait for it (Windows). On Unix the CLI replaces ccodolo,
+	// so it never runs, and the sidecars stop through their lifeline instead.
+	After func()
 }
 
 // Run launches a new container. secretVars are added to the environment
@@ -115,7 +119,11 @@ func RunWith(rt Runtime, cfg *config.Config, project, workdir, imageTag string, 
 	}
 
 	setTerminalTitle(project)
-	return execCLI(rt, args, secretEnv(secretVars))
+	var after func()
+	if extras != nil {
+		after = extras.After
+	}
+	return execCLIAfter(rt, args, secretEnv(secretVars), after)
 }
 
 // secretEnv formats secret vars as NAME=value entries for the environment
@@ -198,7 +206,7 @@ func credentialMountWarnings(vols []config.Volume) []string {
 	for _, v := range vols {
 		if isCredentialPath(v.Host) || isCredentialPath(v.Container) {
 			warnings = append(warnings, fmt.Sprintf(
-				"Warning: %s is bind-mounted from Windows; Docker Desktop shares files as mode 0777, which OpenSSH and GnuPG reject. Use HTTPS with a credential helper for git instead.",
+				"Warning: %s is bind-mounted from Windows; Docker Desktop shares files as mode 0777, which OpenSSH and GnuPG reject. For git, turn on [git] (docs/git-keys.md) or use HTTPS with a credential helper instead.",
 				v.Container))
 		}
 	}
@@ -265,8 +273,22 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 	if err := checkMountPath(rt, projectPath); err != nil {
 		return fmt.Errorf("project directory: %w", err)
 	}
-	if _, err := gitGuardMounts(cfg, workdir, "/"); err != nil {
+	guard, err := gitGuardMounts(cfg, workdir, "/")
+	if err != nil {
 		return err
+	}
+	// The working directory is bound writable, and so is each guard mount's
+	// source, which can be elsewhere for a linked worktree. A launch from a
+	// parent of the project's sidecar directory would give the agent its log.
+	if sidecarsInUse(cfg, projectPath) {
+		if err := CheckSidecarMount(projectPath, workdir, "the working directory"); err != nil {
+			return err
+		}
+		for _, m := range guard {
+			if err := CheckSidecarMount(projectPath, m.src, "the git directory "+m.src); err != nil {
+				return err
+			}
+		}
 	}
 	for _, v := range cfg.Volumes {
 		hostPath, err := config.ExpandHome(v.Host)
@@ -280,7 +302,7 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 			return fmt.Errorf("volume host path %q: %w", v.Host, err)
 		}
 		if sidecarsInUse(cfg, projectPath) {
-			if err := checkSidecarMount(projectPath, hostPath, v.Host); err != nil {
+			if err := CheckSidecarMount(projectPath, hostPath, fmt.Sprintf("volume host path %q", v.Host)); err != nil {
 				return err
 			}
 		}

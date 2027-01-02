@@ -217,9 +217,17 @@ func mergeGit(global, project *GitConfig) (*GitConfig, *GitOrigins) {
 			index[k] = i
 			m.Hosts = append(m.Hosts, GitHost{Host: h.Host, Port: h.Port})
 			o.Hosts = append(o.Hosts, make(map[string]StepOrigin))
+			o.Replaced = append(o.Replaced, make(map[string]bool))
 			o.Hosts[i]["host"] = origin
 		}
 		dst, ho := &m.Hosts[i], o.Hosts[i]
+		// replaces notes a value that the project sets over one that the global
+		// config set.
+		replaces := func(key string) {
+			if prev, had := ho[key]; had && prev == OriginGlobal && origin == OriginProject {
+				o.Replaced[i][key] = true
+			}
+		}
 		if origin == OriginProject {
 			// The project's spelling of the host name wins.
 			dst.Host = h.Host
@@ -231,12 +239,15 @@ func mergeGit(global, project *GitConfig) (*GitConfig, *GitOrigins) {
 			dst.HostKey, ho["host_key"] = h.HostKey, origin
 		}
 		if h.Push != nil {
+			replaces("push")
 			dst.Push, ho["push"] = slices.Clone(h.Push), origin
 		}
 		if h.Fetch != nil {
+			replaces("fetch")
 			dst.Fetch, ho["fetch"] = slices.Clone(h.Fetch), origin
 		}
 		if h.Public != nil {
+			replaces("public")
 			v := *h.Public
 			dst.Public, ho["public"] = &v, origin
 		}
@@ -259,6 +270,10 @@ type GitOrigins struct {
 	// Hosts runs parallel to GitConfig.Hosts. Each map is keyed by TOML key,
 	// and "host" says which file introduced the host.
 	Hosts []map[string]StepOrigin
+	// Replaced runs parallel to Hosts. A key (push, fetch or public) is true when
+	// the project set it for a host that the global config also set it for, so
+	// the project's value replaced the global one.
+	Replaced []map[string]bool
 }
 
 // GitOrigin returns the file that [git] key came from, project when origins
@@ -270,6 +285,15 @@ func (cfg *Config) GitOrigin(key string) StepOrigin {
 		}
 	}
 	return OriginProject
+}
+
+// GitHostReplaced reports whether the project's value of key ("push", "fetch"
+// or "public") for Git.Hosts[i] replaced one that the global config set.
+func (cfg *Config) GitHostReplaced(i int, key string) bool {
+	if cfg.GitOrigins != nil && i >= 0 && i < len(cfg.GitOrigins.Replaced) {
+		return cfg.GitOrigins.Replaced[i][key]
+	}
+	return false
 }
 
 // GitHostOrigin returns the file that field of Git.Hosts[i] came from.

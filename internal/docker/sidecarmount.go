@@ -20,17 +20,17 @@ func SidecarDir(projectPath string) string {
 	return filepath.Join(projectPath, SidecarSubdir)
 }
 
-// checkSidecarMount refuses a volume whose host path contains the project's
+// CheckSidecarMount refuses a bind mount whose host path contains the project's
 // sidecar directory or is inside it. Symbolic links are resolved first, on the
 // part of each path that exists, so a link cannot name it in disguise. The
 // sidecar directory may not exist yet: a volume that contains its parent still
 // contains it once the launch makes it.
-func checkSidecarMount(projectPath, hostPath, entry string) error {
+func CheckSidecarMount(projectPath, hostPath, entry string) error {
 	sidecar := resolveExisting(SidecarDir(projectPath))
 	vol := resolveExisting(hostPath)
 	fold := runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 	if pathWithin(vol, sidecar, fold) || pathWithin(sidecar, vol, fold) {
-		return fmt.Errorf("volume host path %q contains or is inside the project's sidecar directory, %s. That directory holds what the sidecars keep, such as their logs, and the agent must never see it. Mount another path", entry, SidecarDir(projectPath))
+		return fmt.Errorf("%s contains or is inside the project's sidecar directory, %s. That directory holds what the sidecars keep, such as their logs, and the agent must never see it. Mount another path", entry, SidecarDir(projectPath))
 	}
 	return nil
 }

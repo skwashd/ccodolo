@@ -22,6 +22,13 @@ import (
 // ccodolo's own environment is never modified, and LookPath runs against it
 // unchanged.
 func execCLI(r Runtime, args []string, extraEnv []string) error {
+	return execCLIAfter(r, args, extraEnv, nil)
+}
+
+// execCLIAfter is execCLI with a call for when the CLI has ended. On Unix the
+// process is replaced, so after never runs: whatever it would clean up has to
+// stop on its own, which is what the sidecars' lifeline is for.
+func execCLIAfter(r Runtime, args []string, extraEnv []string, _ func()) error {
 	bin := r.Binary()
 	path, err := exec.LookPath(bin)
 	if err != nil {

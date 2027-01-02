@@ -136,6 +136,14 @@ the image runs as it does without a sidecar.
 Because `--build-only` builds the project image, it also needs the sidecar image
 when `[git]` is on.
 
+With `[git]` on, the image also gets `openssh-client` in its package list and a root
+owned file, `/etc/ssh/ssh_config.d/00-ccodolo.conf`. Debian's `/etc/ssh/ssh_config`
+includes that directory. The file sends every SSH connection through
+`ccodolo-agent connect`, trusts the gateway's host key for the session through
+`ccodolo-agent known-hosts`, and turns off identity files, agents and connection
+sharing. `ccodolo-ssh-sign` is linked too, as git's signing program. With no
+`[git]`, none of this is in the Dockerfile, and the image tag is what it was.
+
 ## Shell Support
 
 The container supports both **zsh** (default) and **bash**:

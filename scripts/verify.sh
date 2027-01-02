@@ -4,7 +4,8 @@
 #   scripts/verify.sh quick      vet, tests and lint with and without secrets_1password, Windows build
 #   scripts/verify.sh agents     real pinned agents against dummy MCP servers (no Docker, no credentials)
 #                                --allow-not-run=NAME[,NAME...] makes every other NOT RUN a FAIL (for CI)
-#   scripts/verify.sh container  build an image and run basic checks inside it, with and without a sidecar section (needs Docker)
+#   scripts/verify.sh container  build an image and run basic checks inside it, with and without a sidecar section,
+#                                and a git session against an sshd container (needs Docker; CCODOLO_VERIFY_SLOW=1 adds the pause check)
 #
 # Every check prints PASS, FAIL or NOT RUN with a reason. The exit status is
 # non-zero if any check FAILs. NOT RUN is never counted as a pass.
@@ -250,6 +251,7 @@ sidecar_checks() {
   check "container/image with a section on holds ccodolo-agent, owned by root, mode 0755" limit 60 docker run --rm --entrypoint sh "$simage" -c \
     'test "$(stat -c "%U %a" /usr/local/bin/ccodolo-agent)" = "root 755" && ccodolo-agent version && grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup'
   check "container/with no lifeline the image runs as before" limit 60 docker run --rm --entrypoint /usr/local/bin/ccodolo-startup "$simage" sh -c 'echo ok'
+  git_image_checks "$simage"
 
   # The lifeline: a listener on the host stands in for a sidecar's port 7000.
   if ! go build -o "$tmp/lifeline" ./scripts/verify/lifeline >"$LOG" 2>&1; then
@@ -310,7 +312,180 @@ sidecar_checks() {
   kill "$lpid" 2>/dev/null
   # The same program refuses to start the agent when an address does not answer.
   check "container/lifeline: an address with nothing on it stops the agent" limit 60 docker run --rm --entrypoint sh "$simage" -c \
-    'out=$(ccodolo-agent hold --wait 2s 127.0.0.1:9 -- echo ran 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "cannot reach" && ! echo "$out" | grep -qx ran'
+    'out=$(ccodolo-agent hold --wait 2s 127.0.0.1:9 -- echo ran 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out"   git_session_checks "$tmp" "$simage"
+| grep -q "cannot reach" && ! echo "$out" | grep -qx ran'
+}
+
+# git_image_checks IMAGE: what [git] adds to the project image: the SSH client,
+# the config that sends every connection to the gateway, and a stock
+# /etc/ssh/ssh_config that includes it. The last one is the check that the
+# config is read at all, so it is made on the image and not taken from the
+# Debian sources.
+git_image_checks() {
+  local simage=$1
+  check "container/git image has openssh-client, and the SSH config owned by root, mode 0644" limit 60 docker run --rm --entrypoint sh "$simage" -c \
+    'test -x /usr/bin/ssh && test "$(stat -c "%U %a" /etc/ssh/ssh_config.d/00-ccodolo.conf)" = "root 644" && grep -q "^  ProxyCommand /usr/local/bin/ccodolo-agent connect %h %p$" /etc/ssh/ssh_config.d/00-ccodolo.conf'
+  check "container/git image: /etc/ssh/ssh_config includes ssh_config.d/*.conf" limit 60 docker run --rm --entrypoint sh "$simage" -c \
+    "grep -q '^Include /etc/ssh/ssh_config.d/\\*.conf' /etc/ssh/ssh_config"
+  # ssh -G prints the options it would use for a host, without connecting.
+  check "container/git image: OpenSSH reads our config (ProxyCommand, HostKeyAlias, KnownHostsCommand, StrictHostKeyChecking)" limit 60 docker run --rm --entrypoint sh "$simage" -c \
+    'out=$(ssh -G forge.example.com) || exit 1
+     # Some versions of OpenSSH print the ProxyCommand with %h and %p, and some with the host and port.
+     for want in "proxycommand /usr/local/bin/ccodolo-agent connect (%h %p|forge.example.com 22)" "hostkeyalias ccodolo-gateway" "knownhostscommand /usr/local/bin/ccodolo-agent known-hosts.*" "stricthostkeychecking (true|yes)" "controlmaster (false|no)"; do
+       echo "$out" | grep -Eqix "$want" && continue
+       echo "ssh -G has no line: $want"
+       echo "$out" | grep -Ei "^(proxycommand|hostkeyalias|knownhostscommand|stricthostkeychecking|controlmaster) "
+       exit 1
+     done'
+  check "container/git image: ccodolo-ssh-sign is linked, and ssh with no gateway fails closed" limit 60 docker run --rm --entrypoint sh "$simage" -c \
+    'test -L /usr/local/bin/ccodolo-ssh-sign && ! ssh -o BatchMode=yes -l git ccodolo-sign.invalid ccodolo-sign </dev/null 2>/dev/null'
+}
+
+# forge_image TMP: builds an sshd container to be the forge, with one bare
+# repository to push to (owner/app) and one to fetch from (owner/lib), and
+# prints the image name. Its host key is made in the image, so it is known
+# before the gateway is told about it.
+forge_image() {
+  local dir=$1
+  cat >"$dir/Dockerfile" <<'DOCKERFILE'
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server git \
+ && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -s /bin/bash git && mkdir -p /run/sshd /home/git/.ssh && ssh-keygen -A \
+ && printf 'PasswordAuthentication no\nPubkeyAuthentication yes\nAllowUsers git\n' > /etc/ssh/sshd_config.d/ccodolo-verify.conf
+COPY authorized_keys /home/git/.ssh/authorized_keys
+RUN chown -R git:git /home/git/.ssh && chmod 700 /home/git/.ssh && chmod 600 /home/git/.ssh/authorized_keys \
+ && su git -c 'mkdir -p ~/owner && git init -q --bare -b main ~/owner/app.git && git init -q --bare -b main ~/owner/lib.git && git init -q --bare -b main ~/owner/other.git'
+DOCKERFILE
+  # A time limit and the full output: a build that stalls then fails, and the
+  # log says at which step.
+  limit 600 docker build --progress=plain -t ccodolo-verify-forge "$dir" >"$LOG" 2>&1
+}
+
+# git_session_checks TMP IMAGE: the session of a launch with [git] on, against
+# an sshd container as the forge. gitsession starts the network and the gateway
+# with the same code a launch uses, and the agent is the project image running
+# sleep, because the real agent needs a login. The checks: a signed commit, a
+# push, a refused push, a refused repository, the gateway's inspect output
+# holding no secret, the gateway stopping when the agent is killed, and one
+# session in the dashboard's listing.
+git_session_checks() {
+  local tmp=$1 simage=$2
+  local dir=$tmp/gitsession-work forge=ccodolo-verify-forge-$$ agent=ccodolo-verify-agent-$$
+  mkdir -p "$dir/forge"
+  if ! go build -o "$tmp/gitsession" ./scripts/verify/gitsession >"$LOG" 2>&1; then
+    fail "container/git session: build the test program" "go build failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  "$tmp/gitsession" keygen "$dir" && cp "$dir/key.pub" "$dir/forge/authorized_keys"
+  if ! forge_image "$dir/forge"; then
+    fail "container/git session: build the forge image" "docker build failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  local hostkey
+  hostkey=$(docker run --rm --entrypoint cat ccodolo-verify-forge /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $1 " " $2}')
+  if ! docker run -d --name "$forge" ccodolo-verify-forge /usr/sbin/sshd -D -e >"$LOG" 2>&1; then
+    fail "container/git session: start the forge" "docker run failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  # shellcheck disable=SC2064
+  trap "docker rm -f '$agent' '$forge' >/dev/null 2>&1; rm -rf '$tmp' '$LOG'" EXIT
+  if ! "$tmp/gitsession" start -runtime docker -image ccodolo-git-gateway:dev -dir "$dir" -key "$dir/key" \
+    -host forge -hostkey "$hostkey" -push owner/app -fetch owner/lib >"$LOG" 2>&1; then
+    fail "container/git session: the gateway starts and takes its settings" "gitsession start failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  pass "container/git session: the gateway starts and takes its settings"
+  # shellcheck disable=SC1091
+  . "$dir/session.sh"
+  docker network connect --alias forge "$NETWORK" "$forge" >"$LOG" 2>&1
+  if ! docker run -d --name "$agent" --network "$NETWORK" --env-file "$dir/agent.env" \
+    --entrypoint /usr/local/bin/ccodolo-startup "$simage" sleep 600 >"$LOG" 2>&1; then
+    fail "container/git session: start the agent container" "docker run failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    docker rm -f "$GATEWAY" >/dev/null 2>&1
+    docker network rm "$NETWORK" >/dev/null 2>&1
+    return
+  fi
+  sleep 3
+  agent_run() { limit 60 docker exec -u coder "$agent" sh -c "$1"; }
+
+  check "container/git session: clone a listed repository" agent_run 'cd /tmp && git clone -q git@forge:owner/app.git app'
+  check "container/git session: a signed commit, pushed" agent_run \
+    'cd /tmp/app && git checkout -q -b main && git commit -q --allow-empty -m "from the agent" && git push -q origin HEAD:main'
+  check "container/git session: the forge holds an SSH signature on that commit" limit 60 docker exec -u git "$forge" sh -c \
+    "git -C /home/git/owner/app.git cat-file commit main | grep -q 'BEGIN SSH SIGNATURE'"
+  check "container/git session: a signed tag is pushed" agent_run \
+    'cd /tmp/app && git tag -m "a tag" v1 && git push -q origin v1'
+  check "container/git session: a repository that is only in fetch clones" agent_run 'cd /tmp && git clone -q git@forge:owner/lib.git lib'
+  if agent_run 'cd /tmp/lib && git checkout -q -b main && git commit -q --allow-empty -m nope && git push -q origin HEAD:main' >"$LOG" 2>&1; then
+    fail "container/git session: a push to a repository that is only in fetch is refused" "the push worked"
+  else
+    pass "container/git session: a push to a repository that is only in fetch is refused"
+  fi
+  if agent_run 'cd /tmp && git clone -q git@forge:owner/other.git other' >"$LOG" 2>&1; then
+    fail "container/git session: a repository that is not listed is refused" "the clone worked"
+  else
+    pass "container/git session: a repository that is not listed is refused"
+  fi
+  if agent_run 'ssh -o BatchMode=yes git@forge.invalid true' >"$LOG" 2>&1; then
+    fail "container/git session: a shell on the forge is refused" "ssh ran a command"
+  else
+    pass "container/git session: a shell on the forge is refused"
+  fi
+  # Nothing secret is in what the runtime shows about the gateway.
+  local keybody
+  keybody=$(sed -n 2p "$dir/key")
+  if docker inspect "$GATEWAY" | grep -qF -e "$TOKEN" -e "$keybody"; then
+    fail "container/git session: docker inspect of the gateway shows no token or key" "a secret is in the output"
+  else
+    pass "container/git session: docker inspect of the gateway shows no token or key"
+  fi
+  # One session in the listing the dashboard uses, and not two.
+  local listed
+  listed=$(docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -c "^$agent$")
+  if [ "$listed" -eq 1 ] && [ "$(docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -c ccodolosc)" -eq 0 ]; then
+    pass "container/git session: the sidecar is not in the session listing"
+  else
+    fail "container/git session: the sidecar is not in the session listing" "$(docker ps -a --filter name=ccodolo- --format '{{.Names}}' | tr '\n' ' ')"
+  fi
+  if [ -n "${CCODOLO_VERIFY_SLOW:-}" ]; then
+    # The kernel answers the keepalive probes for a paused
+    # container, so the lifeline is expected to survive a pause.
+    docker pause "$agent" >/dev/null 2>&1
+    sleep 100
+    docker unpause "$agent" >/dev/null 2>&1
+    sleep 2
+    if [ "$(docker inspect -f '{{.State.Running}}' "$GATEWAY" 2>/dev/null)" = true ] && agent_run 'cd /tmp/app && git fetch -q origin' >"$LOG" 2>&1; then
+      pass "container/git session: the gateway survives a 100 second pause of the agent, and git works after it"
+    else
+      fail "container/git session: the gateway survives a 100 second pause of the agent, and git works after it" "gateway running: $(docker inspect -f '{{.State.Running}}' "$GATEWAY" 2>&1)"
+    fi
+  else
+    not_run "container/git session: docker pause for longer than the keepalive" "it takes two minutes: set CCODOLO_VERIFY_SLOW=1 to run it"
+  fi
+  # docker kill of the agent closes the lifeline, and the gateway stops.
+  docker kill "$agent" >/dev/null 2>&1
+  local i gone=
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if ! docker inspect "$GATEWAY" >/dev/null 2>&1; then
+      gone=1
+      break
+    fi
+    sleep 1
+  done
+  if [ -n "$gone" ]; then
+    pass "container/git session: docker kill of the agent stops the gateway"
+  else
+    fail "container/git session: docker kill of the agent stops the gateway" "the gateway was still there after 15 seconds"
+  fi
+  docker network rm "$NETWORK" >/dev/null 2>&1
+  not_run "container/git session: detach and reattach with tmux" "needs a terminal and a login: the steps are in docs/development/testing.md"
+  not_run "container/git session: signed commit and tag shown as Verified on GitHub, on Docker and on Apple's runtime, and a launch on Windows" "needs a person with a GitHub account, a Mac and a Windows machine: the steps are in docs/development/testing.md"
 }
 
 mode_container() {
@@ -390,8 +565,8 @@ mode_container() {
     -e GIT_AUTHOR_NAME=t -e GIT_AUTHOR_EMAIL=t@example.com -e GIT_COMMITTER_NAME=t -e GIT_COMMITTER_EMAIL=t@example.com \
     -w /w --entrypoint sh "$image" -c 'git config --global --add safe.directory /w; echo more >README; git add -A && git commit -q -m second && git show HEAD:.kiro/settings/mcp.json | grep -q "\"repo\""'
   # The default image has no sidecar helper and no lifeline.
-  check "container/default image is unchanged: no helper, no lifeline" limit 60 docker run --rm --entrypoint sh "$image" -c \
-    'test ! -e /usr/local/bin/ccodolo-agent && ! grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup'
+  check "container/default image is unchanged: no helper, no lifeline, no SSH config of ours" limit 60 docker run --rm --entrypoint sh "$image" -c \
+    'test ! -e /usr/local/bin/ccodolo-agent && ! grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup && test ! -e /etc/ssh/ssh_config.d/00-ccodolo.conf'
   sidecar_checks "$tmp"
   not_run "container/launch with MCP and plugin limits" "needs a login-free agent run in a container; do it by hand with the steps in docs/development/testing.md"
 }

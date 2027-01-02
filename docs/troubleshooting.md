@@ -118,3 +118,43 @@ after that session's hygiene step had already run.
 **Fix**: run `ccodolo repair-worktrees` from anywhere in the repository (see
 [Git Worktrees](git-worktrees.md)). Never run `git worktree prune` on the
 host before repairing.
+
+## A Launch With `[git]` Stops, or Git Cannot Reach the Gateway
+
+`[git]` is new and no launch has been run on a real forge yet, so expect some of
+these. The page for the feature is [Git Keys](git-keys.md).
+
+- **`[git] host "..." is not one of the forges whose host key ships with ccodolo`.**
+  Run the `ssh-keyscan` command in the message, check what it prints against the
+  forge's documentation, and put it in `host_key`. ccodolo never trusts a host key
+  on first use.
+- **`this build of ccodolo has no 1password support`.** The `key` is an `op://`
+  reference and this is the default build. Install the `ccodolo-1password` build, or
+  use a path to a key file.
+- **`ccodolo sets CCODOLO_LIFELINE, CCODOLO_HELD and every CCODOLO_GIT_ variable itself`.** A name
+  in `[environment]`, `passthrough_vars` or a secret clashes. Rename it.
+- **A launch stops at the key.** The message names the key and what to do. A key with
+  a passphrase needs a terminal. A hardware key cannot be used.
+- **`starting the git gateway` or `sending the git gateway its settings` fails.** ccodolo
+  has stopped the gateway and removed the network. The message has the runtime's own
+  words. If the gateway refused its settings, the reason is there, and never the key.
+- **Git in the container says the gateway has stopped, and that there is no other
+  route.** The gateway stops when its connection to the agent container closes, or two minutes
+  after it starts if the agent never connects. The session goes on, but
+  git over SSH and signing are gone. Start a new session. ccodolo never falls back to a
+  direct connection.
+- **The forge shows the commit as Unverified.** The key has to be added to the
+  account a second time as a signing key, where the forge has that, and `email` has to
+  be a verified address on the account. See [Setting Up the Forge](git-keys.md#setting-up-the-forge).
+- **A push is refused.** Only the repositories in `push` can be pushed to, and only
+  those in `push` and `fetch` can be fetched. Private submodules count. `public = true`
+  does not work in this version.
+- **`ssh` in the container ignores the gateway.** A file in `~/.ssh/config` or in a mounted
+  directory overrides ccodolo's system config. Remove it: see
+  [Your Own SSH Config](git-keys.md#your-own-ssh-config).
+- **The gateway's log.** It is in `~/.ccodolo/projects/<project>/sidecar/logs/git-gateway.log`.
+  On Linux the gateway runs as another user, so the file can belong to a user id that is
+  not yours and may need `sudo` to read.
+- **A network named `ccodolosc-net-...` is left behind.** It is empty and harmless. The
+  next launch removes it once it is more than ten minutes old. To remove it now, run
+  `docker network rm <name>`, or `container network delete <name>`.

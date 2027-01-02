@@ -623,3 +623,41 @@ func TestLoadCatchesHostListedTwiceInOneFile(t *testing.T) {
 		})
 	}
 }
+
+// A project list that replaces a global one is recorded, so the launch can say
+// so. A list the global config did not set, and a host only one file has, are
+// not replacements.
+func TestMergeGitRecordsReplacedLists(t *testing.T) {
+	global := &Config{Git: &GitConfig{Hosts: []GitHost{
+		{Host: "github.com", Push: []string{"g/push"}, Fetch: []string{}, Public: bptr(true)},
+		{Host: "gitlab.com", Push: []string{"g/x"}},
+		{Host: "only.example.com", Push: []string{"g/y"}},
+	}}}
+	project := &Config{Git: &GitConfig{Hosts: []GitHost{
+		{Host: "github.com", Push: []string{"p/push"}, Fetch: []string{"p/fetch"}},
+		{Host: "gitlab.com", Fetch: []string{"p/lab"}},
+		{Host: "mine.example.com", Push: []string{"p/mine"}},
+	}}}
+	m := Merge(global, project)
+	cases := []struct {
+		host int
+		key  string
+		want bool
+	}{
+		{0, "push", true},    // both set it
+		{0, "fetch", true},   // global had an empty list, which counts as set
+		{0, "public", false}, // the project left it alone
+		{1, "push", false},   // the project did not set it
+		{1, "fetch", false},  // the global config had none, so nothing was replaced
+		{2, "push", false},   // a global only host
+		{3, "push", false},   // a project only host
+	}
+	for _, tc := range cases {
+		if got := m.GitHostReplaced(tc.host, tc.key); got != tc.want {
+			t.Errorf("GitHostReplaced(%d, %s) = %v, want %v", tc.host, tc.key, got, tc.want)
+		}
+	}
+	if (&Config{}).GitHostReplaced(0, "push") {
+		t.Error("a config with no origins replaced nothing")
+	}
+}
