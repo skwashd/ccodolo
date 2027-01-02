@@ -252,9 +252,10 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	// The set that the proxy will search with, built here by the same code, before any
 	// container: a long value is searched by a window of it, more than
 	// netpolicy.MaxSecrets secrets are refused by name, and a set that is too big is
-	// refused. Names only. A secret with no host list of its own is swapped at the
+	// refused. Names only. A secret with no host list of its own is swapped at the agent's own hosts and at the
 	// user's own entries of allow, which the proxy works out from the same policy.
 	swapPatterns, unswappable := netpolicy.SwapPatterns(&policy)
+	userSwap, agentSwap, _ := netpolicy.SwapPatternsBySource(&policy)
 	var setInputs []netpolicy.SecretInput
 	for _, s := range bundle.Secrets {
 		setInputs = append(setInputs, netpolicy.SecretInput{Name: s.Name, Value: s.Value, Credential: s.Credential, Placeholder: s.Placeholder, Hosts: s.Hosts})
@@ -365,7 +366,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	nl.agentVars = bundle.AgentVars(vars)
 	nl.credInfo = netcred.LaunchInfo{
 		Credentials: bundle.Credentials(), AgentHosts: agentHosts(&policy), Classic: bundle.Classic,
-		Held: bundle.HeldNames(), SwapHosts: swapHostStrings(swapPatterns), Unswappable: unswappable,
+		Held: bundle.HeldNames(), SwapHosts: swapHostStrings(userSwap), AgentSwapHosts: swapHostStrings(agentSwap), Unswappable: unswappable,
 		Passthrough: passthroughSet(cfg.PassthroughVars, os.Getenv),
 		Shortened:   shortened,
 	}

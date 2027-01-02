@@ -99,7 +99,10 @@ type leakPolicy struct {
 	TCP         []string            `json:"tcp"`
 	Deny        []string            `json:"deny"`
 	AgentHosts  []string            `json:"agent_hosts"`
-	Git         []struct {
+	// AgentConnectors are the agent's connector hosts, which are allowed because
+	// the policy is built with a connector on.
+	AgentConnectors []string `json:"agent_connectors"`
+	Git             []struct {
 		Host   string   `json:"host"`
 		Port   int      `json:"port"`
 		Push   []string `json:"push"`
@@ -208,7 +211,7 @@ func loadLeakSet(t *testing.T) (map[string]*netpolicy.Policy, []leakCase, map[st
 			if policies[name] != nil {
 				t.Fatalf("%s: policy %q is defined twice", f, name)
 			}
-			in := netpolicy.Input{Agent: "claude", Hosts: netpolicy.AgentHosts{Observed: true, Always: lp.AgentHosts}, Unknown: lp.Unknown, Allow: lp.Allow, TCP: lp.TCP, Deny: lp.Deny, Credentials: lp.Credentials}
+			in := netpolicy.Input{Agent: "claude", Hosts: netpolicy.AgentHosts{Observed: true, Always: lp.AgentHosts, Connectors: lp.AgentConnectors}, Connectors: len(lp.AgentConnectors) > 0, Unknown: lp.Unknown, Allow: lp.Allow, TCP: lp.TCP, Deny: lp.Deny, Credentials: lp.Credentials}
 			for _, g := range lp.Git {
 				in.Git = append(in.Git, gitrules.Host{Name: g.Host, Port: g.Port, Push: g.Push, Fetch: g.Fetch, Public: g.Public})
 			}

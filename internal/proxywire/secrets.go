@@ -19,7 +19,7 @@ import (
 // A credential is a name in [network.credentials]. Its hosts are in the policy,
 // and only there, and they are pinned to it. Every other secret is a value that
 // [secrets] fetched: the proxy holds it, the agent has a placeholder in its
-// place, and the proxy swaps it at the hosts that the user allowed
+// place, and the proxy swaps it at the hosts that the user allowed and at the agent's own hosts
 // (netpolicy.SwapPatterns). The values of passthrough_vars are not here: the
 // agent holds the real ones and the proxy does not look for them.
 type SecretValue struct {

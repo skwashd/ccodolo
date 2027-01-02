@@ -10,8 +10,10 @@ package proxysidecar
 //	a wildcard rule: every depth, and the domain itself            TestIron_HeldSwapGlobReachesTheApexToo
 //	the decision service in front sees the placeholder only        TestIron_HeldSwapServiceSeesThePlaceholder
 //	the whole sidecar, with an entry of allow that is a wildcard   TestSidecar_HeldSecretAtAWildcardEntry
+//	the agent's own host, as the policy gives it                  TestIron_HeldSwapAtTheAgentsOwnHost
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -229,5 +231,53 @@ func TestSidecar_AReloadNeverLeavesASecretWiderThanTheRules(t *testing.T) {
 		if h.id != "before" && (strings.Contains(h.header.Get("Authorization"), testPassed) || strings.Contains(h.header.Get("Authorization"), testReal)) {
 			t.Errorf("%s: the real value reached the server after the reload", h.id)
 		}
+	}
+}
+
+// The agent's own hosts join the swap of a held secret. The patterns come from the policy, as
+// the launch makes them, and iron-proxy then swaps at the agent's host and at the user's, and at
+// no other, not at an agent host that a credential owns, and not at the connector host. The patterns are for port 443, and the test upstream has another port, so the port
+// is the upstream's. The decision service's side of this is the leak set (secrets_rules.json).
+func TestIron_HeldSwapAtTheAgentsOwnHost(t *testing.T) {
+	pol, err := netpolicy.Build(netpolicy.Input{
+		Agent: "claude", Unknown: "deny", Allow: []string{"other.test"},
+		// localhost is an agent host that a credential owns, and the connector host is not swapped at.
+		Hosts:       netpolicy.AgentHosts{Observed: true, Always: []string{"up.test", "localhost"}, Connectors: []string{"wild.test"}},
+		Connectors:  true,
+		Credentials: map[string][]string{"OWNER_KEY": {"localhost"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, agent, _ := netpolicy.SwapPatternsBySource(&pol)
+	if len(user) != 1 || user[0].Host != "other.test" || len(agent) != 1 || agent[0].Host != "up.test" || agent[0].Port != 443 {
+		t.Fatalf("user %v, agent %v", user, agent)
+	}
+	all, _ := netpolicy.SwapPatterns(&pol)
+	e, _, up := heldIron(t, func(port int) []netpolicy.Pattern {
+		out := slices.Clone(all)
+		for i := range out {
+			out[i].Port = port
+		}
+		return out
+	})
+	auth := map[string]string{"Authorization": "Bearer " + testHeldPH}
+	for _, host := range []string{"up.test", "other.test", "z.wild.test", "localhost", "wild.test"} {
+		doWith(t, e.client(false), "GET", "https://"+host+":"+strconv.Itoa(up.port)+"/", host, auth, "")
+	}
+	// Only a header: the body, the path and the query at the agent's host keep the placeholder.
+	doWith(t, e.client(false), "POST", "https://up.test:"+strconv.Itoa(up.port)+"/p/"+testHeldPH+"?k="+testHeldPH, "elsewhere", nil, "b="+testHeldPH)
+	for host, want := range map[string]string{"up.test": "Bearer " + testPassed, "other.test": "Bearer " + testPassed, "z.wild.test": "Bearer " + testHeldPH, "localhost": "Bearer " + testHeldPH, "wild.test": "Bearer " + testHeldPH} {
+		h, ok := up.byID(host)
+		if !ok {
+			t.Fatalf("%s: the server saw nothing", host)
+		}
+		if got := h.header.Get("Authorization"); got != want {
+			t.Errorf("%s: the server got %q, want %q", host, got, want)
+		}
+	}
+	h, _ := up.byID("elsewhere")
+	if strings.Contains(h.path+h.query, testPassed) || !strings.Contains(h.path, testHeldPH) {
+		t.Errorf("a placeholder outside a header was swapped at the agent's host: %q %q", h.path, h.query)
 	}
 }

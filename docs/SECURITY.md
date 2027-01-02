@@ -68,7 +68,7 @@ What it protects, when the launch works:
   `[network.credentials]` whose value came from your shell. The real value goes to the proxy on standard input, and iron-proxy reads it from its own environment. It
   is not in the agent's environment, in `inspect`, in the image, in the proxy's log, in a refusal or in any file. For a name in `[network.credentials]` the proxy swaps the token for the real value
   at the hosts you list, over TLS, in a header, and refuses the token anywhere else, and a key that is not yours at those hosts. For any other secret it swaps at the hosts that you
-  listed in `allow` (not the agent's own hosts or `mcp` servers, unless you listed them), over TLS, in a header, and refuses the token anywhere else. The price is that a secret that the agent uses for
+  listed in `allow` and at the agent's own hosts when it has a list of them (not the connector host, a host that a credential owns, or `mcp` servers, unless you listed them), over TLS, in a header, and refuses the token anywhere else. The price is that a secret that the agent uses for
   anything but a header sent to one of those hosts stops working: [What Stops Working](network.md#what-stops-working).
 - **The CA's key.** It goes to the proxy on standard input and is wiped. No container has `sidecar/ca/` as a mount, and
   the agent gets the certificate only.

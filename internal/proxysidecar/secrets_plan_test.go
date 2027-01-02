@@ -10,7 +10,7 @@ import (
 )
 
 // A secret with no host list of its own has a rule for each host of the user's own entries
-// of allow, with the port of the entry: a name, or a wildcard written as iron-proxy's glob.
+// of allow and of the agent's own hosts, with the port of the entry: a name, or a wildcard written as iron-proxy's glob.
 // The golden file of the credentials above has no port in any rule, and did not change.
 func TestConfigGoldenHeldSecrets(t *testing.T) {
 	p := ConfigParams{
@@ -22,6 +22,7 @@ func TestConfigGoldenHeldSecrets(t *testing.T) {
 				{Host: "registry.npmjs.org", Port: 443},
 				{Host: "example.com", Wildcard: true, Port: 443},
 				{Host: "api.example.org", Port: 8443},
+				{Host: "api.anthropic.com", Port: 443}, // the agent's own host, after the user's
 			}},
 		},
 	}
@@ -37,7 +38,7 @@ func TestConfigGoldenHeldSecrets(t *testing.T) {
 	}
 }
 
-func TestPlanSwapsHoldsEverySecretAndSwapsAtTheUsersHosts(t *testing.T) {
+func TestPlanSwapsHoldsEverySecretAndSwapsAtTheUsersAndTheAgentsHosts(t *testing.T) {
 	pol, err := netpolicy.Build(netpolicy.Input{
 		Agent: "claude", Unknown: "deny", Allow: []string{"github.com", "*.example.com", "plain.test:80"},
 		Hosts:       netpolicy.AgentHosts{Observed: true, Always: []string{"api.anthropic.com"}},
@@ -64,13 +65,21 @@ func TestPlanSwapsHoldsEverySecretAndSwapsAtTheUsersHosts(t *testing.T) {
 		t.Errorf("credential swap = %+v", plan.swaps[0])
 	}
 	for _, s := range plan.swaps[1:] {
-		if len(s.Hosts) != 0 || len(s.Patterns) != 2 {
+		// The user's two entries (plain.test:80 gives none), and the agent's own host.
+		if len(s.Hosts) != 0 || len(s.Patterns) != 3 {
 			t.Errorf("held swap = %+v", s)
 		}
+		agentHost := false
 		for _, p := range s.Patterns {
-			if p.Host == "api.anthropic.com" || p.Port != 443 {
-				t.Errorf("pattern %+v: the agent's own host, or a port other than 443", p)
+			if p.Host == "api.anthropic.com" {
+				agentHost = true
 			}
+			if p.Port != 443 {
+				t.Errorf("pattern %+v: a port other than 443", p)
+			}
+		}
+		if !agentHost {
+			t.Errorf("held swap %+v has no pattern for the agent's own host", s)
 		}
 	}
 	if !strings.HasPrefix(plan.env[1], SwapVar(1)+"=real-a-") || !strings.HasPrefix(plan.env[2], SwapVar(2)+"=real-b-") {
@@ -80,8 +89,9 @@ func TestPlanSwapsHoldsEverySecretAndSwapsAtTheUsersHosts(t *testing.T) {
 		t.Errorf("the set searches for %d secrets", plan.set.Len())
 	}
 
-	// With nowhere to swap, a held secret has no entry, and is still searched for.
-	none, _ := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: "deny", Hosts: netpolicy.AgentHosts{Observed: true, Always: []string{"api.anthropic.com"}}})
+	// With nowhere to swap (no entry of allow, and an agent with no hosts of its own), a held
+	// secret has no entry, and is still searched for.
+	none, _ := netpolicy.Build(netpolicy.Input{Agent: "codex", Unknown: "deny"})
 	plan2, err := planSwaps(&none, secrets[1:])
 	if err != nil {
 		t.Fatal(err)

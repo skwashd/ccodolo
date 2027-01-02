@@ -139,6 +139,7 @@ func TestCredentialFromSecretsIsAPlaceholderInTheAgentAndRealOnlyInTheLoad(t *te
 		"Warning: GH_TOKEN starts with ghp_", "fine grained",
 		"OTHER_SECRET from [secrets] is held by the proxy, and the container has a replacement token for it",
 		"in a request header, over HTTPS, at the hosts that you listed in allow (api.github.com:443, github.com:443)",
+		"and at the agent's own hosts (api.anthropic.com:443, platform.claude.com:443)",
 	} {
 		if !strings.Contains(stderr, w) {
 			t.Errorf("stderr lacks %q:\n%s", w, stderr)

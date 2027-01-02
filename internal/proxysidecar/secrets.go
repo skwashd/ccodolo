@@ -34,7 +34,7 @@ func (p *swapPlan) wipe() {
 // plan is empty and its set is nil, so a launch without them behaves as before.
 // A credential is swapped at its own hosts. Every other secret is swapped at the
 // patterns that netpolicy.SwapPatterns gives, which are the user's own entries of
-// allow, over TLS.
+// allow and the agent's own hosts, over TLS.
 func planSwaps(pol *netpolicy.Policy, secrets []proxywire.SecretValue) (*swapPlan, error) {
 	if err := proxywire.CheckSecrets(pol, secrets); err != nil {
 		return nil, err

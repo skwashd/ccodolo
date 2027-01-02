@@ -26,7 +26,8 @@ type Secret struct {
 	// Credential is true for a name in [network.credentials]: Hosts are where the
 	// proxy swaps it, and those hosts are pinned. Any other secret is one that
 	// [secrets] fetched, and has no hosts of its own: it is swapped at the hosts
-	// that the policy's allow names for the user (netpolicy.SwapPatterns).
+	// that the policy's allow names for the user and at the agent's own hosts
+	// (netpolicy.SwapPatterns).
 	Credential bool
 	Hosts      []string
 }

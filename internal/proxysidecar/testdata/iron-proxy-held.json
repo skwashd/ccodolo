@@ -99,6 +99,13 @@
                 "ports": [
                   8443
                 ]
+              },
+              {
+                "host": "api.anthropic.com",
+                "require_tls": true,
+                "ports": [
+                  443
+                ]
               }
             ],
             "replace": {

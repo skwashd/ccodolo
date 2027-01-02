@@ -99,8 +99,7 @@ With [`[network]`](network.md) on, **no variable from `[secrets]` reaches the co
 token under the same name, and the real value goes to the proxy sidecar and nowhere else. The proxy swaps the real value in, in a request header, over HTTPS:
 
 - for a name in [`[network.credentials]`](network.md#credentials), at the hosts that you list for it, and those hosts are pinned to it;
-- for every other variable, at the hosts that you listed in `allow` (an entry or a preset), and nowhere else. The agent's own hosts and the hosts of `mcp` servers
-  count only if you listed them too. A key for the agent's own provider that you fetch here is not swapped at that provider until you add its host to `allow`, or name the key in `[network.credentials]`.
+- for every other variable, at the hosts that you listed in `allow` (an entry or a preset) and, for an agent that has a list of its own hosts ([Agent Support](agent-support.md#under-network) says which), at those hosts, and nowhere else. The hosts of `mcp` servers, the agent's connector host and a host that a credential owns are not among them unless you listed them. With a list, a key for the agent's provider that you fetch here is swapped at the provider with no entry in `allow`, and any secret sent in a header to those hosts is swapped there too. Name a key in `[network.credentials]` to limit it to its own hosts. For an agent with no list, add the provider's host to `allow`, or name the key in `[network.credentials]`.
 
 `passthrough_vars` and `[environment]` are not changed by `[network]`: the container gets the real value, and the proxy does not look for it.
 
@@ -203,8 +202,7 @@ listing its own Environment in its `[secrets]`: a project value overrides a
 global one of the same name. This needs the `ccodolo-1password` build.
 Untested: no real 1Password app was used with an agent's token.
 
-With [`[network]`](network.md) on, the agent holds a token and not the login, and the proxy swaps the login in at the hosts that you listed in `allow`. The agent's own
-provider is not one of them until you list it, so add the provider's host to `allow`, or name the variable in `[network.credentials]` with the provider's host, which also pins it. Untested with a real login.
+With [`[network]`](network.md) on, the agent holds a token and not the login, and the proxy swaps the login in at the hosts that you listed in `allow`, and at the agent's own hosts for an agent that has a list of them ([Agent Support](agent-support.md#under-network)). For an agent with no list, add the provider's host to `allow`, or name the variable in `[network.credentials]` with the provider's host, which also pins it. An agent that has only a browser login keeps that token in the container, where the proxy cannot hold it: see [Do Not Log In Inside the Container](network.md#do-not-log-in-inside-the-container). Untested with a real login.
 
 ## Bitwarden Is Not Supported
 

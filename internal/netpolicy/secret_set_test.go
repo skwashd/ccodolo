@@ -523,10 +523,10 @@ func TestHeldValueRefusalNamesTheVariableAndOffersNoAllow(t *testing.T) {
 	}
 }
 
-// The hosts a held placeholder is swapped at are the user's own rules: an entry of
-// allow or a preset, with a wildcard and a port as written. The agent's hosts and
-// those of mcp servers are not, unless the user listed them too.
-func TestHeldPlaceholderIsSwappedAtTheUsersHostsOnly(t *testing.T) {
+// The hosts a held placeholder is swapped at are the user's own rules (an entry of
+// allow or a preset, with a wildcard and a port as written) and the agent's own
+// hosts. Those of mcp servers are not, unless the user listed them too.
+func TestHeldPlaceholderIsSwappedAtTheUsersAndTheAgentsHosts(t *testing.T) {
 	ph := string(held("TOKEN", nil).Placeholder)
 	p, err := Build(Input{
 		Agent: "claude", Unknown: "deny", Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com", "statsig.example.test"}},
@@ -563,7 +563,7 @@ func TestHeldPlaceholderIsSwappedAtTheUsersHostsOnly(t *testing.T) {
 		{"ported.test", 8443, true, "an entry with a port, at that port"},
 		{"api.anthropic.com", 443, true, "an agent host that the user also listed"},
 		{"both.test", 443, true, "an mcp host that the user also listed"},
-		{"statsig.example.test", 443, false, "an agent host that the user did not list"},
+		{"statsig.example.test", 443, true, "an agent host that the user did not list"},
 		{"mcp.example.test", 443, false, "an mcp host that the user did not list"},
 		{"plain.test", 80, false, "plain HTTP"},
 		{"unlisted.test", 443, false, "a host that nothing names"},
@@ -578,9 +578,6 @@ func TestHeldPlaceholderIsSwappedAtTheUsersHostsOnly(t *testing.T) {
 		}
 	}
 	// The placeholder's refusal at a host that the policy allows but the swap does not.
-	if d := send("statsig.example.test", 443); d.Code != CodeSecretLeak {
-		t.Errorf("the agent's own host: code = %s, want secret_leak", d.Code)
-	}
 	if d := send("mcp.example.test", 443); d.Code != CodeSecretLeak {
 		t.Errorf("an mcp host: code = %s, want secret_leak", d.Code)
 	}
@@ -639,10 +636,67 @@ func TestSwapPatternsOfAPolicy(t *testing.T) {
 	if len(un) != 1 || un[0] != "d.test:80" {
 		t.Errorf("unswappable = %v", un)
 	}
-	// The agent's own hosts alone give no pattern.
-	q, _ := Build(Input{Agent: "claude", Unknown: "deny", Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com"}}})
-	if got, _ := SwapPatterns(&q); len(got) != 0 {
-		t.Errorf("an agent host gave a pattern: %v", got)
+	// The agent's own hosts alone give a pattern each, kept apart from the user's.
+	q, _ := Build(Input{Agent: "claude", Unknown: "deny", Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com", "platform.claude.com"}}})
+	got2, _ := SwapPatterns(&q)
+	user, agent, _ := SwapPatternsBySource(&q)
+	if len(got2) != 2 || len(user) != 0 || len(agent) != 2 || agent[0].String() != "api.anthropic.com:443" {
+		t.Errorf("agent hosts alone: all %v, user %v, agent %v", got2, user, agent)
+	}
+	// A host that the user also lists is the user's, once.
+	r, _ := Build(Input{Agent: "claude", Unknown: "deny", Allow: []string{"api.anthropic.com"}, Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com", "platform.claude.com"}}})
+	user, agent, _ = SwapPatternsBySource(&r)
+	if len(user) != 1 || len(agent) != 1 || agent[0].Host != "platform.claude.com" {
+		t.Errorf("a host in both: user %v, agent %v", user, agent)
+	}
+	// An agent with no hosts of its own, and one that nobody has watched, add nothing.
+	for _, in := range []Input{{Agent: "codex", Unknown: "deny"}, {Agent: "claude", Unknown: "deny"}} {
+		s, _ := Build(in)
+		if got, _ := SwapPatterns(&s); len(got) != 0 {
+			t.Errorf("%s: patterns %v", in.Agent, got)
+		}
+	}
+	// The agent's connector host counts only when account connectors are allowed, because
+	// the policy only allows it then. An mcp server alone adds none.
+	conn := func(on bool) []string {
+		s, _ := Build(Input{Agent: "claude", Unknown: "deny", Connectors: on, Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com"}, Connectors: []string{"mcp-proxy.anthropic.com"}},
+			MCPServers: []MCPServer{{Name: "m", URL: "https://mcp.example.test/x"}}})
+		pats, _ := SwapPatterns(&s)
+		var out []string
+		for _, x := range pats {
+			out = append(out, x.String())
+		}
+		return out
+	}
+	if got := conn(false); !slices.Equal(got, []string{"api.anthropic.com:443"}) {
+		t.Errorf("without connectors: %v", got)
+	}
+	// The connector host is allowed with a connector on, and still not swapped at: it relays to
+	// servers that the user never listed.
+	if got := conn(true); !slices.Equal(got, []string{"api.anthropic.com:443"}) {
+		t.Errorf("with connectors: %v", got)
+	}
+	// Unless the user lists it.
+	lp, _ := Build(Input{Agent: "claude", Unknown: "deny", Connectors: true, Allow: []string{"mcp-proxy.anthropic.com"}, Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com"}, Connectors: []string{"mcp-proxy.anthropic.com"}}})
+	if user, agent, _ := SwapPatternsBySource(&lp); len(user) != 1 || user[0].Host != "mcp-proxy.anthropic.com" || len(agent) != 1 {
+		t.Errorf("a connector host that the user listed: user %v, agent %v", user, agent)
+	}
+	// An agent host that a credential owns is pinned, and a held secret is not swapped there: not
+	// by the patterns, and not by the check against the policy in force. A wildcard that covers
+	// a credential's host is left out too.
+	pin, _ := Build(Input{Agent: "claude", Unknown: "deny", Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com", "platform.claude.com"}},
+		Credentials: map[string][]string{"ANTHROPIC_API_KEY": {"api.anthropic.com"}}})
+	if user, agent, _ := SwapPatternsBySource(&pin); len(user) != 0 || len(agent) != 1 || agent[0].Host != "platform.claude.com" {
+		t.Errorf("a pinned agent host: user %v, agent %v", user, agent)
+	}
+	if pin.swapCovers("api.anthropic.com", 443) || !pin.swapCovers("platform.claude.com", 443) {
+		t.Error("swapCovers disagrees with the patterns for a pinned agent host")
+	}
+	// The user listing a pinned host themselves is their choice, as it always was.
+	pin2, _ := Build(Input{Agent: "claude", Unknown: "deny", Allow: []string{"api.anthropic.com"}, Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com"}},
+		Credentials: map[string][]string{"ANTHROPIC_API_KEY": {"api.anthropic.com"}}})
+	if user, _, _ := SwapPatternsBySource(&pin2); len(user) != 1 {
+		t.Errorf("a pinned host that the user listed: %v", user)
 	}
 }
 
@@ -720,5 +774,39 @@ func TestReloadOnlyEverNarrowsWhereATokenGoes(t *testing.T) {
 	gone := build([]string{"api.kept.example"}, nil)
 	if d := send(gone, "github.com", phGH); d.Allow || d.Code != CodeSecretLeak || d.Secret != "GH_TOKEN" {
 		t.Errorf("a credential's host that left allow: %+v", d)
+	}
+}
+
+// A reload only ever narrows where a held token goes, for the agent's own hosts as for the user's: a
+// host that the policy in force no longer has is refused with the token, and a host that a reload adds
+// is not swapped, because the set is the one from load.
+func TestReloadOnlyNarrowsTheAgentsHostsToo(t *testing.T) {
+	build := func(always []string, deny []string) *Policy {
+		p, err := Build(Input{Agent: "claude", Unknown: "allow", Deny: deny, Hosts: AgentHosts{Observed: true, Always: always}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &p
+	}
+	loaded := build([]string{"api.agent.test"}, nil)
+	swap, _ := SwapPatterns(loaded)
+	set, err := NewSecretSet([]SecretInput{{Name: "NPM_TOKEN", Value: []byte(passVal), Placeholder: []byte(phNPM)}}, WithSwapPatterns(swap))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(p *Policy, host string) Decision {
+		return Decide(Request{Method: "GET", URL: "/", Host: host, SNI: host, Headers: map[string][]string{"X-T": {phNPM}}}, &State{Policy: p, Secrets: set})
+	}
+	if d := send(loaded, "api.agent.test"); !d.Allow {
+		t.Fatalf("as loaded: %+v", d)
+	}
+	if d := send(build([]string{"api.agent.test"}, []string{"api.agent.test"}), "api.agent.test"); d.Allow || d.Code == "" {
+		t.Errorf("after a deny of the agent's host: %+v", d)
+	}
+	if d := send(build(nil, nil), "api.agent.test"); d.Allow || d.Code != CodeSecretLeak {
+		t.Errorf("after a reload that drops the agent's host: %+v", d)
+	}
+	if d := send(build([]string{"api.agent.test", "new.agent.test"}, nil), "new.agent.test"); d.Allow || d.Code != CodeSecretLeak {
+		t.Errorf("a host that a reload adds: %+v", d)
 	}
 }

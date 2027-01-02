@@ -17,6 +17,9 @@ type LaunchInfo struct {
 	// for plain HTTP and so have no swap.
 	Held                   []string
 	SwapHosts, Unswappable []string
+	// AgentSwapHosts are the hosts of the agent's own provider that add a swap
+	// the user's entries of allow do not give, as host:port.
+	AgentSwapHosts []string
 	// Passthrough are the variables of passthrough_vars that have a value. The
 	// real value is in the container, and the proxy does not look for it.
 	Passthrough []string
@@ -61,18 +64,24 @@ func LaunchLines(info LaunchInfo) []string {
 		// the way out for a setting.
 		lines = append(lines, fmt.Sprintf("The proxy holds the real value of %s, from [secrets], and searches every request for it, at every host. The container has a replacement token for %s. ccodolo cannot tell a secret from a setting: a plain setting such as NODE_ENV=production belongs in [environment], not in the secrets environment, or the tool gets a token where it expected the value, and any request that contains the value is refused as a likely leak (secret_leak, with the name of the variable).",
 			strings.Join(held, ", "), plural(len(held), "it", "each")))
-		switch hosts := slices.Clone(info.SwapHosts); len(hosts) {
-		case 0:
-			lines = append(lines, fmt.Sprintf("Warning: %s from [secrets] %s held by the proxy, and the container has a replacement token for %s. allow names no host where a token can be swapped, so the real value reaches no host, and a request with the token is refused. Add the hosts that need it to allow, or name it in [network.credentials] with its hosts.",
+		user, agent := slices.Clone(info.SwapHosts), slices.Clone(info.AgentSwapHosts)
+		switch {
+		case len(user) == 0 && len(agent) == 0:
+			lines = append(lines, fmt.Sprintf("Warning: %s from [secrets] %s held by the proxy, and the container has a replacement token for %s. allow names no host where a token can be swapped, and the agent has no hosts of its own that are known, so the real value reaches no host, and a request with the token is refused. Add the hosts that need it to allow, or name it in [network.credentials] with its hosts.",
 				strings.Join(held, ", "), plural(len(held), "is", "are"), plural(len(held), "it", "each")))
 		default:
-			slices.Sort(hosts)
-			shown := strings.Join(hosts, ", ")
-			if len(hosts) > maxHostsShown {
-				shown = strings.Join(hosts[:maxHostsShown], ", ") + fmt.Sprintf(" and %d more", len(hosts)-maxHostsShown)
+			where := ""
+			if len(user) > 0 {
+				where = "at the hosts that you listed in allow (" + shownHosts(user) + ")"
 			}
-			lines = append(lines, fmt.Sprintf("%s from [secrets] %s held by the proxy, and the container has a replacement token for %s. The proxy swaps in the real value only in a request header, over HTTPS, at the hosts that you listed in allow (%s). Those hosts are not pinned to it. The agent's own hosts and the hosts of mcp servers are not among them unless you listed them. A token that goes anywhere else is refused.",
-				strings.Join(held, ", "), plural(len(held), "is", "are"), plural(len(held), "it", "each"), shown))
+			if len(agent) > 0 {
+				if where != "" {
+					where += " and "
+				}
+				where += "at the agent's own hosts (" + shownHosts(agent) + ")"
+			}
+			lines = append(lines, fmt.Sprintf("%s from [secrets] %s held by the proxy, and the container has a replacement token for %s. The proxy swaps in the real value only in a request header, over HTTPS, %s. Those hosts are not pinned to it. The hosts of mcp servers are not among them unless you listed them. A token that goes anywhere else is refused.",
+				strings.Join(held, ", "), plural(len(held), "is", "are"), plural(len(held), "it", "each"), where))
 		}
 		for _, e := range info.Unswappable {
 			lines = append(lines, fmt.Sprintf("Warning: the allow entry %s is plain HTTP, where nothing is swapped, so a replacement token is refused there.", e))
@@ -96,7 +105,7 @@ func LaunchLines(info LaunchInfo) []string {
 		case len(open) == 0:
 			lines = append(lines, "The agent's own provider is pinned: it takes the credential above and no other.")
 		default:
-			lines = append(lines, fmt.Sprintf("The agent's own provider (%s) is not pinned. A login made in a browser is a token that the agent holds, and the proxy cannot tie it to a host, so that provider stays a way out for anything the agent sends there. To pin it, give the agent an API key in [network.credentials].", strings.Join(open, ", ")))
+			lines = append(lines, fmt.Sprintf("The agent's own provider (%s) is not pinned. A login made in a browser is a token that the agent holds, and the proxy cannot tie it to a host, so that provider stays a way out for anything the agent sends there. To pin it, give the agent an API key in [network.credentials]. With [network] on, give the agent its key through [secrets] and do not log in inside the container.", strings.Join(open, ", ")))
 		}
 	}
 	for _, n := range info.Classic {
@@ -106,6 +115,17 @@ func LaunchLines(info LaunchInfo) []string {
 		lines = append(lines, fmt.Sprintf("%s %s long, so the proxy looks for a window of 64 bytes from the middle of %s, in every form. A request that has the whole value has the window, so it is found. A request that has only the window is found too.", strings.Join(info.Shortened, ", "), plural(len(info.Shortened), "is", "are"), plural(len(info.Shortened), "it", "each")))
 	}
 	return lines
+}
+
+// shownHosts joins hosts, sorted, and cuts a long list after maxHostsShown with
+// the number that are left.
+func shownHosts(hosts []string) string {
+	hosts = slices.Clone(hosts)
+	slices.Sort(hosts)
+	if len(hosts) > maxHostsShown {
+		return strings.Join(hosts[:maxHostsShown], ", ") + fmt.Sprintf(" and %d more", len(hosts)-maxHostsShown)
+	}
+	return strings.Join(hosts, ", ")
 }
 
 func plural(n int, one, many string) string {

@@ -337,19 +337,20 @@ func TestWipeClearsTheValues(t *testing.T) {
 
 func TestLaunchLines(t *testing.T) {
 	lines := LaunchLines(LaunchInfo{
-		Credentials: map[string][]string{"GH_TOKEN": {"github.com", "api.github.com"}},
-		Held:        []string{"NPM_TOKEN", "DB_KEY"},
-		SwapHosts:   []string{"registry.npmjs.org:443", "*.example.com:443"},
-		Unswappable: []string{"plain.test:80"},
-		Passthrough: []string{"AWS_REGION"},
-		AgentHosts:  []string{"api.anthropic.com", "statsig.anthropic.com"},
-		Classic:     []string{"GH_TOKEN"},
+		Credentials:    map[string][]string{"GH_TOKEN": {"github.com", "api.github.com"}},
+		Held:           []string{"NPM_TOKEN", "DB_KEY"},
+		SwapHosts:      []string{"registry.npmjs.org:443", "*.example.com:443"},
+		AgentSwapHosts: []string{"api.anthropic.com:443", "statsig.anthropic.com:443"},
+		Unswappable:    []string{"plain.test:80"},
+		Passthrough:    []string{"AWS_REGION"},
+		AgentHosts:     []string{"api.anthropic.com", "statsig.anthropic.com"},
+		Classic:        []string{"GH_TOKEN"},
 	})
 	all := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"GH_TOKEN is a placeholder in the container", "api.github.com, github.com", "take no other key",
 		"DB_KEY, NPM_TOKEN from [secrets] are held by the proxy", "replacement token for each", "*.example.com:443, registry.npmjs.org:443", "not pinned",
-		"The agent's own hosts and the hosts of mcp servers are not among them",
+		"and at the agent's own hosts (api.anthropic.com:443, statsig.anthropic.com:443)", "The hosts of mcp servers are not among them",
 		"Warning: the allow entry plain.test:80 is plain HTTP",
 		"AWS_REGION from passthrough_vars is in the container as the real value, and the proxy does not look for it",
 		"The agent's own provider (api.anthropic.com, statsig.anthropic.com) is not pinned",
@@ -367,6 +368,19 @@ func TestLaunchLines(t *testing.T) {
 	nowhere := LaunchLines(LaunchInfo{Held: []string{"NPM_TOKEN"}})
 	if len(nowhere) != 2 || !strings.HasPrefix(nowhere[1], "Warning: NPM_TOKEN from [secrets] is held") || !strings.Contains(nowhere[1], "no host where a token can be swapped") {
 		t.Errorf("lines = %v", nowhere)
+	}
+	// The agent's hosts alone are enough to swap at, and are named alone.
+	agentOnly := LaunchLines(LaunchInfo{Held: []string{"A"}, AgentSwapHosts: []string{"api.anthropic.com:443"}})
+	if len(agentOnly) != 2 || strings.Contains(agentOnly[1], "Warning") || !strings.Contains(agentOnly[1], "over HTTPS, at the agent's own hosts (api.anthropic.com:443).") || strings.Contains(agentOnly[1], "that you listed in allow") {
+		t.Errorf("lines = %v", agentOnly)
+	}
+	// A long list of the agent's hosts is cut too, and does not hide the user's.
+	var longAgent []string
+	for i := 0; i < 12; i++ {
+		longAgent = append(longAgent, fmt.Sprintf("a%02d.test:443", i))
+	}
+	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: []string{"mine.test:443"}, AgentSwapHosts: longAgent}); !strings.Contains(l[1], "(mine.test:443)") || !strings.Contains(l[1], "and 4 more") || strings.Contains(l[1], "a11.test") {
+		t.Errorf("lines = %v", l)
 	}
 	// A long list of hosts is cut, and says how many are left.
 	var many []string

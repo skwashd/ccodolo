@@ -1,4 +1,3 @@
-| `blocklists` | HTTPS URLs of lists of bad sites and repositories. **It does not turn `[network]` on.** See [Bad Site and Repository Lists](#bad-site-and-repository-lists). |
 # Network Controls
 
 > **Experimental, on Docker only, and no one has run a launch yet.** With `[network]` on
@@ -93,9 +92,9 @@ agent's container does. If the holder stops first, the agent has no network.
   not read.
 - **Apple's runtime is not ready, and its limit is weaker.** A launch there stops. See [Apple's Runtime](#apples-runtime).
 - **A secret from `[secrets]` is a replacement token in the container.** The proxy holds the real value and swaps it in a
-  header, over HTTPS, at the hosts that you listed in `allow`, or at the hosts of its own if you name it in `[network.credentials]`.
-  A value in `passthrough_vars` is the real one, and the proxy does not look for it. A session that signed in through a browser holds
-  a token that the proxy cannot pin. A secret that is used for anything but a header sent to an allowed host stops working. See [Credentials](#credentials).
+  header, over HTTPS, at the hosts that you listed in `allow` and at the agent's own hosts (for an agent that has a list of them), or at the hosts of its own if you name it in `[network.credentials]`.
+  A value in `passthrough_vars` is the real one, and the proxy does not look for it. Do not log in inside the container: a login stores a real token that the proxy
+  cannot swap or pin. Give the agent its key through `[secrets]` (see [Do Not Log In Inside the Container](#do-not-log-in-inside-the-container)). A secret that is used for anything but a header sent to an allowed host stops working. See [Credentials](#credentials).
 - A host that you allow can still receive anything that the agent sends it. The limit is on where, not on what.
 
 [Security](SECURITY.md#what-network-protects) says the same in one place.
@@ -151,7 +150,7 @@ allowed, with each `tcp` entry named and marked as not inspected. With `unknown 
 everything is allowed, and that a budget is the only limit on how much text the agent can send to such a host. With `[network]` and no `[git]`, it says that git over SSH needs `[git]`. The warnings of the
 policy and of the proxy follow. With `[network.credentials]`, a line says which names are placeholders and for which hosts. With
 or without it, a line says whether the agent's own provider is pinned. A classic GitHub token gets a warning. With secrets from `[secrets]`, a line names
-the ones that the proxy holds and the hosts that it swaps them at, and a warning says when there is no such host or an entry of `allow` is plain HTTP. With
+the ones that the proxy holds and the hosts that it swaps them at (yours, and the agent's own, each cut after 8), and a warning says when there is no such host or an entry of `allow` is plain HTTP. With
 `passthrough_vars`, a line names the variables that have a value and says that the proxy does not look for them. With `unknown = "judge"` a line gives the judge's address and
 threshold and says that a wrong judge will let some leaks through, and a second line says so when the judge is not on this machine or a private network, because whoever runs it sees the URLs and bodies.
 With a `max_connections`, one line gives the number and the memory that follows from it. With a `proxy_memory` under what the formula gives, one line says how many uploads of the full size it leaves room for at once. With `blocklists`, lines say how many lists, hosts, URLs and repositories were loaded and their version, whether they are for the web and Git or for Git alone, which repositories in `fetch` or `push` are on a list, and a warning when an earlier copy was used because a fetch failed.
@@ -235,6 +234,7 @@ once that it did not check. A build from a checkout never pulls. See
 | `proxy_image` | Where to get the proxy image, for example an internal mirror. An image reference with an optional tag or digest. It cannot have a space or start with `-`. |
 | `proxy_memory` | The proxy's memory limit, in the form of the top level `memory` key, such as `"4g"`. The default is worked out from `max_connections`. A value under the baseline is refused. See [The Proxy's Memory](#the-proxys-memory). |
 | `max_connections` | The most connections that the proxy accepts at once, a whole number from 8 to 256. Default 64. The proxy's memory is worked out from it. See [The Proxy's Memory](#the-proxys-memory). |
+| `blocklists` | HTTPS URLs of lists of bad sites and repositories. **It does not turn `[network]` on.** See [Bad Site and Repository Lists](#bad-site-and-repository-lists). |
 | `[network.credentials]` | A variable name and the hosts its real value goes to. See below. |
 | `[network.judge]` | `url` of your judge, `threshold`, and `key`, the name of the variable that holds its key. See [The Judge](#the-judge). |
 
@@ -356,12 +356,12 @@ GH_TOKEN = ["github.com", "api.github.com"]
 
 ccodolo never decides by itself that a variable is a credential. It has no list of well known names. A name in
 `[network.credentials]` is one that you give a host list, and the swap is then limited to those hosts and they are pinned. Every
-other variable that `[secrets]` fetches is held and swapped at the hosts that you listed in `allow`, and nothing is pinned.
+other variable that `[secrets]` fetches is held and swapped at the hosts that you listed in `allow` and at the agent's own hosts (see below), and nothing is pinned.
 
 | Where the value comes from | In the container | What the proxy does |
 |----------------------------|------------------|---------------------|
 | A name in `[network.credentials]`, from `[secrets]` or from your shell | A placeholder | Swaps it at the hosts listed for the name, pins those hosts, and refuses it anywhere else |
-| Any other variable of `[secrets]` | A replacement token | Swaps it at the hosts that you listed in `allow`, does not pin them, and refuses it anywhere else |
+| Any other variable of `[secrets]` | A replacement token | Swaps it at the hosts that you listed in `allow` and at the agent's own hosts, if the agent has a list of them. Does not pin them, and refuses it anywhere else |
 | `passthrough_vars` | The real value, as before | Nothing. It is not given the value and does not look for it |
 | `[environment]` | The text in `ccodolo.toml`, as before | Nothing. A setting in a config file is not a secret |
 | A name in both `[network.credentials]` and `passthrough_vars` or `[environment]` | | The launch stops |
@@ -379,7 +379,7 @@ stops the launch, before any container starts, and names the variable, when:
 - the same name is in `passthrough_vars` and is a secret that `[secrets]` fetched. One asks for the real value in the container
   and the other for a replacement token. The message names both and says to remove one. Without `[network]` this has always stopped the launch too.
 - a `passthrough_vars` variable has the same value as a secret that the proxy holds, under another name. It would hand the agent the real value.
-- a credential and another secret have the same value. A credential is swapped only at its own hosts, and the other at every host in `allow`, so the limit
+- a credential and another secret have the same value. A credential is swapped only at its own hosts, and the other at every host in `allow` and at the agent's own hosts, so the limit
   of the first would mean nothing.
 - a host is not covered by `allow`, by a preset, or by the hosts of the agent and of the
   servers in `mcp`. A host that `deny` removes is not covered.
@@ -419,12 +419,11 @@ never shows a credential name that is not a valid variable name, in case it is a
 ### Secrets Without a Host List
 
 A secret from `[secrets]` that you do not name in `[network.credentials]` has no hosts of its own. Its replacement token is swapped
-at the hosts that **you** listed: every rule of `allow` that you wrote, by an entry or by a preset, and nowhere else.
+at the hosts that **you** listed (every rule of `allow` that you wrote, by an entry or by a preset) and at the agent's own hosts, and nowhere else.
 
-- **The agent's own hosts and the hosts of `mcp` servers are not among them**, unless you also listed the same host in `allow`. ccodolo adds those
-  hosts itself, and a real secret should go only where you chose to send it. The cost is that a key for the agent's own provider, held
-  in `[secrets]`, is not swapped at that provider until you add its host to `allow` or name the key in `[network.credentials]`
-  (which also pins the host: this is what the launch lines recommend for the provider).
+- **The agent's own hosts are among them, for an agent that has a list of them.** These are the built in `always` hosts of the agent you picked, the same list that the policy already allows for it. [Agent Support](agent-support.md#under-network) says which agents have a list: its Hosts column says "None" for the others, and an agent with no list adds nothing here. With a list, a key for the agent's provider in `[secrets]` is swapped at the provider with no entry in `allow`. **The trade off:** any held secret that the agent sends in a header to one of those hosts is swapped there, not only the key for that provider, and the hosts are not pinned. A secret that must go only to its own host belongs in `[network.credentials]`, which keeps its own host list and pins it.
+- **The agent's own hosts leave out three kinds of host.** A host that a name in `[network.credentials]` owns is pinned, so no held secret is swapped there. The connector host (for Claude Code, the one that `account_connectors` turns on) relays to servers that you never listed, so it is swapped at only if you list it in `allow`. The hosts of `mcp` servers are left out unless you also listed the same host in `allow`.
+- **An agent with no list needs the old way.** Add the provider's host to `allow`, or name the key in `[network.credentials]` with the provider's host, which also pins it.
 - **Over HTTPS only.** An entry with port 80 is plain HTTP, where nothing is swapped. The launch warns by name, and a token sent there is refused.
 - **The port is the entry's.** `api.example.com:8443` swaps at port 8443 only. An entry with no port swaps at 443.
 - **A wildcard works.** `*.example.com` is written for iron-proxy as the glob of the same text. iron-proxy reads that as every subdomain at any
@@ -520,7 +519,7 @@ second credential, such as `Bearer <placeholder>, Bearer <their key>`, is refuse
 
 **A browser login cannot be pinned.** The agent holds that token, it changes when it refreshes, and the proxy has nothing to swap.
 When the agent's own provider is not in `[network.credentials]`, the launch says that the provider stays a way out. To pin it, give
-the agent an API key, name it here, and list the provider's host. On the other side, a login that the agent holds for a pinned host
+the agent an API key, name it here, and list the provider's host. See also [Do Not Log In Inside the Container](#do-not-log-in-inside-the-container). On the other side, a login that the agent holds for a pinned host
 stops working through the proxy, because it is not your placeholder.
 
 ### What a Launch Says
@@ -561,6 +560,12 @@ no more. **A broad token gives the agent every repository it covers, whatever `f
 repository its owner can reach and cannot be limited to one, so the launch warns about it. `[git]` limits what your SSH key does. It does
 not limit a token.
 
+### Do Not Log In Inside the Container
+
+With `[network]` on, give the agent its API key through `[secrets]` and do not log in inside the container. That covers Claude Code's `/login`, and any agent's browser or device login. A login stores a real token in the container. The proxy does not hold it, so it cannot swap it or pin it, and the agent can read it and send it to any host it can reach, the provider's own hosts included. A key from `[secrets]` is the reverse: the container holds a replacement token, and the real key goes only to the proxy. [Authentication](authentication.md#agent-logins) has the variable for each agent that takes one. For an agent that has no list of its own hosts, add the provider's host to `allow`, or name the key in `[network.credentials]`.
+
+Some agents have only a browser login (Kiro's table row says to use it for normal sessions). With `[network]` on, that login token lives in the container and the proxy cannot hold it, so it is exposed as it is without `[network]`. The launch says so when the provider is not pinned. Not tested: a real login, and a real key, through the proxy with any agent. A project that already holds a login is in the next section.
+
 ### Turning It On in an Existing Project
 
 A project directory may already hold a login from before: a browser login, or a token that a person pasted in. ccodolo cannot swap those.
@@ -598,7 +603,7 @@ login of any of the six agents.
 - **A value in `passthrough_vars`.** The agent holds it, and the proxy does not look for it.
 - **A setting in the secrets environment.** See [A Setting Is Not a Secret](#a-setting-is-not-a-secret).
 - **A host that you allow during a session.** A secret without a host list of its own is not swapped there until a new session.
-- **A browser login.** See [Pinning](#pinning).
+- **A browser login.** See [Pinning](#pinning) and [Do Not Log In Inside the Container](#do-not-log-in-inside-the-container).
 - **base64 in lines.** A value split by line breaks, as in a MIME message, is not found.
 
 `git clone`, `git push` and `gh pr view` were tested with a real git against a test server that speaks enough of smart HTTP, and not against GitHub: see
@@ -1335,7 +1340,7 @@ The credential swap was run against the real iron-proxy too, with made up values
 any other header goes out as the real value to a listed host over TLS; HTTP Basic is decoded; an unlisted host gets the placeholder and never the
 real value; plain HTTP is never swapped; the path, the query and the body are not swapped; the decision service sees the placeholder, and its log has no
 real value. A real `git` ran `ls-remote`, `clone` and `push` over HTTPS through the proxy with a placeholder token, and the test server got the real one.
-A secret with no host list of its own was run against the real iron-proxy as well: its token is swapped at a host and port of the `allow` entries over TLS, not at
+A secret with no host list of its own was run against the real iron-proxy as well: its token is swapped at a host and port of the `allow` entries, and at a host of the agent's own list, over TLS, not at
 another host or port, not over plain HTTP, and not in the path, the query or the body; a wildcard rule swaps at any depth and, wider than `allow`, at the domain itself,
 which the decision service refuses first; and the decision service sees the token only. A launch of the whole sidecar checked the same with the load document that a launch makes. Not tested:
 a real container (`scripts/verify.sh container` has the checks and needs Docker), a real secrets provider, and a real Jira with `acli`.

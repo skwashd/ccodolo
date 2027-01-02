@@ -45,7 +45,8 @@
     {
       "host": "mcp-proxy.anthropic.com",
       "reasons": [
-        "agent"
+        "agent",
+        "connector"
       ]
     },
     {

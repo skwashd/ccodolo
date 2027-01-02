@@ -24,7 +24,11 @@ const (
 	ReasonAllow = "allow"
 	ReasonAgent = "agent"
 	ReasonMCP   = "mcp"
-	ReasonDeny  = "deny"
+	// ReasonConnector is added to the reason "agent" of the agent's connector host,
+	// which relays to servers that the user never listed. A held secret is not
+	// swapped there.
+	ReasonConnector = "connector"
+	ReasonDeny      = "deny"
 )
 
 // Policy is the full set of rules for one launch, in the form the proxy
@@ -279,6 +283,7 @@ func Build(in Input) (Policy, error) {
 				return Policy{}, fmt.Errorf("a host of the agent %s is not valid", in.Agent)
 			}
 			add(host, false, 0, ReasonAgent)
+			add(host, false, 0, ReasonConnector)
 		} else if err := refuse(h, "reaches it only for account connectors, and none is allowed", false); err != nil {
 			return Policy{}, err
 		}
