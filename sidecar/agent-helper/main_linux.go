@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,8 @@ import (
 	"runtime"
 	"syscall"
 	"time"
+
+	"github.com/skwashd/ccodolo/internal/netproof"
 )
 
 // interfaceVersion is the version of what ccodolo and a sidecar agree on. The
@@ -37,7 +40,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: ccodolo-agent version | export | hold <addr>... -- <command>... | connect <host> <port> | known-hosts | forward --proxy <addr> <bind>=<n>...")
+		_, _ = fmt.Fprintln(stderr, "usage: ccodolo-agent version | export | hold <addr>... -- <command>... | connect <host> <port> | known-hosts | forward --proxy <addr> [--lifeline <addr>] [--wait d] <bind>=<n>... | addr <ip>...")
 		return 2
 	}
 	switch args[0] {
@@ -65,6 +68,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "addr":
+		return runAddr(args[1:], stdout, stderr)
 	case "hold":
 		h, err := parseHold(args[1:])
 		if err != nil {
@@ -145,5 +150,12 @@ func hold(h holdArgs) error {
 		held = append(held, f)
 	}
 	runtime.KeepAlive(held)
+	// With [network] on, prove that the network is what ccodolo made before the
+	// command exists. See runProof.
+	if err := runProof(context.Background(), os.LookupEnv, func(first string, targets []string) netproof.Prover {
+		return netproof.Prover{First: first, Public: targets}
+	}); err != nil {
+		return err
+	}
 	return syscall.Exec(path, h.command, os.Environ())
 }

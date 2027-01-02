@@ -21,6 +21,9 @@ type Forwarder struct {
 	Dial func(ctx context.Context, address string) (net.Conn, error)
 	// Logf receives one line for a connection that failed. Nil logs nothing.
 	Logf func(format string, args ...any)
+	// Ready is called once, when every bind is listening. The holder opens its
+	// lifeline here, so the agent starts only when the forwarder is there.
+	Ready func()
 }
 
 // Run listens on every bind and forwards until ctx ends. If any address
@@ -43,6 +46,9 @@ func (f *Forwarder) Run(ctx context.Context) error {
 			return fmt.Errorf("cannot listen on %s: %w. A program that listens on every address of the container cannot share this port", b.Listen, err)
 		}
 		lns = append(lns, ln)
+	}
+	if f.Ready != nil {
+		f.Ready()
 	}
 	var wg sync.WaitGroup
 	for i, ln := range lns {

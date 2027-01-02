@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -419,5 +420,55 @@ func TestNoAddressIsDialledWhenOneFailsTheCheck(t *testing.T) {
 	_, _ = io.ReadAll(c)
 	if dialled {
 		t.Error("an address was dialled for a name that has a bad one")
+	}
+}
+
+// Ready is called once every bind is listening, and not when one fails.
+func TestForwarderReadyIsCalledOnceListening(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	_ = free.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var dialedInReady error
+	var calls atomic.Int32
+	f := &Forwarder{Proxy: "127.0.0.1:1", Binds: []Bind{{Listen: addr, Number: 1}}, Ready: func() {
+		calls.Add(1)
+		c, err := net.Dial("tcp", addr)
+		dialedInReady = err
+		if err == nil {
+			_ = c.Close()
+		}
+	}}
+	done := make(chan error, 1)
+	go func() { done <- f.Run(ctx) }()
+	for range 100 {
+		if calls.Load() > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || dialedInReady != nil {
+		t.Errorf("Ready called %d times, and the bind was not listening in it: %v", calls.Load(), dialedInReady)
+	}
+
+	// A bind that is taken fails the forwarder before Ready.
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	called := false
+	bad := &Forwarder{Proxy: "127.0.0.1:1", Binds: []Bind{{Listen: taken.Addr().String(), Number: 1}}, Ready: func() { called = true }}
+	if err := bad.Run(context.Background()); err == nil || called {
+		t.Errorf("Run = %v, Ready called = %v", err, called)
 	}
 }
