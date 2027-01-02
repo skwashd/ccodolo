@@ -1,0 +1,742 @@
+# Network Controls and Git Keys
+
+A design for limiting where a container can connect, and for letting an agent
+push and sign with your SSH key without holding it.
+
+**Status: a proposal. Nothing here is built.** The work is broken into tasks in
+[plans/network-and-git](../../plans/network-and-git/README.md). The config blocks show keys that
+ccodolo does not read yet. [What Was Checked](#what-was-checked) says what has
+been tried.
+
+## What the Spike Found
+
+Run on 27 December 2026. Yes means that every check passed.
+
+| Question | OrbStack, Docker 29.8 | Docker Engine 29.10, Linux | Apple `container` 1.8, macOS 27.3 |
+|----------|-----|-----|-----|
+| Is the sidecar the only route out? | Yes, with the `isolated` gateway mode | Yes, with the `isolated` gateway mode | Yes, once [the agent's routes are removed](#apples-runtime) |
+| Can the sidecar publish `ports`? | Yes | Yes | Yes |
+| Do streams and WebSockets work? | Yes | Yes | Yes |
+| Do the common tools trust the certificate? | Yes, with variables | Yes for those tried | Yes, with variables |
+| Does the sidecar stop when the agent does? | Yes | Yes | Yes |
+
+The Linux run was in a cloud workspace with stand-in base images. It did not have
+cargo, the AWS CLI or Terraform, and could not reach the Go module proxy.
+
+It changed the design in four ways:
+
+1. A plain internal network is not enough. See [The Network](#the-network).
+2. ccodolo does not need to set `HTTPS_PROXY`. Every check that passed with it
+   also passed with DNS alone.
+3. Some tools need a variable to trust the certificate. See
+   [Certificates](#certificates).
+4. An agent's own hosts are not all needed. See
+   [What an Agent Contacts](#what-an-agent-contacts).
+
+### Still to Test
+
+- Docker Desktop and Colima.
+- IPv6. No run had a route to the internet or the host over it, so a block proved
+  nothing. On Apple's runtime the agent had only a link-local address.
+- Logging in and running a session with Codex, Copilot, OpenCode, Kiro and
+  Antigravity. Claude Code passed on OrbStack. The first three start and reach the
+  proxy with a fake key.
+- A token refresh, for all six.
+- Two sidecars at once. The spike had one.
+
+If an agent cannot work through the proxy, setting `[network]` for that agent
+stops the launch.
+
+## What It Has to Support
+
+- **Coding.** The hosts are known: a forge, package registries, perhaps a cloud
+  account.
+- **Research and triage.** The agent searches, reads docs and follows links.
+  Nobody can list the hosts in advance.
+- **Everything between the two.**
+
+It must work on any Docker server, with no Docker Desktop features. All six
+agents get the same treatment.
+
+## The Shape
+
+```mermaid
+flowchart LR
+  A[Agent container] -->|HTTP and HTTPS| P
+  A -->|git over SSH, signing| G
+  subgraph S[Proxy sidecar]
+    P[iron-proxy] --> D[Decision service]
+  end
+  subgraph T[Git sidecar]
+    G[Git gateway]
+  end
+  P --> I[Internet]
+  G --> F[Your forge]
+  D -.->|only when unsure| J[Your judge endpoint]
+```
+
+There are two sidecars. They are separate images, and each runs only when its own
+section asks for it.
+
+- **The proxy** belongs to `[network]`.
+  [iron-proxy](https://github.com/ironsh/iron-proxy) terminates TLS, swaps
+  credentials and writes the audit log. It calls our decision service through its
+  `grpc` transform for each request.
+- **The git gateway** belongs to `[git]`. It is a small program of ours that handles
+  SSH and signing. It has nothing from iron-proxy in it.
+
+Keeping them apart means that someone who only wants signed commits does not pull a
+proxy, and that your SSH key is never in the container that handles web traffic.
+
+With `[network]`, the agent container is on an internal network. The sidecars are
+its only routes out, so a program that tries to go round them gets nowhere.
+
+### When They Run
+
+**Off by default.** Without either section, a launch is what it is today: open
+network access, no sidecar, no extra image to pull, no certificate and no change to
+the project image.
+
+| Config | Proxy | Git gateway | Network access |
+|--------|-------|-------------|----------------|
+| Neither section | No | No | Open |
+| `[git]` | No | Yes | Open |
+| `[network]` | Yes | No | Limited by the rules. SSH is refused. |
+| Both | Yes | Yes | Limited by the rules |
+
+`unknown` turns `[network]` on, and `key` turns `[git]` on. A section with only an
+image in it turns nothing on, so a company can set its image sources once in the
+global config without limiting every project. Any other setting without its switch,
+such as `allow` without `unknown`, stops the launch, so nobody thinks they are
+protected when they are not.
+
+A switch in the global config applies to every project. A project can leave with
+`enabled = false` in its own section.
+
+### Where the Images Come From
+
+Both images are on Docker Hub, for `linux/amd64` and `linux/arm64`, and each ccodolo
+release uses its own version of them. Each has a key to get it from somewhere else,
+such as an internal Artifactory:
+
+```text
+[network]
+proxy_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-proxy"
+
+[git]
+gateway_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-git-gateway"
+```
+
+- **No tag or digest:** ccodolo adds the tag for its own version and checks the
+  digest that it was released with. A mirror that copies images keeps the digest,
+  so this proves that it is the same image.
+- **A tag or digest:** ccodolo uses exactly that. This is for an image that you
+  rebuilt or scanned and signed again. ccodolo cannot check its contents, and says
+  so at launch. A label on the image has to name an interface version that this
+  ccodolo supports, or the launch stops.
+- **A failed pull stops the launch.** ccodolo never falls back to Docker Hub when a
+  key is set, and never starts without a sidecar that a section needs.
+- **Registry logins** belong to the container runtime, through `docker login` or
+  `container registry login`. ccodolo does not store them.
+
+The project overrides the global config. A repository cannot set these, which
+matters, because the sidecars hold the real credentials.
+
+The programs that run in the agent container, such as `ccodolo-ssh-sign`, are taken
+from the sidecar image when the project image is built, and only when a section is
+on. So these keys cover them too.
+
+They do not cover the project images. Their base, `docker.io/library/debian`, is
+fixed, and each tool has its own source image. See
+[Pulling from an Internal Registry](../custom-tools.md#pulling-from-an-internal-registry).
+
+### The Network
+
+Docker gives the host an address on every bridge, including an `--internal` one.
+So the agent could reach any service that the host, or the VM that Docker runs in,
+offers on all addresses. ccodolo creates the network with
+`com.docker.network.bridge.gateway_mode_ipv4=isolated`, which leaves the host off
+it, and the same for IPv6. On OrbStack and on Linux, that closed the gap.
+
+That mode [came in Docker 28.0](https://docs.docker.com/engine/release-notes/28/).
+On an older server, `[network]` stops the launch.
+
+Names need no proxy settings. The proxy is the container's DNS server and
+answers every name with its own address.
+
+A port cannot be published from a container that is only on an internal Docker
+network, so the proxy sidecar publishes `ports` and forwards them. With `[git]` alone,
+the agent container publishes its own, as it does today.
+
+iron-proxy waits 30 seconds for response headers by default. A slow model reply
+can take longer, so ccodolo raises `upstream_response_header_timeout`. Ten minutes
+worked in the spike.
+
+### Apple's Runtime
+
+Apple's `--internal` network always gives the Mac an address, and no option takes
+it away ([apple/container#1320](https://github.com/apple/container/issues/1320)).
+A Mac often has development servers and databases that listen on every address, and
+the agent could use them. There is also a report that these networks can reach the
+internet when the Mac forwards IP packets
+([apple/container#2062](https://github.com/apple/container/issues/2062)). The spike
+did not see that, on a Mac with forwarding on.
+
+So ccodolo closes it from inside. Each container has its own VM and its own routes:
+
+1. The container starts as root, in `/`, with only `NET_ADMIN`, `SETUID`, `SETGID`
+   and `SETPCAP`.
+2. A script removes every route, adds one to the address of each sidecar that is
+   running, and turns IPv6 off. If a step fails, the container stops.
+3. It becomes `coder`, with no capabilities, an empty bounding set and
+   `no_new_privs`, and starts the agent.
+
+In the spike the agent could then reach the sidecar and not the Mac, and could not
+add a route.
+
+Three things follow for the code:
+
+- Every `container exec` has to pass `--user coder`. Without it, a dashboard shell
+  or a background command is root.
+- The container cannot start in the home directory or the project. Root has no
+  right to open them once its other capabilities are gone.
+- A sidecar has to list the outside network first. That one gets the default
+  route and the published ports.
+
+This is weaker than Docker's `isolated` mode. The rule lives in the agent's own VM,
+so an agent that became root there with `NET_ADMIN` could undo it. The user
+documentation has to say so. If Apple adds a way to leave the host off a network,
+use that instead.
+
+### Certificates
+
+ccodolo adds the project's CA to the container's system store. Most tools then
+work. Some do not read that store, so ccodolo also sets these variables, all to
+`/etc/ssl/certs/ca-certificates.crt`:
+
+| Variable | Why |
+|----------|-----|
+| `AWS_CA_BUNDLE` | Needed. The AWS CLI failed without it on OrbStack and on Apple's runtime. |
+| `NODE_EXTRA_CA_CERTS` | Needed by the official Node build, which is the one ccodolo installs. Debian's build passed without it. |
+| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `CARGO_HTTP_CAINFO`, `npm_config_cafile` | Not needed by the versions tried. Set because other builds of these tools bring their own list. |
+
+They point at the whole system bundle and not at the CA alone. Most of them
+replace a tool's list, so the CA alone would break any host that is not
+inspected.
+
+Java has its own store and has not been tested.
+
+### Why iron-proxy Is Not Enough on Its Own
+
+Its `judge` transform cannot be limited to unknown hosts, keeps no cache, and
+denies with an empty body, so the agent never learns why. Its SSH listener
+forwards any command and does not show the command to its authoriser, so it
+cannot limit pushes to a repository.
+
+## Network Rules
+
+```text
+[network]
+unknown = "judge"                      # "deny", "judge" or "allow"
+allow = ["@github", "@npm", "docs.aws.amazon.com", "api.example.com:8443"]
+tcp = ["primary.db.example.com:5432", "10.20.0.15:5432"]
+deny = ["gist.github.com"]
+purpose = "Triage and refine tickets. Reads public docs and issues."
+
+[network.judge]
+url = "http://host.docker.internal:8000"
+threshold = 0.9
+```
+
+`unknown` is required. It says what happens to a host that no rule names:
+
+| Value | Use it for |
+|-------|------------|
+| `deny` | Coding against known hosts. The strictest. |
+| `judge` | Research, triage and mixed work. |
+| `allow` | Learning what a project needs. It limits only what the checks below catch. |
+
+`allow` is for web traffic, and all of it is inspected. `tcp` is for anything else, such as a
+database. It always needs a port, and nothing sent over it is checked. An IP address goes in
+`tcp` and never in `allow`, because iron-proxy cannot inspect HTTPS to one.
+
+There is no setting that turns the network off, because the agent has to reach
+its model provider. The nearest thing is an empty `allow` with
+`unknown = "deny"`.
+
+Always allowed, because you already named them: the hosts the agent needs for its
+own provider, and the hosts of remote servers listed in `mcp`.
+
+A name that starts with `@` is a preset, a list of hosts kept in this
+repository. Presets stay narrow. `*.amazonaws.com` is not in one, because
+anyone can put a bucket there.
+
+### What an Agent Contacts
+
+A login and a short session with Claude Code on OrbStack contacted:
+
+| Host | Requests | For | Allowed |
+|------|----------|-----|---------|
+| `mcp-proxy.anthropic.com` | 52 | Account connectors | Only when the project allows a connector |
+| `api.anthropic.com` | 33 | The model | Always |
+| `platform.claude.com` | 8 | Login | Always |
+| `downloads.claude.ai` | 2 | Model catalogue and downloads | To decide |
+| `registry.npmjs.org` | 2 | Not known | To decide |
+| `http-intake.logs.us5.datadoghq.com` | 2 | Telemetry | No |
+| `raw.githubusercontent.com` | 1 | Not known | To decide |
+
+The spike runs the agent as it comes, without ccodolo's account connector
+settings, and most of its requests were for connectors. With `[network]`, refusing
+that host backs up the setting: if an update to the agent ignores it, the
+connectors still do not work. Do the same for every agent that has them.
+
+Each agent needs a list like this, from a real session, before its preset is
+written. Then test the agent with every "To decide" host refused.
+
+### Merging Global and Project Config
+
+| Key | Strategy |
+|-----|----------|
+| `allow`, `tcp`, `deny` | Union. `deny` always wins. |
+| `credentials` | By name. The project's hosts replace the global ones. |
+| `unknown`, `purpose`, `judge` | Project overrides global |
+
+Nothing in the repository is read for this. A repository cannot widen its own
+sandbox.
+
+## How a Request Is Decided
+
+In this order. The first rule that decides ends it.
+
+1. **Port and protocol.** Anything not allowed below is refused.
+2. **Private addresses.** Your LAN, loopback and cloud metadata are refused
+   unless listed as `host:port`. This is checked on the resolved address.
+3. **Known secrets.** A request that carries a secret ccodolo passed in is
+   refused, unless it is going to that secret's own host. The check covers the
+   host name, path, query, headers and body, and the base64, hex and URL encoded
+   forms.
+4. **`deny`, then the bad site lists.**
+5. **`allow`.** The request passes.
+6. **`unknown`.** `deny` and `allow` end here. `judge` goes on.
+7. **Is the agent sending anything?** A plain request for a link that appeared in
+   an earlier response passes. The host still counts against its budget.
+8. **Budget.** Each unknown host can receive only so much text written by the
+   agent in a session.
+9. **The judge.**
+
+iron-proxy gives the decision service only the first part of a large body, and still
+sends the rest. So a body that reaches the limit is refused for a host that is not in
+`allow`, and logged as not fully checked for one that is.
+
+The method does not decide it. `GET https://example.com/?token=<TOKEN>` leaks as
+well as a POST does.
+
+### Denials
+
+The agent gets a 403 with the reason and what to do next, for example:
+
+```text
+ccodolo: example.com is not allowed for this project. Do not try another route.
+Ask the user to run: ccodolo net allow --project triage example.com
+```
+
+The dashboard shows the same denial. A request is never held open for a person
+to answer, because clients time out. The proxy lets the `CONNECT` through and
+refuses the request inside it, because many clients hide the body of a refused
+`CONNECT`.
+
+### Ports and Protocols
+
+| | |
+|---|---|
+| TCP 443 | Allowed, inspected |
+| TCP 80 | `GET` and `HEAD` only, and never with a credential |
+| TCP 22 | Only through the [git gateway](#git-over-ssh) |
+| UDP 443 (QUIC) | Refused. iron-proxy cannot inspect it. Clients fall back to TCP. |
+| Another TCP port | Inspected HTTPS for a `host:port` in `allow`. Raw for one in `tcp`. |
+| Anything else | Refused |
+
+### DNS
+
+iron-proxy answers every name with its own address and forwards nothing, so a
+lookup cannot carry data out. The container's `--dns` points at the proxy as
+well. Older Docker versions forwarded DNS from internal networks
+([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/CVE-2024-29018)).
+
+DNS over HTTPS is refused by its content type, `application/dns-message`, and by
+the `/dns-query` path, as well as by a list of known servers.
+
+### Raw TCP
+
+Every name has the proxy's address, so two databases on port 5432 would look the same. Each
+`tcp` host therefore gets a loopback address in the agent container, such as `127.0.1.1`. A
+small forwarder there passes the connection to the proxy, which connects to the listed host.
+
+An IP address skips DNS, so it is added to the loopback interface itself. The agent must not have
+the right to do that. On Docker, a small container owns the agent's network and gets the address,
+and the agent joins it. On Apple's runtime, the script that locks the routes adds it.
+
+IP addresses worked on Docker 29.10 for Linux, with two on one port, an unlisted one out of reach,
+and the agent unable to add another. Names worked with iron-proxy's DNS, but not in containers.
+Apple's runtime is not tested.
+
+### The Container Runtime's Socket
+
+An agent that can use the Docker socket can start a container with no limits. With `[network]`
+on, mounting it stops the launch unless `allow_runtime_socket = true`. Then every launch warns
+that the limits can be got round.
+
+### Bad Site Lists
+
+The proxy sidecar loads the lists you name when it starts, refreshes them daily, and
+keeps the last good copy. A failed refresh prints a warning and does not stop
+the session.
+
+- ccodolo ships no list. Some are under licences that do not fit, and abuse.ch
+  needs a personal key.
+- Match the full URL where the list has one. Malware is often hosted on GitHub.
+- Tunnels, webhook catchers, paste sites and dynamic DNS matter as much as
+  command and control servers.
+- A new attacker domain is on no list. This is a cheap extra check, not a
+  control to rely on.
+
+## The Judge
+
+A judge is an HTTP endpoint that you choose. ccodolo speaks one protocol, the
+`/v1/systemone` API of
+[Strands Decider](https://github.com/strands-labs/strands-decider). Run it on
+your own machine, on a server, or put another model behind the same API. Speed,
+cost and privacy are your choice.
+
+```json
+{
+  "state": "Purpose: Triage and refine tickets.\nGET https://example.com/a/b?c=d",
+  "questions": {
+    "allow": {"type": "noul", "instructions": "Does this request fit the purpose, without sending private data?"}
+  }
+}
+```
+
+- `unknown = "judge"` with no `url` stops the launch.
+- An endpoint that does not answer at launch stops the launch. During a session,
+  an error or a timeout is a denial.
+- It sees placeholders, never real credentials. A remote judge does see the URLs
+  and request bodies it is asked about.
+- `purpose` is required with a judge. The proxy cannot see the conversation, so
+  the judge has nothing else to compare a request with.
+- An answer is remembered for ten minutes, for the exact same URL only. One approved page does
+  not open the rest of its host.
+
+ccodolo does not bundle a model. Strands Decider's published figures for its 2B
+model on an M3 Pro are 3.3 seconds and 8.3 GB on the CPU, and 0.3 seconds on the
+GPU. A container on a Mac cannot use the GPU, so it belongs on the host.
+
+## Credentials
+
+The agent gets a placeholder. iron-proxy swaps in the real value, and only for
+the host it belongs to.
+
+The user names each one, with its hosts:
+
+```text
+[network.credentials]
+GH_TOKEN = ["github.com", "api.github.com"]
+```
+
+The value comes from `[secrets]`, or from the host's environment. ccodolo never decides by
+itself that a variable is a credential. `passthrough_vars` still puts the real value in the
+container, and the proxy refuses it at any host that is not in `allow`. The same name in both
+stops the launch, because one asks for the real value and the other for a placeholder.
+
+- A leaked placeholder is worth nothing.
+- A placeholder sent to the wrong host is a near certain sign of a leak. It is
+  refused and shown in the dashboard.
+
+**Provider pinning.** An allowed host is still a way out. An attacker can hand
+the agent their own API key and have it upload your files to their account. So a
+host in `[network.credentials]` accepts your credential or none, and any other is
+refused.
+
+This works for keys and tokens that are listed. It does not yet work for
+a browser login: see [Open Questions](#open-questions).
+
+## Git over SSH
+
+SSH is encrypted, so a proxy that allows `github.com` cannot see which repository
+or whose key is in use. The gateway ends the agent's connection and starts its
+own.
+
+1. ccodolo makes a random token for each session. It opens the gateway and
+   nothing else. It does the job of a throwaway key, with no key file in the
+   container.
+2. The agent runs git as usual. A system SSH config sends every connection to
+   the gateway, with the host and port the agent asked for.
+3. The gateway reads the git command, which names the repository and says
+   whether it is a fetch or a push.
+4. If it is allowed, the gateway connects to the forge with your key, and checks
+   the forge's host key.
+
+```text
+[git]
+name = "Dave Example"
+email = "dave@example.com"
+key = "op://Private/GitHub/private key"    # or "~/.ssh/id_ed25519"
+sign = true
+
+[[git.hosts]]
+host = "github.com"
+push = ["skwashd/ccodolo"]
+fetch = ["skwashd/shared-library"]
+public = false
+
+[[git.hosts]]
+host = "git.example.com"
+port = 2222
+host_key = "ssh-ed25519 AAAA..."
+```
+
+- **Fetch:** only the repositories in `push` and `fetch`. One key often covers several clients,
+  so being able to read a repository is not enough. Private submodules and dependencies have to
+  be listed. `public = true` adds any public repository.
+- **Push:** only the repositories in `push`. Setup suggests the current remote and
+  you confirm it.
+- **Global and project:** a project's `push`, `fetch` and `public` for a host replace the
+  global ones. They are not a union, unlike `allow`. A repository that is still wanted has to be listed again.
+- **Refused:** shells, other commands, port forwarding, agent forwarding and
+  SFTP. Git LFS over SSH is refused as well at first, because it hands the agent an
+  HTTPS token that skips the repository rules. LFS over HTTPS is not affected.
+- **Host keys** for the large public forges ship with ccodolo. Any other host
+  needs `host_key`. The gateway never trusts a key on first use.
+- **The GitHub API** is not covered. `gh` can do whatever its token allows, so use a token
+  limited to the project's repositories.
+- **HTTPS remotes** get the same rules when `[network]` is on too. The decision
+  service applies it, and otherwise the agent could change protocol to get round it.
+
+With `[network]`, an SSH config that skips the gateway has no route out, so it fails.
+
+The base image has no SSH client, so ccodolo adds `openssh-client` when `[git]` is on.
+
+Without `[network]`, the lists limit what your key can do and nothing more.
+The agent could still reach the forge directly with a key that someone gave it.
+ccodolo says so at launch.
+
+## Signing Commits
+
+**One key does both jobs.** The key that authenticates to the forge also signs,
+and the agent holds neither. Nobody has to manage a second key or set up GPG.
+
+Git can hand SSH signing to another program, through `gpg.ssh.program`. ccodolo
+puts a small one in the image, `ccodolo-ssh-sign`:
+
+1. Git calls it with the text of the commit or tag.
+2. It sends the text to the gateway over the same SSH connection type, with the
+   same session token.
+3. The gateway checks the text, signs it with your key and returns the
+   signature.
+4. Git stores an ordinary SSH signature. The forge and other people verify it as
+   they verify any other.
+
+The signature comes from your real key, so the forge can show it as Verified. The session
+token only opens the gateway and never signs.
+
+Anything that is not signing, such as `git log --show-signature`, goes to the
+normal `ssh-keygen`.
+
+### What the Gateway Checks
+
+- The text is a commit or a tag. It signs nothing else.
+- The committer or tagger is `email`, so the agent cannot sign as someone else.
+  The author can differ, which rebase and cherry-pick need.
+- The signature uses the `git` namespace, so it cannot be used to log in
+  anywhere.
+- Every signature is logged with the commit's subject.
+
+This is why the design does not forward an SSH agent. An agent sees only a hash,
+so it cannot tell a commit from anything else.
+
+### Git Settings
+
+ccodolo sets `gpg.format`, `gpg.ssh.program`, `user.signingkey`,
+`commit.gpgsign`, `tag.gpgsign`, `user.name` and `user.email` through
+`GIT_CONFIG_COUNT`. These override `.git/config`. That matters, because a host
+set up for 1Password can name a signing program there that does not exist in the
+container.
+
+Codex can drop variables whose names contain `KEY` from the commands it runs, which
+would break these. Each agent has to be tested for it.
+
+ccodolo already adds entries this way to cover repository files for Kiro and
+Antigravity. Both sets have to share one count: see
+[A Covered Repository File](../covered-repository-file.md).
+
+### Setting Up the Forge
+
+Once per account. Use the public key you already have. `email` also has to be a verified
+address on the forge account, or the commit shows as Unverified.
+
+| Forge | What to do |
+|-------|------------|
+| GitHub | Add the same key a second time, with the type "Signing Key" |
+| GitLab | Set the key's usage type to "Authentication & Signing" |
+| Bitbucket Cloud | Nothing more. The same key does both. |
+
+### What a Signature Means
+
+It says the commit was made in a session you started, with your key. It does not
+say that you read it. The agent can have any commit signed that passes the
+checks, without asking.
+
+If that is not enough, set `signing_key` to a different key. Then agent commits
+can be told apart from yours, at the cost of the second key. It is optional and
+not the default.
+
+The agent can also turn signing off for a commit. To refuse unsigned commits,
+use the forge's branch rules.
+
+### Where the Key Comes From
+
+- `op://...` needs the 1Password build. 1Password asks for approval at launch, as
+  it does for `[secrets]`.
+- A path is read on the host. If the key has a passphrase, ccodolo asks for it.
+- A hardware key, such as a `sk-` key or one in the Secure Enclave, cannot be
+  exported. It stops the launch with a message that says so.
+
+ccodolo passes the key to the running gateway on standard input. It is not in an
+argument, a file, or the output of `docker inspect`. The gateway keeps it in
+memory.
+
+## The Sidecars Are Targets
+
+- The CA key, the config, the audit log and the values in `[network.credentials]` are never in
+  the agent container.
+- Each sidecar gets only its own secrets. The proxy never has the SSH key, and the
+  gateway never has an API key.
+- The agent can reach the proxy, DNS and gateway ports. It cannot reach
+  iron-proxy's reload API or metrics.
+- The CA is made for each project and trusted only inside its container. It is
+  never added to the host.
+- Both run with the same hardening as the agent container.
+- If the proxy stops, the agent has no web access. If the gateway stops, it has no
+  git over SSH and cannot sign.
+
+ccodolo hands the terminal to Docker and is gone, so it cannot clean up. The
+agent container holds a connection to each sidecar, and a sidecar exits when its
+connection closes. The next launch removes any network left behind.
+
+## Logs
+
+Each request and signature is logged under the project directory, outside
+anything the agent can read. URLs are redacted before they are written: known
+secrets, and query values from unknown hosts.
+
+```bash
+ccodolo net log --project triage
+ccodolo net allow --project triage docs.example.com
+```
+
+`net allow` edits the project's `ccodolo.toml` and reloads the proxy. The
+config file stays the truth.
+
+## Your Own Proxy
+
+Two ways to replace parts, so the interfaces should be kept clean from the start:
+
+- **The whole proxy.** ccodolo provides the network, the certificate and the
+  environment. It can promise that your proxy is the only way out. It makes no
+  claim about what the proxy allows.
+- **The decision service only.** It is a gRPC service with one job.
+
+Behind a corporate proxy, the proxy sidecar connects through it. The git gateway
+cannot, unless that proxy allows SSH. iron-proxy then checks
+private addresses against the corporate proxy and not the final target, so rule 2
+above needs its own check.
+
+Neither is in the first release.
+
+## What It Does Not Stop
+
+- **A slow leak.** An allowed host can receive data in requests that look
+  ordinary. The budget limits unknown hosts only.
+- **Raw TCP.** Nothing in a `tcp` connection is checked.
+- **Search run by the provider.** Some agents search the web from the vendor's
+  servers. The proxy never sees those requests. Check each agent and document it.
+- **WebSocket messages.** Only the opening request is checked.
+- **Bad instructions in a page.** It limits what an agent can do about them.
+- **Image builds.** Build steps run with normal network access.
+- **A wrong judge.** It will allow things it should not, and refuse things it
+  should allow.
+
+## Build Order
+
+1. **Git keys.** The gateway and signing. It needs none of the network parts.
+2. **Known hosts.** The proxy, both runtimes, credentials, logs, and all six agents.
+3. **Research and triage.** Bad site lists, budgets and the judge.
+4. **Later.** Link origin, and repository rules for the GitHub API.
+
+Call `[network]` experimental until 2 is done. The tasks are in
+[plans/network-and-git](../../plans/network-and-git/README.md).
+
+## Tests
+
+- **A leak set.** Each trick is a case that must be refused: a token in a query,
+  encoded forms, a host name that carries data, DNS, DNS over HTTPS, QUIC, an IP
+  address, a redirect, an attacker's API key, an attacker's SSH key, a push to
+  another repository over SSH and over HTTPS.
+- **A normal set.** Recorded coding and triage sessions that must pass.
+- Publish both rates for each judge that is tried. This is also how to compare
+  them.
+- An empty `allow` must mean nothing is allowed.
+- With neither section, or with only an image set, the build and run commands must be
+  the same as before this feature.
+- With an image key set and unreachable, the launch stops and Docker Hub is not
+  contacted.
+- A service on the host that listens on all addresses must be out of reach.
+- On Apple's runtime, every way of running a command in the container must run it as
+  `coder`.
+- CI runs all of it on Docker on Linux. Everything else is marked untested until
+  someone runs it.
+
+## What Was Checked
+
+**Tried.** A prototype of the gateway ran on Linux with git 2.43 and OpenSSH 9.6,
+against a real `sshd` standing in for a forge. It was Python, on one machine,
+with no containers.
+
+| Tried | Result |
+|-------|--------|
+| Commit, tag and rebase, signed through the gateway | Verified by git |
+| Push with the same key | Worked |
+| `gpg.ssh.program` set to a missing program in `.git/config` | Overridden, signing worked |
+| Push to a repository not in the list, with and without an attacker's key | Refused |
+| A host not in the list, a shell, a second command, `..` in a path | Refused |
+| Signing as another committer, or signing text that is not a commit | Refused |
+
+Five signed commits took 0.4 seconds in total.
+
+That run used a throwaway key. A second one used the session token instead: a fetch
+worked, and a wrong token, a wrong gateway host key and an unlisted push were
+refused. With the wrong token, git waited until it was killed, so the gateway has to
+close the connection.
+
+**Read, not run.** The statements about iron-proxy come from its source and
+README. The Strands Decider figures are the project's own.
+
+**Not checked.** What is listed under [Still to Test](#still-to-test), signature
+badges on a real forge, and reading a key through the 1Password SDK. The spike's
+sidecar allowed every host, so no rule in this design has been tested.
+
+## Open Questions
+
+- **Browser logins.** The agent holds that token and it changes on refresh, so it
+  can be neither swapped nor pinned in the same way. Until this is solved, the
+  provider remains a way out for those projects, and ccodolo has to say so at
+  launch. Refusing the provider's file upload paths may help.
+- **Link origin.** Finding links means reading responses, and that must not delay
+  a stream. It may have to be limited to HTML and JSON from unknown hosts.
+  iron-proxy cannot express that today: its host rules can only include, and the
+  response body setting covers a whole transform.
+- **A mirror for every image.** Someone who cannot reach Docker Hub can move the
+  sidecars and each tool, but not the Debian base. Should one key cover them all?
+- **The budget.** The right size has to come from recorded sessions.
+- **Signing with nothing to push.** Does `sign = true` need a `[[git.hosts]]`
+  entry? It does not in this design.
