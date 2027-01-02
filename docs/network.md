@@ -1482,8 +1482,9 @@ reached a real host. No check failed in either run.
 A person has launched with a real agent at work and `unknown = "deny"`: Claude Code and Codex on Docker, and Claude
 Code on Apple's runtime. [Agent Support](agent-support.md#under-network) says which steps each one did.
 
-Not tested, because it needs Linux, another machine or a person: **a real GitHub token and `gh`.** Also the `tcp` entries, the published ports and the holder on Docker, which the checks run on Linux
-only; a `tcp` entry by IP address on Apple's runtime; `pip` and `go` with their presets; a proxy set in the Docker
+The `tcp` entries, the published ports and the holder on Docker are checked on Linux only, and passed there in a person's run.
+
+Not tested, because it needs another machine or a person: **a real GitHub token and `gh`.** Also a `tcp` entry by IP address on Apple's runtime; `pip` and `go` with their presets; a proxy set in the Docker
 client's own config; and IPv6 to a public address. `scripts/verify.sh` prints NOT RUN for each check that it could not
 run, with the reason. The steps for a person on another machine are in
 [Testing](development/testing.md#network-launch-checks-for-a-person).
