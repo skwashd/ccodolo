@@ -107,7 +107,7 @@ func (t IronTransform) MarshalJSON() ([]byte, error) {
 // in the container signs with placeholder keys, and the transform reads the region and service from
 // the credential scope, takes the placeholder signature off and signs again with the real pair,
 // which it reads from variables of its own environment, like the secrets transform. It has no
-// session token in this mode. Each rule is one exact host that the user allowed, with its port,
+// session token in this mode. Each rule is one host that the user allowed, or a wildcard of theirs on an AWS domain, with its port,
 // over TLS only: a request to any other host is left as it is, signature and all.
 type IronAWSAuth struct {
 	AccessKeyID     IronSource `json:"access_key_id"`
@@ -353,7 +353,13 @@ func awsTransform(s AWSSign) IronTransform {
 		SecretAccessKey: IronSource{Type: "env", Var: s.SecretVar},
 	}
 	for _, p := range s.Patterns {
-		a.Rules = append(a.Rules, IronRule{Host: p.Host, RequireTLS: true, Ports: []int{p.Port}})
+		host := p.Host
+		if p.Wildcard {
+			// iron-proxy's "*.name" also matches name itself and the hosts that a wildcard of allow
+			// does not name. The decision service refuses the placeholder at those first.
+			host = "*." + host
+		}
+		a.Rules = append(a.Rules, IronRule{Host: host, RequireTLS: true, Ports: []int{p.Port}})
 	}
 	return IronTransform{Name: "aws_auth", AWS: a}
 }

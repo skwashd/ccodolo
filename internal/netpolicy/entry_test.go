@@ -37,51 +37,52 @@ func TestParseAllowAccepts(t *testing.T) {
 
 func TestParseAllowRefuses(t *testing.T) {
 	for in, why := range map[string]string{
-		"":                               "empty",
-		"*":                              "every host",
-		"*.com":                          "public suffix",
-		"*.co.uk":                        "public suffix",
-		"*.github.io":                    "public suffix",
-		"*.amazonaws.com":                "anyone can publish",
-		"*.s3.us-east-1.amazonaws.com":   "wildcard on",
-		"*.cloudfront.net":               "wildcard on",
-		"*.intranet":                     "public suffix",
-		"foo.*.example.com":              "first part",
-		"*example.com":                   "first part",
-		"**.example.com":                 "first part",
-		"https://example.com":            "scheme",
-		"example.com/path":               "path",
-		"example.com/":                   "path",
-		"example.com?x":                  "query",
-		"user@example.com":               "user name",
-		"10.0.0.5":                       "tcp",
-		"10.0.0.5:443":                   "tcp",
-		"127.1":                          "tcp",
-		"2130706433":                     "tcp",
-		"0x7f.1":                         "tcp",
-		"0x7f000001":                     "tcp",
-		"host.123":                       "tcp",
-		"[::1]":                          "IPv6",
-		"::1":                            "IPv6",
-		"[::1]:443":                      "IPv6",
-		"example.com:0":                  "port",
-		"example.com:99999":              "port",
-		"example.com:08080":              "port",
-		"example.com:+80":                "port",
-		"example.com:abc":                "port",
-		"example.com:":                   "port",
-		":443":                           "host name",
-		"@nope":                          "no such preset",
-		"@":                              "preset",
-		"@github:443":                    "preset",
-		"@*":                             "preset",
-		"@GitHub":                        "no such preset",
-		"example .com":                   "space",
-		"exa_mple.com":                   "valid host name",
-		"-a.example.com":                 "valid host name",
-		"a..example.com":                 "valid host name",
-		"example.com..":                  "valid host name",
-		strings.Repeat("a", 64) + ".com": "valid host name",
+		"":                                      "empty",
+		"*":                                     "every host",
+		"*.com":                                 "public suffix",
+		"*.co.uk":                               "public suffix",
+		"*.github.io":                           "public suffix",
+		"*.compute-1.amazonaws.com":             "customers of AWS",
+		"*.execute-api.us-east-1.amazonaws.com": "customers of AWS",
+		"*.elb.amazonaws.com":                   "customers of AWS",
+		"*.cloudfront.net":                      "wildcard on",
+		"*.intranet":                            "public suffix",
+		"foo.*.example.com":                     "first part",
+		"*example.com":                          "first part",
+		"**.example.com":                        "first part",
+		"https://example.com":                   "scheme",
+		"example.com/path":                      "path",
+		"example.com/":                          "path",
+		"example.com?x":                         "query",
+		"user@example.com":                      "user name",
+		"10.0.0.5":                              "tcp",
+		"10.0.0.5:443":                          "tcp",
+		"127.1":                                 "tcp",
+		"2130706433":                            "tcp",
+		"0x7f.1":                                "tcp",
+		"0x7f000001":                            "tcp",
+		"host.123":                              "tcp",
+		"[::1]":                                 "IPv6",
+		"::1":                                   "IPv6",
+		"[::1]:443":                             "IPv6",
+		"example.com:0":                         "port",
+		"example.com:99999":                     "port",
+		"example.com:08080":                     "port",
+		"example.com:+80":                       "port",
+		"example.com:abc":                       "port",
+		"example.com:":                          "port",
+		":443":                                  "host name",
+		"@nope":                                 "no such preset",
+		"@":                                     "preset",
+		"@github:443":                           "preset",
+		"@*":                                    "preset",
+		"@GitHub":                               "no such preset",
+		"example .com":                          "space",
+		"exa_mple.com":                          "valid host name",
+		"-a.example.com":                        "valid host name",
+		"a..example.com":                        "valid host name",
+		"example.com..":                         "valid host name",
+		strings.Repeat("a", 64) + ".com":        "valid host name",
 	} {
 		_, err := ParseAllow(in)
 		if err == nil {
@@ -349,9 +350,13 @@ func TestPresetsHaveNoSharedHosting(t *testing.T) {
 	}
 }
 
-// A wildcard on any shared hosting domain, or below one, is refused.
+// A wildcard on any shared hosting domain, or below one, is refused. amazonaws.com is the
+// exception: see TestWildcardOnAWS.
 func TestWildcardOnSharedHostingRefused(t *testing.T) {
 	for _, d := range SharedHosting() {
+		if d == "amazonaws.com" {
+			continue
+		}
 		for _, in := range []string{"*." + d, "*.sub." + d} {
 			if _, err := ParseAllow(in); err == nil {
 				t.Errorf("%s was accepted", in)
@@ -403,5 +408,51 @@ func TestShownOnlyHostLikeEntries(t *testing.T) {
 	}
 	if _, err := ParseAllow("@nope"); err == nil || !strings.Contains(err.Error(), `"@nope"`) {
 		t.Errorf("error = %v", err)
+	}
+}
+
+// A wildcard on an AWS domain is accepted, by the maintainer's choice, and it does not name the
+// hosts where customers of AWS run the server. An exact entry does, and deny matches them all.
+func TestWildcardOnAWS(t *testing.T) {
+	for _, in := range []string{"*.amazonaws.com", "*.us-east-1.amazonaws.com", "*.s3.us-east-1.amazonaws.com", "*.amazonaws.com.cn", "*.api.aws"} {
+		if _, err := ParseAllow(in); err != nil {
+			t.Errorf("%s was refused: %v", in, err)
+		}
+	}
+	w, err := ParseAllow("*.amazonaws.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{
+		"s3.us-east-1.amazonaws.com":                           true,
+		"mybucket.s3.us-east-1.amazonaws.com":                  true,
+		"sts.amazonaws.com":                                    true,
+		"bedrock-runtime.us-east-1.amazonaws.com":              true,
+		"ec2-203-0-113-9.compute-1.amazonaws.com":              false,
+		"ec2-203-0-113-9.ap-southeast-2.compute.amazonaws.com": false,
+		"my-lb-1234.us-east-1.elb.amazonaws.com":               false,
+		"my-lb-1234.elb.us-east-2.amazonaws.com":               false,
+		"abc123.execute-api.us-east-1.amazonaws.com":           false,
+		"abc123.appsync-api.us-east-1.amazonaws.com":           false,
+		"site.s3-website-us-east-1.amazonaws.com":              false,
+		"site.s3-website.us-east-2.amazonaws.com":              false,
+		"amazonaws.com":           false,
+		"amazonaws.com.evil.test": false,
+	} {
+		if got := w.Pattern.Matches(host, 443); got != want {
+			t.Errorf("*.amazonaws.com names %s: %v, want %v", host, got, want)
+		}
+	}
+	if !w.Pattern.MatchesDeny("ec2-203-0-113-9.compute-1.amazonaws.com", 443) {
+		t.Error("as an entry of deny, the wildcard does not match a customer's host")
+	}
+	exact, err := ParseAllow("abc123.execute-api.us-east-1.amazonaws.com")
+	if err != nil || !exact.Pattern.Matches("abc123.execute-api.us-east-1.amazonaws.com", 443) {
+		t.Errorf("an exact customer host: %v", err)
+	}
+	// A wildcard that is not on an AWS domain is not changed by the labels.
+	other, err := ParseAllow("*.example.com")
+	if err != nil || !other.Pattern.Matches("a.compute.example.com", 443) {
+		t.Errorf("a wildcard on another domain: %v", err)
 	}
 }

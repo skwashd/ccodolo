@@ -49,6 +49,7 @@ func awsPair() []proxywire.SecretValue {
 
 var awsTestHosts = []string{
 	"s3.us-east-1.amazonaws.com", "sts.amazonaws.com", "evil.amazonaws.com", "bedrock-runtime.us-east-1.amazonaws.com",
+	"mybucket.s3.us-east-1.amazonaws.com",
 	"up.test", "other.test",
 }
 
@@ -571,4 +572,42 @@ func TestSidecar_AWSHopByHopHeadersBreakTheSignature(t *testing.T) {
 		}
 	}
 	awsNoLeak(t, up)
+}
+
+// A wildcard of allow on an AWS domain becomes an aws_auth rule of the form "*.name", and the
+// real iron-proxy signs at the hosts under it. Which hosts the wildcard names, and that a
+// customer's host is not one, is the decision service's part: TestWildcardOnAWS and
+// TestSigningPatterns in internal/netpolicy. The whole sidecar cannot run this, because its
+// upstream is on loopback and only an exact name with a port may lead to a private address.
+func TestIron_AWSWildcardRuleIsSignedFor(t *testing.T) {
+	dir := shortDir(t)
+	cert := makeUpstreamCert(t, dir, awsTestHosts...)
+	srv := newAWSServer()
+	up := startUpstream(t, cert, srv.handle)
+	p := strconv.Itoa(up.port)
+	svc := &fakeService{decide: allowAll}
+	env := []string{SwapVar(0) + "=" + awsRealID, SwapVar(1) + "=" + awsRealSecret}
+	e := startIron(t, svc, ironOpts{carved: loopback, env: env, sharedUp: &cert, aws: &AWSSign{KeyIDVar: SwapVar(0), SecretVar: SwapVar(1), Patterns: []netpolicy.Pattern{{Host: "amazonaws.com", Wildcard: true, Port: up.port}}}})
+	if !strings.Contains(string(e.cfgBytes), `"host": "*.amazonaws.com"`) {
+		t.Fatalf("the config has no wildcard rule:\n%s", e.cfgBytes)
+	}
+	c := awsClient(e.client(false))
+	for _, host := range []string{"s3.us-east-1.amazonaws.com", "mybucket.s3.us-east-1.amazonaws.com", "sts.amazonaws.com"} {
+		resp, text := awsDo(t, c, awsReq(t, "GET", "https://"+host+":"+p+"/k", host, nil, nil))
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: status %d %q\n%s", host, resp.StatusCode, text, e.log.String())
+		}
+		if err, ok := srv.verdict(host); !ok || err != nil {
+			t.Errorf("%s: the server's check of the signature: %v (reached: %v)", host, err, ok)
+		}
+		if h, _ := up.byID(host); !strings.Contains(h.header.Get("Authorization"), "Credential="+awsRealID+"/") {
+			t.Errorf("%s: the server's Authorization header does not name the real key ID", host)
+		}
+	}
+	// A host that the rule does not match is left as it was: the placeholder signature goes on,
+	// and the server's check of it fails.
+	resp, _ := awsDo(t, c, awsReq(t, "GET", "https://up.test:"+p+"/k", "other", nil, nil))
+	if h, saw := up.byID("other"); saw && strings.Contains(h.header.Get("Authorization"), awsRealID) {
+		t.Errorf("a host outside the wildcard was signed for (status %d)", resp.StatusCode)
+	}
 }

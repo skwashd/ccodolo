@@ -68,11 +68,11 @@ func TestSecretSetRefusesAnAWSNameAsACredential(t *testing.T) {
 	}
 }
 
-// The proxy signs only at the exact AWS names that the user wrote in allow, with the entry's
-// port (443 when it has none) and never at port 80.
+// The proxy signs only at the AWS names that the user wrote in allow, and their wildcards on an AWS
+// domain, with the entry's port (443 when it has none) and never at port 80.
 func TestSigningPatterns(t *testing.T) {
 	p, err := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: "allow", Allow: []string{
-		"s3.us-east-1.amazonaws.com", "sts.amazonaws.com:8443", "plain.amazonaws.com:80", "bedrock.us-east-1.api.aws", "example.com", "*.api.aws",
+		"s3.us-east-1.amazonaws.com", "sts.amazonaws.com:8443", "plain.amazonaws.com:80", "bedrock.us-east-1.api.aws", "example.com", "*.api.aws", "*.eu-west-1.amazonaws.com", "*.example.org",
 	}, Hosts: netpolicy.AgentHosts{Observed: true, Always: []string{"bedrock-runtime.us-east-1.amazonaws.com"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -81,10 +81,10 @@ func TestSigningPatterns(t *testing.T) {
 	for _, pat := range netpolicy.SigningPatterns(&p) {
 		got = append(got, pat.String())
 	}
-	want := []string{"s3.us-east-1.amazonaws.com:443", "sts.amazonaws.com:8443", "bedrock.us-east-1.api.aws:443"}
+	want := []string{"s3.us-east-1.amazonaws.com:443", "sts.amazonaws.com:8443", "bedrock.us-east-1.api.aws:443", "*.api.aws:443", "*.eu-west-1.amazonaws.com:443"}
 	slices.Sort(got)
 	slices.Sort(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("signing patterns = %v, want %v (not the agent's own host, a wildcard, a plain HTTP entry or a host that is not AWS)", got, want)
+		t.Errorf("signing patterns = %v, want %v (not the agent's own host, a wildcard that is not on an AWS domain, a plain HTTP entry or a host that is not AWS)", got, want)
 	}
 }

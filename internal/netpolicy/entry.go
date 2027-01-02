@@ -381,6 +381,15 @@ func SharedHosting() []string { return append([]string(nil), sharedHosting...) }
 
 // wildcardRefusal says why a wildcard on base is refused, or returns "".
 func wildcardRefusal(base string) string {
+	// AWS is the exception to the two rules below, by the maintainer's choice: its services are at
+	// too many names to list. The names where its customers run servers of their own stay refused,
+	// and a wildcard that is accepted never matches one (allowsHost).
+	if isAWSDomain(base) {
+		if AWSCustomerRun(base) {
+			return "a wildcard on " + base + " would match servers that customers of AWS run there. Write the exact hosts you need"
+		}
+		return ""
+	}
 	if suffix, _ := publicsuffix.PublicSuffix(base); suffix == base {
 		return "a wildcard on a public suffix would match every site below it. Write the hosts you need, or a wildcard on a domain that one organisation owns"
 	}
@@ -426,7 +435,7 @@ func unsafeIPv4(ip netip.Addr) string {
 // allow: a pattern with no port names ports 443 and 80. host must be in the
 // form NormalizeHost returns.
 func (p Pattern) Matches(host string, port int) bool {
-	if !p.matchesHost(host) {
+	if !p.allowsHost(host) {
 		return false
 	}
 	if p.Port == 0 {
@@ -446,6 +455,15 @@ func (p Pattern) matchesHost(host string) bool {
 		return strings.HasSuffix(host, "."+p.Host)
 	}
 	return host == p.Host
+}
+
+// allowsHost is matchesHost for an entry of allow. A wildcard on an AWS domain does not name a
+// host where a customer of AWS runs the server: see AWSCustomerRun. An exact entry does.
+func (p Pattern) allowsHost(host string) bool {
+	if p.Wildcard && isAWSDomain(p.Host) && AWSCustomerRun(host) {
+		return false
+	}
+	return p.matchesHost(host)
 }
 
 // Covers reports whether a deny pattern d refuses everything that the pattern

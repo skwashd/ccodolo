@@ -25,15 +25,17 @@ func IsAWSKeyPairName(name string) bool {
 	return name == AWSAccessKeyIDName || name == AWSSecretAccessKeyName
 }
 
-// SigningPatterns are the hosts that the proxy signs AWS requests for: the exact names that the
-// user wrote in allow (or a preset) that are AWS hosts (IsAWSSigningHost), each with the entry's port
-// or 443, and none for port 80, where nothing is signed. A wildcard is left out, and allow refuses
-// one on amazonaws.com anyway. They are fixed at load, like the swap hosts.
+// SigningPatterns are the hosts that the proxy signs AWS requests for: the names that the user
+// wrote in allow (or a preset) that are AWS hosts (IsAWSSigningHost), and the wildcards there on an
+// AWS domain (isAWSDomain), such as *.amazonaws.com, each with the entry's port or 443, and none
+// for port 80, where nothing is signed. They are fixed at load, like the swap hosts.
 //
 // A name under amazonaws.com is not always AWS's own: customers run EC2 public names, load
 // balancers, API Gateway and S3 website endpoints there, and the server at one reads the access key
 // ID in the signature it gets. So a host that only unknown = "allow", the judge or a net allow
-// let through is never signed for, and the placeholder is refused there.
+// let through is never signed for, and the placeholder is refused there. A wildcard does not name
+// the hosts that customers run (AWSCustomerRun), so it is not signed for at one: Pattern.Matches
+// says no, and signsAt and signCovers ask it.
 func SigningPatterns(p *Policy) []Pattern {
 	var out []Pattern
 	for _, r := range p.Allow {
@@ -41,7 +43,7 @@ func SigningPatterns(p *Policy) []Pattern {
 			continue
 		}
 		pat := r.patternOf()
-		if pat.Wildcard || !IsAWSSigningHost(pat.Host) {
+		if pat.Wildcard && !isAWSDomain(pat.Host) || !pat.Wildcard && !IsAWSSigningHost(pat.Host) {
 			continue
 		}
 		if pat.Port == 0 {
@@ -89,6 +91,42 @@ func IsAWSSigningHost(host string) bool {
 		}
 	}
 	return strings.HasSuffix(host, ".api.aws") && len(host) > len(".api.aws")
+}
+
+// awsApexes are the domains that AWS serves its own APIs under.
+var awsApexes = []string{"amazonaws.com", "amazonaws.com.cn", "api.aws"}
+
+// isAWSDomain reports whether base is one of awsApexes or a name under one: what a wildcard has
+// to be on for the proxy to sign at the hosts under it.
+func isAWSDomain(base string) bool {
+	for _, apex := range awsApexes {
+		if base == apex || strings.HasSuffix(base, "."+apex) {
+			return true
+		}
+	}
+	return false
+}
+
+// awsCustomerLabels are the labels of a name on an AWS domain that mark a server which a customer
+// of AWS runs, or whose code is the customer's: EC2 public names, load balancers, API Gateway and
+// AppSync. That server reads the request, with the access key ID in its signature. A label that
+// starts with s3-website is an S3 website, which serves what anyone put there. The list is the
+// well known ones and is not complete.
+var awsCustomerLabels = []string{"compute", "compute-1", "elb", "execute-api", "appsync-api", "appsync-realtime-api"}
+
+// AWSCustomerRun reports whether host, on an AWS domain, is one where a customer of AWS runs the
+// server. A wildcard in allow does not name such a host, and cannot be on one: write the exact
+// name to allow it, and the proxy then signs there too.
+func AWSCustomerRun(host string) bool {
+	if !isAWSDomain(host) {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if slices.Contains(awsCustomerLabels, label) || strings.HasPrefix(label, "s3-website") {
+			return true
+		}
+	}
+	return false
 }
 
 // awsSigningScheme is how the Authorization header of a SigV4 request starts.

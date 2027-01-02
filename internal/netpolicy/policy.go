@@ -498,7 +498,7 @@ func (p *Policy) AllowedTCP(host string, port int) bool {
 // AllowsHost reports whether any inspected rule allows host on any port.
 func (p *Policy) AllowsHost(host string) bool {
 	for _, r := range p.Allow {
-		if r.patternOf().matchesHost(host) && !p.Denied(host, firstPort(r)) {
+		if r.patternOf().allowsHost(host) && !p.Denied(host, firstPort(r)) {
 			return true
 		}
 	}

@@ -261,9 +261,10 @@ ccodolo refuses:
 - `*` alone, a wildcard that is not the first part, and a wildcard on a public suffix,
   such as `*.com` or `*.co.uk`.
 - a wildcard on a domain where anyone can publish under a shared name, such as
-  `*.amazonaws.com`, `*.cloudfront.net` or `*.github.io`, and on any name below one.
+  `*.cloudfront.net` or `*.github.io`, and on any name below one.
   List the exact hosts instead. This is a short list that ccodolo keeps, on top of the
   public suffix list, and it is not complete. An exact host on one of them is accepted.
+  AWS is the exception: see [Wildcards on AWS](#wildcards-on-aws).
 - a preset that does not exist.
 
 An error repeats an entry only when it looks like a host name, a host and port, a wildcard
@@ -460,11 +461,22 @@ The AWS tools sign each request with the secret access key and send only the sig
 
 - The container gets placeholders under the same names: a key ID of 20 characters that starts `AKIA`, and a secret of 40 characters. They are random for each launch, and the AWS SDK accepts them as keys. The SDK signs with them.
 - iron-proxy reads the region and the service from the SDK's signature, takes the placeholder signature off, and signs again with the real pair. The real pair is in the proxy and nowhere else.
-- It signs only at the exact AWS hosts that you name in `allow`: a name at or under `amazonaws.com` or `amazonaws.com.cn`, or a name under `api.aws`, with the entry's port (443 when it has none), over HTTPS. The list is fixed at launch, like the hosts of a swap, and the launch prints it. A name that `allow` does not list, such as one that `unknown = "allow"`, the judge or `ccodolo net allow` lets through, is not signed for, and the placeholder key ID is refused there (`secret_leak`). Many names under `amazonaws.com` are run by AWS customers (EC2 public names, load balancers, API Gateway, S3 website endpoints), so signing is never offered to a host that you did not choose.
-- Signing makes no host allowed. The host still has to pass `allow`, `deny`, the lists, the budget and the judge, and the decision service decides before anything is signed. A wildcard on `amazonaws.com` is not accepted in `allow`, so name the hosts you need, such as `s3.ap-southeast-2.amazonaws.com`. If the pair is held and `allow` names no such host, the launch warns by name that nothing will be signed.
+- It signs only at the AWS hosts that you name in `allow`: a name at or under `amazonaws.com` or `amazonaws.com.cn`, or a name under `api.aws`, with the entry's port (443 when it has none), over HTTPS. A wildcard on one of those domains, such as `*.amazonaws.com`, counts: see [Wildcards on AWS](#wildcards-on-aws). The list is fixed at launch, like the hosts of a swap, and the launch prints it. A name that `allow` does not list, such as one that `unknown = "allow"`, the judge or `ccodolo net allow` lets through, is not signed for, and the placeholder key ID is refused there (`secret_leak`). Many names under `amazonaws.com` are run by AWS customers (EC2 public names, load balancers, API Gateway, S3 website endpoints), so signing is never offered to a host that you did not choose, and a wildcard does not name those hosts.
+- Signing makes no host allowed. The host still has to pass `allow`, `deny`, the lists, the budget and the judge, and the decision service decides before anything is signed. Name the hosts you need, such as `s3.ap-southeast-2.amazonaws.com`, or use a wildcard. If the pair is held and `allow` names no such host, the launch warns by name that nothing will be signed.
 - The placeholder key ID may be in the `Authorization` header of such a request, in its credential scope, and nowhere else. The placeholder secret is refused wherever it turns up, and so are both real values, as for any held secret (`secret_leak`).
 - A reload (`ccodolo net allow` and `deny`) can only narrow it. It cannot add a host to sign for or change what the proxy signs with: a host that a reload adds is allowed by the policy and is not signed for, and a host that the policy no longer names is refused before signing.
 - The launch lists the two names and the hosts, and says that the proxy signs for them. **The real key ID, never the secret, reaches whoever runs a host that you allowed**, because it is in the signature that the proxy makes. That includes a customer's endpoint under `amazonaws.com`, which can read it and echo it back to the agent. Name only the hosts that you mean to sign for.
+
+#### Wildcards on AWS
+
+AWS has too many service hosts to list, so `allow` accepts a wildcard on `amazonaws.com`, `amazonaws.com.cn` or `api.aws`, and on a name below one, such as `*.amazonaws.com` or `*.ap-southeast-2.amazonaws.com`. With the key pair held, the proxy signs at the hosts that the wildcard names.
+
+- **A wildcard does not name a host where a customer of AWS runs the server.** Those are EC2 public names (`compute` and `compute-1`), load balancers (`elb`), API Gateway (`execute-api`), AppSync (`appsync-api` and `appsync-realtime-api`) and S3 websites (`s3-website`). A request to one is treated as a request to an unknown host, and the placeholder key ID is refused there. A wildcard on one of them, such as `*.compute.amazonaws.com`, stops the launch. To allow one of those hosts, write its exact name, and the proxy then signs there too.
+- **That list is the well known ones, and it is not complete.** AWS adds services, and a new one that hands a request to a customer's code would be named by the wildcard until ccodolo lists it.
+- **A wildcard is much wider than a list of hosts.** `*.amazonaws.com` names every bucket of every AWS account, and every queue, topic and table that someone else made public. The agent can send what it has read to any of them, signed with your key. An exact list keeps it to the services you use, and for S3 the address of a region (`s3.ap-southeast-2.amazonaws.com`) still reaches every bucket by its path.
+- **A request with no signature is refused at every host under the wildcard**, not only at the hosts you use: see the limits below.
+
+Tested with the real iron-proxy and a test server that checks the signature, not with real AWS.
 
 The limits, which are real:
 

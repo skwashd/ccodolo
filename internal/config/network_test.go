@@ -144,7 +144,7 @@ func TestValidateNetwork(t *testing.T) {
 		"bad unknown":           {NetworkConfig{Unknown: "block"}, `"deny", "judge" or "allow"`},
 		"capital unknown":       {NetworkConfig{Unknown: "Deny"}, `"deny", "judge" or "allow"`},
 		"allow wildcard on tld": {NetworkConfig{Unknown: "deny", Allow: []string{"*.com"}}, "public suffix"},
-		"allow amazonaws":       {NetworkConfig{Unknown: "deny", Allow: []string{"*.amazonaws.com"}}, "amazonaws.com"},
+		"allow amazonaws":       {NetworkConfig{Unknown: "deny", Allow: []string{"*.compute.amazonaws.com"}}, "customers of AWS"},
 		"allow ip":              {NetworkConfig{Unknown: "deny", Allow: []string{"10.0.0.5"}}, "tcp"},
 		"allow numeric":         {NetworkConfig{Unknown: "deny", Allow: []string{"127.1"}}, "tcp"},
 		"allow scheme":          {NetworkConfig{Unknown: "deny", Allow: []string{"https://example.com"}}, "scheme"},
