@@ -36,6 +36,7 @@ type iron struct {
 	pool     *x509.CertPool
 	up       upstreamCert
 	log      *lockedBuffer
+	caPEM    string
 	cfgBytes []byte
 	exited   chan struct{}
 }
@@ -52,6 +53,10 @@ type ironOpts struct {
 	serve func(net.Listener)
 	// defaultTimeout leaves the header timeout at iron-proxy's own default.
 	defaultTimeout bool
+	// swaps are the credentials that iron-proxy swaps, and env the real values, as
+	// the sidecar would give them.
+	swaps []Swap
+	env   []string
 	// sharedUp is the certificate of an upstream that another iron-proxy trusts.
 	sharedUp *upstreamCert
 }
@@ -76,6 +81,7 @@ func startIron(t *testing.T, svc *fakeService, o ironOpts) *iron {
 	cert := filepath.Join(e.dir, "ca.crt")
 	key := filepath.Join(e.dir, "ca.key")
 	must(t, os.WriteFile(cert, ca.CertPEM, 0o600))
+	e.caPEM = cert
 	must(t, os.WriteFile(key, ca.KeyPEM, 0o600))
 	if o.sharedUp != nil {
 		e.up = *o.sharedUp
@@ -90,7 +96,7 @@ func startIron(t *testing.T, svc *fakeService, o ironOpts) *iron {
 	e.sock = filepath.Join(e.dir, "d.sock")
 	cfg := BuildConfig(ConfigParams{
 		InsideIP: netip.MustParseAddr(e.inside), Ports: e.ports, CACert: cert, CAKey: key,
-		DecisionSocket: e.sock, Records: o.records, Carved: o.carved, UpstreamResolver: e.dns.addr,
+		DecisionSocket: e.sock, Records: o.records, Carved: o.carved, UpstreamResolver: e.dns.addr, Swaps: o.swaps,
 	})
 	if o.defaultTimeout {
 		cfg.Proxy.UpstreamResponseHeaderTimeout = "30s"
@@ -120,7 +126,7 @@ func startIron(t *testing.T, svc *fakeService, o ironOpts) *iron {
 	}
 
 	e.cmd = exec.Command(bin, "-config", cfgPath)
-	e.cmd.Env = []string{"SSL_CERT_FILE=" + e.up.pemFile}
+	e.cmd.Env = append([]string{"SSL_CERT_FILE=" + e.up.pemFile}, o.env...)
 	stderr, err := e.cmd.StderrPipe()
 	must(t, err)
 	must(t, e.cmd.Start())

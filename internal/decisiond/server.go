@@ -41,6 +41,9 @@ type Config struct {
 	Policy *netpolicy.Policy
 	// Project is the name that the refusal text gives to `ccodolo net allow`.
 	Project string
+	// Secrets is netpolicy.State.Secrets. It is the same for every policy that a
+	// reload sets: the swap was set up at load.
+	Secrets *netpolicy.SecretSet
 	// DeferConnect is netpolicy.State.DeferConnect.
 	DeferConnect bool
 	// Timeout is how long a decision may take. Zero means AnswerTimeout.
@@ -67,6 +70,7 @@ type Server struct {
 
 	project      string
 	deferConnect bool
+	secrets      *netpolicy.SecretSet
 	timeout      time.Duration
 	review       func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision
 	observe      func(Observation)
@@ -86,6 +90,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		project:      cfg.Project,
 		deferConnect: cfg.DeferConnect,
+		secrets:      cfg.Secrets,
 		timeout:      cfg.Timeout,
 		review:       cfg.Review,
 		observe:      cfg.Observe,
@@ -111,6 +116,7 @@ func (s *Server) SetPolicy(p *netpolicy.Policy) {
 		Project:      s.project,
 		BodyLimit:    MaxRequestBodyBytes,
 		DeferConnect: s.deferConnect,
+		Secrets:      s.secrets,
 	})
 }
 
@@ -245,8 +251,11 @@ func toRequest(in *transformv1.TransformRequestRequest) netpolicy.Request {
 // annotations are fixed words and flags, for iron-proxy's audit log.
 func (s *Server) respond(d netpolicy.Decision) *transformv1.TransformRequestResponse {
 	out := &transformv1.TransformRequestResponse{Annotations: map[string]string{"ccodolo.code": string(d.Code)}}
-	if d.NotFullyChecked {
+	if d.NotFullyChecked || d.Unreadable {
 		out.Annotations["ccodolo.not_fully_checked"] = "true"
+	}
+	if d.Unreadable {
+		out.Annotations["ccodolo.body_unreadable"] = "true"
 	}
 	if d.Allow {
 		out.Action = transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE

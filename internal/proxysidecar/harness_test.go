@@ -73,10 +73,25 @@ func shortDir(t *testing.T) string {
 // the tests use.
 var nextPort atomic.Int64
 
+// requireLoopbackAddresses skips a test on a machine that has only 127.0.0.1. Linux
+// answers on all of 127.0.0.0/8. macOS does not, until a person adds the addresses
+// with `sudo ifconfig lo0 alias 127.0.0.2` and the same for 127.0.0.3.
+func requireLoopbackAddresses(t *testing.T) {
+	t.Helper()
+	for _, a := range []string{"127.0.0.2", "127.0.0.3"} {
+		ln, err := net.Listen("tcp", net.JoinHostPort(a, "0"))
+		if err != nil {
+			t.Skipf("NOT RUN: this machine cannot listen on %s (%v). On macOS, add it with: sudo ifconfig lo0 alias %s", a, err, a)
+		}
+		_ = ln.Close()
+	}
+}
+
 func init() { nextPort.Store(int64(12000 + os.Getpid()%9000)) }
 
 func freeTCPPort(t *testing.T) int {
 	t.Helper()
+	requireLoopbackAddresses(t)
 	for i := 0; i < 1000; i++ {
 		p := int(nextPort.Add(1))
 		if p > 30000 {
@@ -106,6 +121,7 @@ func freeTCPPort(t *testing.T) int {
 
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
+	requireLoopbackAddresses(t)
 	for i := 0; i < 1000; i++ {
 		p := int(nextPort.Add(1))
 		pc, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.2", strconv.Itoa(p)))
@@ -250,6 +266,9 @@ type hit struct {
 	path  string
 	tls   bool
 	body  int64
+	// header and query are what the server received.
+	header http.Header
+	query  string
 }
 
 type upstream struct {
@@ -261,7 +280,7 @@ type upstream struct {
 
 func (u *upstream) record(r *http.Request, n int64) {
 	u.mu.Lock()
-	u.hits = append(u.hits, hit{id: r.Header.Get("X-Test-Id"), seq: seq.Add(1), proto: r.Proto, host: r.Host, path: r.URL.Path, tls: r.TLS != nil, body: n})
+	u.hits = append(u.hits, hit{id: r.Header.Get("X-Test-Id"), seq: seq.Add(1), proto: r.Proto, host: r.Host, path: r.URL.Path, tls: r.TLS != nil, body: n, header: r.Header.Clone(), query: r.URL.RawQuery})
 	u.mu.Unlock()
 }
 
@@ -327,20 +346,24 @@ func copyCount(r interface{ Read([]byte) (int, error) }) (int64, error) {
 // one. It records each call.
 type fakeService struct {
 	transformv1.UnimplementedTransformServiceServer
-	mu     sync.Mutex
-	calls  []fakeCall
-	decide func(*transformv1.TransformRequestRequest) (*transformv1.TransformRequestResponse, error)
+	mu    sync.Mutex
+	calls []fakeCall
+	// responseHeaders are the headers of the request that iron-proxy sends with each
+	// response, which is the request as it is after the other transforms.
+	responseHeaders []map[string][]string
+	decide          func(*transformv1.TransformRequestRequest) (*transformv1.TransformRequestResponse, error)
 }
 
 type fakeCall struct {
-	seq    int64
-	method string
-	url    string
-	host   string
-	sni    string
-	target string
-	id     string
-	body   int
+	seq     int64
+	method  string
+	url     string
+	host    string
+	sni     string
+	target  string
+	id      string
+	body    int
+	headers map[string][]string
 }
 
 func (f *fakeService) TransformRequest(ctx context.Context, in *transformv1.TransformRequestRequest) (*transformv1.TransformRequestResponse, error) {
@@ -350,12 +373,15 @@ func (f *fakeService) TransformRequest(ctx context.Context, in *transformv1.Tran
 		id = h.Values[0]
 	}
 	f.mu.Lock()
-	f.calls = append(f.calls, fakeCall{seq: seq.Add(1), method: r.GetMethod(), url: r.GetUrl(), host: r.GetHost(), sni: in.GetContext().GetSni(), target: in.GetContext().GetTunnel().GetTarget(), id: id, body: len(r.GetBody())})
+	f.calls = append(f.calls, fakeCall{seq: seq.Add(1), method: r.GetMethod(), url: r.GetUrl(), host: r.GetHost(), sni: in.GetContext().GetSni(), target: in.GetContext().GetTunnel().GetTarget(), id: id, body: len(r.GetBody()), headers: headerMap(r)})
 	f.mu.Unlock()
 	return f.decide(in)
 }
 
-func (f *fakeService) TransformResponse(context.Context, *transformv1.TransformResponseRequest) (*transformv1.TransformResponseResponse, error) {
+func (f *fakeService) TransformResponse(_ context.Context, in *transformv1.TransformResponseRequest) (*transformv1.TransformResponseResponse, error) {
+	f.mu.Lock()
+	f.responseHeaders = append(f.responseHeaders, headerMap(in.GetRequest()))
+	f.mu.Unlock()
 	return &transformv1.TransformResponseResponse{Action: transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE}, nil
 }
 
@@ -398,4 +424,13 @@ func mustTLSCA(t *testing.T) (*netca.CA, *x509.CertPool) {
 		t.Fatal("bad CA pem")
 	}
 	return ca, pool
+}
+
+// headerMap is the headers of a request message, as a plain map.
+func headerMap(r *transformv1.HttpRequest) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range r.GetHeaders() {
+		out[k] = append([]string(nil), v.GetValues()...)
+	}
+	return out
 }

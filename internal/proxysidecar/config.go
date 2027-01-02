@@ -70,10 +70,61 @@ type IronTLS struct {
 	LeafCertExpiryHours int    `json:"leaf_cert_expiry_hours"`
 }
 
-// IronTransform is one transform of the pipeline.
+// IronTransform is one transform of the pipeline. A "grpc" transform has Config,
+// and a "secrets" transform has Secrets, which are written under config.secrets.
 type IronTransform struct {
-	Name   string         `json:"name"`
-	Config IronGRPCConfig `json:"config"`
+	Name    string         `json:"name"`
+	Config  IronGRPCConfig `json:"config"`
+	Secrets []IronSecret   `json:"-"`
+}
+
+// MarshalJSON writes the config of the transform that the name says.
+func (t IronTransform) MarshalJSON() ([]byte, error) {
+	if t.Name == "secrets" {
+		return json.Marshal(struct {
+			Name   string `json:"name"`
+			Config struct {
+				Secrets []IronSecret `json:"secrets"`
+			} `json:"config"`
+		}{Name: t.Name, Config: struct {
+			Secrets []IronSecret `json:"secrets"`
+		}{t.Secrets}})
+	}
+	type plain IronTransform
+	return json.Marshal(plain(t))
+}
+
+// IronSecret is one entry of the secrets transform, in replace mode. iron-proxy
+// reads the real value from the variable named in Source, in its own
+// environment, and swaps ProxyValue for it in the headers of a request that
+// arrived inside TLS for one of Rules. It is read in internal/transform/secrets
+// of the pinned iron-proxy, and run: see the tests in iron_secrets_test.go. The
+// config holds the placeholder, which is not secret, and never the real value.
+type IronSecret struct {
+	Source  IronSource  `json:"source"`
+	Rules   []IronRule  `json:"rules"`
+	Replace IronReplace `json:"replace"`
+}
+
+// IronSource is where iron-proxy reads a secret: a variable of its environment.
+type IronSource struct {
+	Type string `json:"type"`
+	Var  string `json:"var"`
+}
+
+// IronRule is a host that a swap applies to, over TLS only. The rule has no
+// port, so it holds for the host on any port that the proxy accepts.
+type IronRule struct {
+	Host       string `json:"host"`
+	RequireTLS bool   `json:"require_tls"`
+}
+
+// IronReplace is the replace mode: the text to look for in every header, and
+// nowhere else. match_body, match_path and match_query are off, so a
+// placeholder anywhere but a header is never swapped, and the decision
+// service refuses it. require is off, so a request with no placeholder passes.
+type IronReplace struct {
+	ProxyValue string `json:"proxy_value"`
 }
 
 // IronGRPCConfig is the config of the grpc transform.
@@ -128,6 +179,9 @@ type ConfigParams struct {
 	// Carved are the addresses of private web hosts that the user listed with
 	// their port. They come out of the refused ranges.
 	Carved []netip.Addr
+	// Swaps are the credentials that iron-proxy swaps. With none, the config has no
+	// secrets transform, and is what it was before credentials.
+	Swaps []Swap
 }
 
 const (
@@ -180,6 +234,11 @@ func BuildConfig(p ConfigParams) IronConfig {
 		Metrics: IronMetrics{Listen: hostPort("127.0.0.1", p.Ports.Metrics)},
 		Log:     IronLog{Level: "info"},
 	}
+	if len(p.Swaps) > 0 {
+		// After the decision service, so that it sees the placeholder and never the
+		// real value. Transforms run in this order.
+		cfg.Transforms = append(cfg.Transforms, swapTransform(p.Swaps))
+	}
 	for _, r := range p.Records {
 		cfg.DNS.Records = append(cfg.DNS.Records, IronRecord{Name: r.Name, Type: "A", Value: r.IP})
 	}
@@ -197,4 +256,36 @@ func (c IronConfig) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("encode the iron-proxy config: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// Swap is a credential that iron-proxy swaps: the variable of its environment
+// that holds the real value, the placeholder in the agent's hands, and the
+// hosts.
+type Swap struct {
+	// Var is the name of the variable in iron-proxy's environment: see SwapVar.
+	Var         string
+	Placeholder string
+	Hosts       []string
+}
+
+// SwapVar is the name of the variable that holds the real value of the i-th
+// credential in iron-proxy's environment. It is not the name of the user's
+// variable, because that could be PATH or SSL_CERT_FILE, and iron-proxy reads
+// both.
+func SwapVar(i int) string { return "CCODOLO_CRED_" + strconv.Itoa(i) }
+
+// swapTransform makes the secrets transform of iron-proxy for swaps.
+func swapTransform(swaps []Swap) IronTransform {
+	t := IronTransform{Name: "secrets"}
+	for _, s := range swaps {
+		e := IronSecret{
+			Source:  IronSource{Type: "env", Var: s.Var},
+			Replace: IronReplace{ProxyValue: s.Placeholder},
+		}
+		for _, h := range s.Hosts {
+			e.Rules = append(e.Rules, IronRule{Host: h, RequireTLS: true})
+		}
+		t.Secrets = append(t.Secrets, e)
+	}
+	return t
 }

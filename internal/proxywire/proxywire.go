@@ -81,6 +81,10 @@ type LoadRequest struct {
 	// CACert and CAKey are the PEM of the CA, from netca.
 	CACert string `json:"ca_cert"`
 	CAKey  string `json:"ca_key"`
+	// Secrets are the secrets of the session: the values of the credentials, and
+	// the values that the user passed in. They are the only part of this document
+	// besides CAKey that is secret. See SecretValue.
+	Secrets []SecretValue `json:"secrets,omitempty"`
 }
 
 // LoadReply is what "load" prints once the proxy is ready for traffic.

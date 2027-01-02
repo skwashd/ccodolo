@@ -73,6 +73,9 @@ func serve(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if err := proxysidecar.HardenProcess(); err != nil {
+		return fmt.Errorf("harden the process: %w", err)
+	}
 	p := proxysidecar.New(proxysidecar.Options{Log: logw, LoadWait: *loadWait, LifelineWait: *loadWait})
 	err = p.Run(ctx, ln)
 	if errors.Is(err, context.Canceled) {

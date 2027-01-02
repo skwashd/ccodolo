@@ -115,6 +115,10 @@ type loadedState struct {
 	// long as the proxy runs: iron-proxy's list of refused ranges is not
 	// changed by a reload, so the guard must not forget an address either.
 	carvedList []netip.Addr
+	// credentials are the credentials of the policy at load. A reload may not
+	// change them: the swap in iron-proxy and the set of the decision service
+	// were made from them.
+	credentials []netpolicy.Credential
 }
 
 // New returns a proxy that listens on nothing until Load.
@@ -306,6 +310,14 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 		return nil, fmt.Errorf("the CA was refused: %w", err)
 	}
 
+	plan, err := planSwaps(&pol, req.Secrets)
+	if err != nil {
+		return nil, err
+	}
+	// The real values are in plan and in the set, and nowhere else from here.
+	defer proxywire.Clear(req.Secrets)
+	defer plan.wipe()
+
 	https := proxywire.ExtraHTTPSPorts(&pol)
 	// The refusals that the host knows too are one function, which the launch calls
 	// before it builds anything.
@@ -343,6 +355,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 		InsideIP: inside, Ports: p.ports, CACert: certPath, CAKey: keyPath,
 		DecisionSocket: decisionSock,
 		Records:        layout.Records, Carved: private.Addresses,
+		Swaps:            plan.swaps,
 		UpstreamResolver: p.o.UpstreamResolver,
 	})
 	cfgBytes, err := cfg.Marshal()
@@ -356,7 +369,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	// The decision service, on a Unix socket that only this user can reach.
 	guard := NewGuard(private, lookup)
 	srv, err := decisiond.New(decisiond.Config{
-		Policy: &pol, Project: req.Project, Timeout: p.o.DecisionTimeout,
+		Policy: &pol, Project: req.Project, Timeout: p.o.DecisionTimeout, Secrets: plan.set,
 		Review: Review(guard, ironpin.ForwardsBodyRemainder), Observe: p.log.Decision,
 	})
 	if err != nil {
@@ -372,7 +385,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	p.track(dl)
 	go func() { _ = srv.Serve(dl) }()
 
-	if err := p.startIronProxy(cfgPath); err != nil {
+	if err := p.startIronProxy(cfgPath, plan.env); err != nil {
 		return nil, err
 	}
 	if err := p.waitReady(); err != nil {
@@ -386,7 +399,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 		carved[a] = true
 	}
 	p.mu.Lock()
-	p.cfg = loadedState{ok: true, tcp: entries, https: https, carved: carved, project: req.Project, carvedList: private.Addresses}
+	p.cfg = loadedState{ok: true, tcp: entries, https: https, carved: carved, project: req.Project, carvedList: private.Addresses, credentials: pol.Credentials}
 	p.mu.Unlock()
 
 	if err := p.listen(inside.String(), req, https, entries); err != nil {
@@ -468,9 +481,17 @@ func (p *Proxy) track(ln net.Listener) {
 	p.mu.Unlock()
 }
 
-func (p *Proxy) startIronProxy(cfgPath string) error {
+// startIronProxy starts iron-proxy with the environment that the options give
+// and env, which carries the real values of the credentials. The values are in
+// the environment and not in a file or its config, so none is ever written
+// anywhere: iron-proxy's secrets transform reads them with os.Getenv when it
+// first needs one. Core dumps are off for it and for this process.
+func (p *Proxy) startIronProxy(cfgPath string, env []string) error {
+	if err := noCoreDumps(); err != nil {
+		return fmt.Errorf("turn off core dumps: %w", err)
+	}
 	cmd := exec.Command(p.o.IronProxy, "-config", cfgPath)
-	cmd.Env = append([]string{}, p.o.ChildEnv...)
+	cmd.Env = append(append([]string{}, p.o.ChildEnv...), env...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return err
@@ -613,6 +634,11 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	p.mu.Unlock()
 	if !state.ok {
 		return nil, errors.New("the proxy is not loaded")
+	}
+	if !slices.EqualFunc(pol.Credentials, state.credentials, func(a, b netpolicy.Credential) bool {
+		return a.Name == b.Name && slices.Equal(a.Hosts, b.Hosts)
+	}) {
+		return nil, errors.New("a change to the credentials needs a new session")
 	}
 	if !slices.Equal(proxywire.TCPEntries(&pol), state.tcp) {
 		return nil, errors.New("a change to tcp needs a new session")

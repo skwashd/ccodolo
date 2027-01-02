@@ -38,11 +38,15 @@ const insideIP = "127.0.0.2"
 
 type sidecarOpts struct {
 	allow, tcp, deny []string
-	unknown          string
-	published        []int
-	outside          string
-	load             func(*sidecar, *proxywire.LoadRequest)
-	opts             func(*Options)
+	// credentials are the names of [network.credentials] and their hosts, and secrets
+	// the values that the load document carries.
+	credentials map[string][]string
+	secrets     []proxywire.SecretValue
+	unknown     string
+	published   []int
+	outside     string
+	load        func(*sidecar, *proxywire.LoadRequest)
+	opts        func(*Options)
 	// noLoad leaves the load to the test.
 	noLoad bool
 	// noIron is for a test that is refused before iron-proxy would start.
@@ -54,7 +58,7 @@ func newPolicy(t *testing.T, o sidecarOpts) netpolicy.Policy {
 	if o.unknown == "" {
 		o.unknown = "deny"
 	}
-	p, err := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: o.unknown, Allow: o.allow, TCP: o.tcp, Deny: o.deny})
+	p, err := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: o.unknown, Allow: o.allow, TCP: o.tcp, Deny: o.deny, Credentials: o.credentials})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +109,7 @@ func startSidecar(t *testing.T, o sidecarOpts) *sidecar {
 	req := proxywire.LoadRequest{
 		Kind: proxywire.KindLoad, Version: proxywire.Version, Project: "triage", Policy: pj,
 		InsideIP: insideIP, OutsideIP: o.outside, Ports: o.published, CACert: string(ca.CertPEM), CAKey: string(ca.KeyPEM),
+		Secrets: o.secrets,
 	}
 	if o.load != nil {
 		o.load(s, &req)

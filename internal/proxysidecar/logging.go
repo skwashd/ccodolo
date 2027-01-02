@@ -52,7 +52,8 @@ func (l *Log) write(v map[string]any) {
 func (l *Log) Event(msg string) { l.write(map[string]any{"kind": "proxy", "msg": msg}) }
 
 // Decision logs one decision of the decision service: the host and port that
-// were checked, the method, the code, the rule that decided and the time. It
+// were checked, the method, the code, the rule that decided, the name of the
+// variable when the decision is about a secret, and the time. It
 // has no path, query, header or body.
 func (l *Log) Decision(o decisiond.Observation) {
 	d := o.Decision
@@ -69,8 +70,16 @@ func (l *Log) Decision(o decisiond.Observation) {
 	if d.Rule != "" {
 		v["rule"] = d.Rule
 	}
-	if d.NotFullyChecked {
+	if d.Secret != "" {
+		// The name of the variable, from the user's own config. Never a value.
+		v["secret"] = d.Secret
+	}
+	if d.NotFullyChecked || d.Unreadable {
 		v["not_fully_checked"] = true
+	}
+	if d.Unreadable {
+		// Its own reason: the body was whole, and its coding could not be read.
+		v["body_unreadable"] = true
 	}
 	l.write(v)
 }

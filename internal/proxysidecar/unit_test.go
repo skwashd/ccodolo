@@ -568,3 +568,55 @@ func TestFindPrivateHostsWarnsOfAPortedNameThatDoesNotResolve(t *testing.T) {
 		t.Errorf("warnings %v", got.Warnings)
 	}
 }
+
+// With credentials the config gains the secrets transform, after the grpc one so
+// that the decision service sees the placeholder and never the real value. It
+// has the placeholder, which is not secret, and the name of a variable, and
+// never a real value. The configs above, which have none, did not change.
+func TestConfigGoldenCredentials(t *testing.T) {
+	p := ConfigParams{
+		InsideIP: netip.MustParseAddr("10.77.0.2"), Ports: DefaultPorts(),
+		CACert: "/run/ccodolo/ca.crt", CAKey: "/run/ccodolo/ca.key", DecisionSocket: "/run/ccodolo/decision.sock",
+		Swaps: []Swap{
+			{Var: SwapVar(0), Placeholder: "PLACEHOLDER-gh-AAAABBBBCCCC", Hosts: []string{"api.github.com", "github.com"}},
+			{Var: SwapVar(1), Placeholder: "PLACEHOLDER-api-DDDDEEEEFFFF", Hosts: []string{"api.anthropic.com"}},
+		},
+	}
+	c := BuildConfig(p)
+	b, err := c.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "iron-proxy-credentials.json", b)
+	if len(c.Transforms) != 2 || c.Transforms[0].Name != "grpc" || c.Transforms[1].Name != "secrets" {
+		t.Fatalf("transforms = %+v", c.Transforms)
+	}
+	for _, e := range c.Transforms[1].Secrets {
+		if e.Source.Type != "env" || !strings.HasPrefix(e.Source.Var, "CCODOLO_CRED_") {
+			t.Errorf("source = %+v", e.Source)
+		}
+		for _, r := range e.Rules {
+			if !r.RequireTLS {
+				t.Errorf("rule %+v can swap over plain HTTP", r)
+			}
+		}
+	}
+	// No swaps, no transform: the config is what it was.
+	p.Swaps = nil
+	if got := BuildConfig(p).Transforms; len(got) != 1 {
+		t.Errorf("a config with no credentials has %d transforms", len(got))
+	}
+}
+
+// A body that the search could not read is marked in the log with its own field.
+func TestLogMarksAnUnreadableBody(t *testing.T) {
+	var buf bytes.Buffer
+	l := NewLog(&buf, nil)
+	l.Decision(decisiond.Observation{Decision: netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed, Host: "example.com", Port: 443, Unreadable: true}, Method: "POST"})
+	out := buf.String()
+	for _, w := range []string{`"not_fully_checked":true`, `"body_unreadable":true`, `"code":"allowed"`} {
+		if !strings.Contains(out, w) {
+			t.Errorf("the log lacks %s: %s", w, out)
+		}
+	}
+}
