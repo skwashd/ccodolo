@@ -644,19 +644,39 @@ ordered list of named checks, and a request that no check decides is refused.
 7. **The body limit.** A body that may have been cut is refused for a host that is not in
    `allow`.
 8. **`allow`.** The request passes.
-9. **`unknown`.** `deny` and `allow` end here. `allow` is for the web ports only. `judge`
+9. **`unknown`.** `deny` ends here. `allow` ends here too, after taking from the budget (`checkUnknown`
+   calls `checkBudget`, because `allow` is where the order stops). `allow` is for the web ports only. `judge`
    goes on.
 10. **Is the agent sending anything?** A plain request for a link that appeared in
-    an earlier response passes. The host still counts against its budget. (Task 17, not built.)
-11. **Budget.** Each unknown host can receive only so much text written by the
-    agent in a session. (Task 17, not built.)
+    an earlier response passes. The host still counts against its budget. (Task 19, not built.)
+11. **Budget.** `checkBudget`, in `budget.go`. Each unknown host can receive only so much text written by the
+    agent in a session: 8 KB for a registered domain and 64 KB for all unknown hosts together, both provisional.
+    The cost of a request is the path and query as written, the body (the larger of what was seen and what was
+    declared), the labels of the host name left of its registered domain, a method that is not standard, every
+    header that is not standard in full, and the value of a standard header the first time the session sends it.
+    The take is one step under one lock, covers both budgets, and gives nothing back. A refusal is `budget_spent`
+    with the rule `budget: domain` or `budget: all unknown hosts`, and names `ccodolo net allow`. The reasons for
+    each part are in [Budgets for Unknown Hosts](../network.md#budgets-for-unknown-hosts), which is the one home of the rule.
 12. **The judge** (task 18, not built). Until it is, `judge` refuses an unknown host with
     the code `judge_unavailable` and never allows it.
 
 The names of the checks, in order, are `request`, `port`, `ip_address`, `dns_over_https`,
 `secrets`, `deny`, `lists`, `git`, `body_limit`, `allow`, `unknown`, `budget` and `judge`. A test
 pins them. A later task puts its check in the place above by name and changes that test.
-`lists` and `budget` do nothing yet, and `judge` is the refusal.
+`lists` does nothing yet, and `judge` is the refusal. The budget is `netpolicy.Budget`, held by
+`State.Budget`, and the one part of `Decide` that has state: a lock of its own, an injectable start, counts
+and hashes of standard header values, and a `String` that prints counts only. Every `State` of a session
+shares one, which the decision service makes, so a reload keeps the counts. `Budget.Apply` forgets the domains
+of `Change.Hosts`, and `OnReload` gets the same `Change` after it. A nil `State.Budget` enforces nothing: a test
+leaves it out, and the probe of `decisiond.Server.Allows` does so on purpose, because it is not the agent's
+request. The judge's check goes after `checkBudget` and sees only requests that have paid. A request that
+the judge then refuses has paid already, and that is kept.
+
+**The leak set takes steps.** A case with `steps` is a list of requests against one budget, with a count, an
+optional concurrent run and the number that must pass. The format is at the top of `leak_test.go`. The normal
+set is in the same format, in `testdata/leak/normal_standin.json`, with the expectation that every request is
+allowed. `scripts/recordnormal` makes it. It is a stand in made with `curl` and `git` against public pages on one
+machine, and not a recording of an agent. A real recording is a file in the same format, dropped beside it.
 
 **Port and protocol, in detail.** 22 is refused. A request that is not TLS and not a CONNECT is plain
 HTTP, and passes only as a `GET` or `HEAD` with no body and no credential, on any port: a header
@@ -1579,6 +1599,7 @@ sidecar allowed every host, so no rule in this design has been tested.
   response body setting covers a whole transform.
 - **A mirror for every image.** Someone who cannot reach Docker Hub can move the
   sidecars and each tool, but not the Debian base. Should one key cover them all?
-- **The budget.** The right size has to come from recorded sessions.
+- **The budget.** The right size has to come from recorded sessions. The proxy logs what each domain used and
+  `scripts/budgetreport` prints the spread. Until real sessions are in it, the 8 KB and 64 KB are provisional.
 - **Signing with nothing to push.** Does `sign = true` need a `[[git.hosts]]`
   entry? It does not in this design.

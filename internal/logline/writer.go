@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"reflect"
 	"sync"
 	"time"
 )
@@ -154,10 +155,32 @@ func (w *Writer) clean(l *Line) {
 	}
 }
 
-// joinKey is what makes two refusals the same: the action, host, port, method,
-// reason code and path. The path is empty for a host that is not in allow.
+// joinIgnored are the fields of Line that do not make two refusals different.
+// Every other field does: two refusals that differ in it are two lines, because
+// a reader who saw one line with a count would lose what the other said (the
+// repository that was pushed to, the name of the secret, what was signed). A
+// field added to Line is in the key until it is listed here, and a test fails
+// until it is placed on one side or the other.
+//
+//	Time, Count, Repeat   are the line's own time and count
+//	Session, Policy       are the same for every line of a session, or change
+//	                      with a reload, which does not make a refusal another
+//	BytesSent, BytesReceived, MS   are measures of one request, not what it was
+var joinIgnored = map[string]bool{
+	"Time": true, "Count": true, "Repeat": true, "Session": true, "Policy": true,
+	"BytesSent": true, "BytesReceived": true, "MS": true,
+}
+
+// joinKey is what makes two refusals the same: every field of the line that is
+// not in joinIgnored.
 func joinKey(l Line) string {
-	b, _ := json.Marshal([]any{l.Action, l.Host, l.Port, l.Method, l.Code, l.Reason, l.Path})
+	v := reflect.ValueOf(&l).Elem()
+	for i := range v.NumField() {
+		if joinIgnored[v.Type().Field(i).Name] {
+			v.Field(i).SetZero()
+		}
+	}
+	b, _ := json.Marshal(l)
 	return string(b)
 }
 

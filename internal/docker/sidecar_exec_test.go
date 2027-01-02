@@ -10,11 +10,11 @@ import (
 
 func TestListSidecarsArgsAndParse(t *testing.T) {
 	got := listSidecarsArgs(RuntimeDocker, RoleProxy)
-	if !slices.Equal(got, []string{"ps", "--filter", "label=ccodolo.role=proxy", "--filter", "status=running", "--format", "{{.Names}}"}) {
+	if !slices.Equal(got, []string{"ps", "--filter", "label=ccodolo.role=proxy", "--filter", "status=running", "--format", "{{.Names}}\t{{.Label \"ccodolo.project\"}}"}) {
 		t.Errorf("docker: %v", got)
 	}
-	refs, err := parseSidecarList(RuntimeDocker, RoleProxy, []byte("ccodolosc-proxy-0a1b2c3d\nccodolosc-proxy-zzzzzzzz\nccodolosc-git-0a1b2c3d\nother\n"))
-	if err != nil || len(refs) != 1 || refs[0] != (SidecarRef{ID: "0a1b2c3d", Name: "ccodolosc-proxy-0a1b2c3d"}) {
+	refs, err := parseSidecarList(RuntimeDocker, RoleProxy, []byte("ccodolosc-proxy-0a1b2c3d\ttriage\nccodolosc-proxy-zzzzzzzz\t\nccodolosc-git-0a1b2c3d\t\nother\nccodolosc-proxy-1a1a1a1a\n"))
+	if err != nil || len(refs) != 2 || refs[0] != (SidecarRef{ID: "0a1b2c3d", Name: "ccodolosc-proxy-0a1b2c3d", Project: "triage"}) || refs[1].Project != "" {
 		t.Errorf("%v %v", refs, err)
 	}
 	apple := []byte(`[
@@ -62,5 +62,30 @@ func TestReloadAndStatusUseExecWithTheDocumentOnStandardInput(t *testing.T) {
 	b.Run = func(context.Context, Invocation) ([]byte, error) { calls++; return nil, errors.New("refused") }
 	if _, err := b.Reload(context.Background(), "n", "p", doc); err == nil || calls != 1 {
 		t.Errorf("calls = %d, err = %v", calls, err)
+	}
+}
+
+// A sidecar started for a project is labelled with it, on both runtimes, and the
+// list reads the label back. Without a project there is no label.
+func TestSidecarsCarryTheProjectLabel(t *testing.T) {
+	for _, rt := range []Runtime{RuntimeDocker, RuntimeApple} {
+		spec := SidecarSpec{Role: RoleProxy, ID: "0a1b2c3d", Project: "triage", Image: "img", Network: "n"}
+		args, err := sidecarRunArgs(rt, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(args, "ccodolo.project=triage") {
+			t.Errorf("%s: no project label: %v", rt, args)
+		}
+		spec.Project = ""
+		args, _ = sidecarRunArgs(rt, spec)
+		if strings.Contains(strings.Join(args, " "), "ccodolo.project") {
+			t.Errorf("%s: a label with no project: %v", rt, args)
+		}
+	}
+	apple := []byte(`[{"id":"ccodolosc-proxy-aaaaaaaa","configuration":{"id":"ccodolosc-proxy-aaaaaaaa","labels":{"ccodolo.role":"proxy","ccodolo.project":"triage"}},"status":{"state":"running"}}]`)
+	refs, err := parseSidecarList(RuntimeApple, RoleProxy, apple)
+	if err != nil || len(refs) != 1 || refs[0].Project != "triage" {
+		t.Errorf("%v %v", refs, err)
 	}
 }

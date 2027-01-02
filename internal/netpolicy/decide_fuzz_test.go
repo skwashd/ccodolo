@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fuzzPolicies are the policies that the fuzz test decides against, and the
@@ -153,7 +154,7 @@ func FuzzDecide(f *testing.F) {
 		if auth != "" {
 			req.Headers["Authorization"] = []string{auth}
 		}
-		d := Decide(req, &State{Policy: &p, BodyLimit: limit, Project: "p"})
+		d := Decide(req, &State{Policy: &p, BodyLimit: limit, Project: "p", Budget: NewBudget(BudgetLimits{Domain: 50, Total: 100}, time.Time{})})
 		if d.Code == CodeInternal {
 			t.Fatalf("Decide panicked for %+v", req)
 		}

@@ -44,6 +44,12 @@ func (d Decision) Message(project string) string {
 		fmt.Fprintf(&sb, "%s is not allowed for this project.%s", name, noRoute)
 	case CodeJudgeUnavailable:
 		fmt.Fprintf(&sb, "%s is not allowed for this project, and there is no judge to ask yet.%s", name, noRoute)
+	case CodeBudget:
+		what := "what the agent may send to hosts that are not in allow, in all of them together"
+		if d.Rule == ScopeDomain {
+			what = "what the agent may send to " + name + " and the other hosts of its domain, which are not in allow"
+		}
+		fmt.Fprintf(&sb, "this project has used up %s. The limit is on the text the agent writes: paths, queries, bodies and unusual headers.%s", what, noRoute)
 	case CodeDenied:
 		fmt.Fprintf(&sb, "%s is denied for this project.%s", name, noRoute)
 	case CodeIPAddress:

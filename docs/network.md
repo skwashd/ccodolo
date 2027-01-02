@@ -140,7 +140,7 @@ before the build.
 
 One line says that `[network]` is experimental. Then one says how unknown hosts are handled and how many host rules are
 allowed, with each `tcp` entry named and marked as not inspected. With `unknown = "allow"` it says plainly that nearly
-everything is allowed. With `[network]` and no `[git]`, it says that git over SSH needs `[git]`. The warnings of the
+everything is allowed, and that a budget is the only limit on how much text the agent can send to such a host. With `[network]` and no `[git]`, it says that git over SSH needs `[git]`. The warnings of the
 policy and of the proxy follow. With `[network.credentials]`, a line says which names are placeholders and for which hosts. With
 or without it, a line says whether the agent's own provider is pinned. A classic GitHub token and a value that is too short get a warning,
 and a line counts the values from `passthrough_vars` and `[secrets]` that the proxy looks for.
@@ -162,7 +162,7 @@ deny = ["gist.github.com"]
 |-----------|------------|
 | `deny` | Coding against known hosts. The strictest. |
 | `judge` | Research, triage and mixed work. Needs `purpose` and `[network.judge]`. |
-| `allow` | Learning what a project needs. It limits only what the checks catch. |
+| `allow` | Learning what a project needs. It limits what the checks catch, and the [budget](#budgets-for-unknown-hosts) caps how much text the agent can send to a host that no rule names. |
 
 There is no setting that turns the network off, because the agent has to reach its
 model provider. The nearest is an empty `allow` with `unknown = "deny"`. That allows the
@@ -562,11 +562,12 @@ it. A request that no check names is refused.
 7. **Git over HTTPS.** See below.
 8. **A large body.** See below.
 9. **`allow`**, the hosts of the agent and the hosts of `mcp` servers.
-10. **`unknown`.** `deny` refuses. `allow` lets the request through on ports 443 and 80.
-   `judge` goes on to the judge, which is not built, so for now it refuses with the code
+10. **`unknown`.** `deny` refuses. `allow` lets the request through on ports 443 and 80, after the budget.
+   `judge` goes on to the budget and then the judge, which is not built, so for now it refuses with the code
    `judge_unavailable` and never allows.
+11. **The budget**, for `judge` and `allow`. See [Budgets for Unknown Hosts](#budgets-for-unknown-hosts).
 
-The bad site lists, the budgets and the judge are not built. The method does not decide anything: a `GET` with a token in its URL leaks as
+The bad site lists and the judge are not built. The method does not decide anything: a `GET` with a token in its URL leaks as
 well as a `POST`. A redirect is a new request to a new host, and is decided again.
 
 ### Large Bodies
@@ -628,6 +629,7 @@ host name that was checked. The name of a variable is in the log, and in the tex
 |------|-----|
 | `not_allowed` | No rule names the host, and `unknown` is `deny` |
 | `judge_unavailable` | No rule names the host, and `unknown` is `judge`, which is not built |
+| `budget_spent` | A host that no rule names has used up its share of what the agent may send. The text says which budget, and ends with the line for `ccodolo net allow` |
 | `denied` | An entry of `deny` names it |
 | `bad_request`, `host_mismatch` | The request could not be read, or names more than one host |
 | `port`, `plain_http` | Port 22, or plain HTTP with more than a bare `GET` or `HEAD`, or to port 443 |
@@ -644,6 +646,100 @@ host name that was checked. The name of a variable is in the log, and in the tex
 | `internal_error`, `timeout`, `no_decision` | The service failed, took more than 20 seconds, or no check decided. These are refusals. |
 
 The decision service tags an allowed request with `allowed` or `unknown_allowed`, and a refusal with its code.
+
+## Budgets for Unknown Hosts
+
+**The two sizes below are provisional.** They are guesses. No one has recorded what a normal session sends to
+hosts that no rule names, so they have not been set from real use. See [Setting the Sizes](#setting-the-sizes).
+
+A host that no rule names can receive only so much text that the agent wrote, in one session. This is
+the budget. It applies when `unknown` is `judge` or `allow`. It **does not limit a host in `allow` or `tcp`**: the agent can send
+a host that you listed as much as it likes, and the proxy decides where, not what. With `unknown = "deny"` it does nothing at all, because no
+request gets that far.
+
+| Budget | Size |
+|--------|------|
+| One registered domain | 8 KB |
+| All unknown hosts together | 64 KB |
+
+A request that does not fit in either is refused whole, with the code `budget_spent`. Nothing is taken for it. The text says
+that the project has used up what the agent may send, and, as `not_allowed` does, ends with the line to ask the
+user to run: `ccodolo net allow --project <project> <host>`. That host then goes in `allow`, so it is no longer limited.
+
+### What Counts
+
+The text that the agent wrote, by its length in bytes as it was sent:
+
+- The path and the query of the request line, as written, with every escape counted as the three bytes that it is. A
+  link written in full loses its scheme and host here.
+- The body. A body that was cut, or that could not be read, counts at the larger of what the proxy saw and the length
+  that the request declared. A compressed body counts at its packed length, because no more can be in it. (A request to
+  a host that is not in `allow` with a cut or unreadable body is refused before it gets to the budget.)
+- The labels of the host name to the left of its registered domain. A lookup of `<data>.evil.test` carries the data in
+  the name, so `<data>` counts on each request. A `CONNECT` that is the only request there is counts the same. When the proxy decides
+  the request inside the tunnel, the `CONNECT` is free and the request inside pays.
+- The method, when it is not one of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`.
+- Every header that is not a standard one, by the length of its name and each value. `Cookie`, `Authorization` and
+  `Proxy-Authorization` are not standard here and count in full, every time, even when the value repeats.
+
+**The standard headers** are the request fields that a normal client sends, compared in lower case: `accept`,
+`accept-charset`, `accept-encoding`, `accept-language`, `cache-control`, `connection`, `content-encoding`,
+`content-type`, `date`, `dnt`, `expect`, `if-match`, `if-modified-since`, `if-none-match`, `if-range`,
+`if-unmodified-since`, `max-forwards`, `origin`, `pragma`, `range`, `referer`, `te`, `transfer-encoding`, `upgrade`,
+`upgrade-insecure-requests`, `user-agent`, `sec-fetch-dest`, `sec-fetch-mode`, `sec-fetch-site`, `sec-fetch-user`,
+`sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform`. They come from the IANA registry of HTTP field names, which
+holds the request fields of RFC 9110, RFC 9111 and RFC 9112, and from the Fetch Metadata and client hint fields
+that browser style clients send. `host` is checked to be the host of the request, and `content-length` is the length of the
+body, so neither is counted as a header.
+
+A standard header is not free. A client sends the same `User-Agent` and `Accept` on every request, so a value costs its
+length the first time the session sends it under that name, and nothing after that. A value that the agent made up for a
+request is new each time, and costs its whole length. A fixed cap for each header would have left that many free bytes in every
+request, which is a way out with no end.
+
+### Which Hosts Share a Budget
+
+By registered domain: the public suffix and one label, from the public suffix list. `a1.evil.test` and `a2.evil.test` share the
+budget of `evil.test`. A host that is a public suffix, or an IP address, has a budget of its own.
+
+Some domains are where many people publish under one registered domain, such as `amazonaws.com` and `github.io`. Where the
+public suffix list already splits one (`github.io`, `s3.amazonaws.com`), the tenant is the registered domain, and the
+tenant's own subdomains share it. Where it does not (`foo.amazonaws.com`), no label can be told to be the tenant, because a label may be a
+region or a service, so each host has its own budget. That gives someone with many hosts on one shared domain a
+new 8 KB for each. The 64 KB for all unknown hosts together is what stops them.
+
+### Taking It
+
+A request takes its cost from both budgets in one step, under one lock, before it goes on. Fifty requests at the same time
+cannot share the last of it, which is tested. **Nothing is given back** when the request fails later, because the other side
+may have received it. A redirect, and a retry, are new requests and count again. A request that the judge refuses
+later has paid already.
+
+The counts are in the memory of the proxy and last for the session. A new session starts at nothing.
+
+A reload keeps the counts of every host that it did not change. A host that `ccodolo net allow` adds is in `allow` from then on and is never counted. Its
+count is forgotten, so if it comes out of `allow` again it starts with a whole budget of its own. What was sent stays in the 64 KB, and a change
+of `unknown` forgets nothing.
+
+### Setting the Sizes
+
+The proxy writes the counts to its log, in lines of the kind `budget`: a registered domain, and the bytes counted, the
+requests, and the refusals, so far. It writes them every minute when they have changed, and when it stops. There is no request
+text in them. The last line for a domain is its total for the session.
+
+```bash
+go run ./scripts/budgetreport ~/.ccodolo/projects/<project>/sidecar/logs/<session>
+```
+
+prints each session's domains, and the spread across sessions: median, 90th and 99th percentile and the largest, for a domain and for a session. The sizes
+are to be set from that, with a margin, and then this section stops calling them provisional. The two constants are in
+`internal/netpolicy/budget.go`.
+
+### What It Does Not Do
+
+- **It does not stop a slow leak into a host in `allow`.** It is for what no rule names.
+- **It is a ceiling and not a detector.** 8 KB to each of many domains, up to 64 KB, can still leave. The judge, when it is built, is for the rest.
+- **It does not look at responses.** An agent can send nothing and read a lot.
 
 ## The Hosts of the Agent
 
@@ -763,6 +859,18 @@ not, a pooled connection is refused on its next request, requests made while a r
 rules or the new ones and never a mix, the digest on each line and in `status`, and a full log. The dashboard was tested
 through its model with key messages, and never started in a terminal.
 
+The budget was tested in four ways. Unit tests cover the key of a host, the cost of a request part by part, the take (a request that does not fit takes
+nothing, and 50 requests at the same time cannot share the last of a budget, for the domain and for the total), what a reload forgets and keeps, and that printing a
+budget shows counts only. The leak set has cases for many subdomains of one domain, a slow leak in small requests, a leak in the path, in a cookie and in
+a header, a retry, and 50 requests at once, with the number that must pass worked out by hand and checked against the code. `FuzzDecide` ran for 20
+seconds with a budget. The real iron-proxy was run as a process (`scripts/verify.sh proxy`): a refusal for the budget reaches the client as a 403 with the
+header and the text, another domain has a budget of its own, a reload that changes something else keeps the count, a reload that puts the host in `allow`
+lets the request through to the server, and taking it out again starts it fresh. **The normal set is a stand in.** No agent session was recorded. It is
+requests that `curl` and `git` made to public documentation pages and a public repository on the machine that wrote the tests, with only the method, path,
+query, header names, a few harmless header values and sizes kept (`scripts/recordnormal`), and every request in it must pass. It shows that ordinary
+reading is nowhere near the size of the budget. It does not show what an agent session sends, so the 8 KB and the 64 KB are still provisional. The race detector was not run, because
+it needs a C compiler that the machine did not have. The budget has not run in a container.
+
 Not tested, because it needs Docker, a Mac or a person: **every real container, a real GitHub token and `gh`.** That is the isolated network on any of
 the runtimes above, the sysctl that lets the proxy and the holder open ports below 1024 as a user that is not root,
 the proof inside a container, a `tcp` entry by name and by IP address, two on one port, an address that is not listed
@@ -789,7 +897,8 @@ read, change or delete the log of another session.
 
 A line has the time, the session, the policy (see below), whether the request was inspected in full, in
 part or not at all, the action (`http`, `tcp`, `git-fetch`, `git-push` or `sign`), the host, the port, the
-method, the path, the decision, the reason code, and the bytes the agent sent.
+method, the path, the decision, the reason code, and the bytes the agent sent. A line of the kind `budget` is
+different: it has a registered domain and the counts of the [budget](#setting-the-sizes), and nothing that the agent wrote.
 
 - **Inspected in full, in part or not at all.** `full` is a request that the decision service read.
   `part` is one whose body may have been cut. `none` is a `tcp` connection, which nothing reads.
@@ -841,7 +950,7 @@ file holds text that the agent chose.
 1. They check the entry with the code that checks `allow` and `deny` at launch.
 2. They add it to `allow` or `deny` in the project's `ccodolo.toml`. The file is written the way
    `--reconfigure` writes it: through a temporary file and a rename, and with every key kept. Comments and the
-   order of keys are not kept. The command stops without writing if the file changed since it read it.
+   order of keys are not kept. A `ccodolo.toml` that is a symbolic link stays one, and the file it points to is the one replaced. The command stops without writing if the file changed since it read it.
 3. They send the new rules to each running proxy of the project, with `ccodolo-proxy reload` and the policy on
    standard input. Each session has its own proxy, so each is reloaded. A session that was started with
    `--agent` is reloaded with the rules for its own agent.
@@ -870,8 +979,8 @@ still open is decided again, and refused. The command never says that access is 
 could not close. A proxy that does not report connections, which is an older one, gets the same answer: a stream
 may stay open until it ends or the session restarts.
 
-A reload keeps what budgets and the judge remember about hosts that did not change. Neither exists yet: the
-proxy calls a hook with the hosts that changed, so they can. It drops remembered approvals on every reload.
+A reload keeps what the budget remembers about hosts that did not change, and `net allow` lifts the budget of its host: see
+[Taking It](#taking-it). The judge does not exist yet. The proxy calls a hook with the hosts that changed, so that it can keep what it remembers. It drops remembered approvals on every reload.
 
 **The dashboard** shows the count of refusals and the last few for the selected session, and `A` allows the host
 of the chosen one after a confirmation, by running `net allow`: see
@@ -885,5 +994,5 @@ a log is full.
 
 ## Not in This Version
 
-The bad site lists, the budgets and the judge are not built.
+The bad site lists and the judge are not built.
 A launch with `unknown = "judge"` stops until they are, and so does a launch on Apple's runtime until the checks above have run.

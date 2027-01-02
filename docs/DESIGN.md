@@ -177,8 +177,10 @@ both. A new field of text goes through `Line.Sanitize`, and a test sets every te
   they cannot read, change or delete another session's log. The launch removes all but the newest 30. The
   files are 0644 and the directory 0777 under `sidecar/` at 0700: the sidecar's user wrote the file, and
   you have to read it.
-- **Sessions of a project** are the running proxies, found by their `ccodolo.role` label, that have a
-  directory in the project's logs. The agent container carries `ccodolo.session` so the dashboard finds its
+- **Sessions of a project** are the running proxies, found by their `ccodolo.role` label, whose
+  `ccodolo.project` label is the project. A proxy started before that label is the project's if it has a directory
+  in the project's logs. The launch never removes the log of a session whose sidecar runs, and removes none when
+  it cannot ask the runtime. The agent container carries `ccodolo.session` so the dashboard finds its
   log.
 - **A reload closes what it denies.** iron-proxy decides a request when it starts, and has no call to close
   a connection. The proxy's front reads the TLS server name at the start of each connection and keeps the
@@ -188,8 +190,8 @@ both. A new field of text goes through `Line.Sanitize`, and a test sets every te
 - **`allow` and `deny` write the file, then reload.** The file is the truth. They write by rename and stop if
   it changed since it was read. They build the policy for each session's own agent (`ccodolo-proxy status`
   says which), because a session started with `--agent` has other hosts.
-- **`OnReload`** is the hook for budgets and the judge's memory: it gets `netpolicy.Change` with the hosts that
-  changed.
+- **`OnReload`** is the hook for the judge's memory: it gets `netpolicy.Change` with the hosts that
+  changed. The budget is told first, by `Budget.Apply`, with the same `Change`.
 
 ## Configuration
 

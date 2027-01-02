@@ -148,7 +148,7 @@ ccodolo/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
 │   │   ├── copy_test.go
 │   │   └── replace.go               # BackupAndReplace: .bak.<UTC time> beside the file, atomic write
-│   ├── netpolicy/                  # The rules of [network]: entries, presets, the Policy for the proxy sidecar, the decision checks (decide*.go) and the SecretSet that decide_secrets.go searches with (secret_set.go, secret_forms.go, ahocorasick.go). Imports nothing heavy
+│   ├── netpolicy/                  # The rules of [network]: entries, presets, the Policy for the proxy sidecar, the decision checks (decide*.go) and the SecretSet that decide_secrets.go searches with (secret_set.go, secret_forms.go, ahocorasick.go), and the budget for unknown hosts (budget.go: the counter, the key, the cost and checkBudget). Imports nothing heavy
 │   │   ├── entry.go                 # ParseAllow, ParseDeny, ParseTCP, NormalizeHost, AddressLike, Pattern matching
 │   │   ├── presets.go               # @github, @npm and the rest, each host with how it was found
 │   │   ├── policy.go                # Input, Build, Policy (the JSON wire format), Denied, Allowed
@@ -223,6 +223,8 @@ ccodolo/
 │   ├── verify.sh                    # Self-verification: quick, agents, container, proxy and apple modes (see Go Code Validation). apple is for a Mac and prints NOT RUN elsewhere
 │   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev, ccodolo-proxy:dev), or stages the build contexts of both architectures for the release (`stage`)
 │   ├── sidecar-release.sh           # The registry side of a release: lookup of a version tag (index digest), and the check of a released binary against the registry
+│   ├── budgetreport/                # Go program: reads the log of a session and prints what the budget counted for each domain and the spread across sessions, to set the two limits from real use
+│   ├── recordnormal/                # Go program: makes testdata/leak/normal_standin.json with curl and git against public pages. A stand in, not a recording of an agent
 │   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command)
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 │       ├── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container

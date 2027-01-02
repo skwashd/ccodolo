@@ -15,11 +15,14 @@ import (
 type ConnSet struct {
 	mu sync.Mutex
 	m  map[*trackedConn]struct{}
+	// gen counts the sweeps. A connection records the count when it is added.
+	gen int
 }
 
 type trackedConn struct {
 	host  string // "" when the server name could not be read
 	port  int
+	gen   int // the sweeps that had happened when it was added
 	close func()
 }
 
@@ -27,6 +30,7 @@ type trackedConn struct {
 func (s *ConnSet) add(host string, port int, closeFn func()) (forget func()) {
 	t := &trackedConn{host: host, port: port, close: closeFn}
 	s.mu.Lock()
+	t.gen = s.gen
 	if s.m == nil {
 		s.m = map[*trackedConn]struct{}{}
 	}
@@ -45,43 +49,38 @@ type HostPort struct {
 	Port int
 }
 
-// Open returns the host and port of each open connection once, and how many
-// open connections have no host that could be read.
-func (s *ConnSet) Open() (hosts []HostPort, unmatched int) {
+// Sweep is what a reload does to the connections, with the set held: no
+// connection can be added while it runs, so none is missed. before is asked about
+// each open host and port first, swap changes the policy, and then each
+// connection whose host before let through and after refuses is closed. It returns
+// what was closed, and how many open connections had no host that could be read.
+// A connection that is added once Sweep returns is held back until it is in the
+// set (see Front), so its first request is decided by the new policy.
+func (s *ConnSet) Sweep(before func(HostPort) bool, swap func(), after func(HostPort) bool) (closed map[HostPort]int, unmatched int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	seen := map[HostPort]bool{}
+	s.gen++
+	was := map[HostPort]bool{}
 	for t := range s.m {
 		if t.host == "" {
 			unmatched++
 			continue
 		}
 		hp := HostPort{t.host, t.port}
-		if !seen[hp] {
-			seen[hp] = true
-			hosts = append(hosts, hp)
+		if _, ok := was[hp]; !ok {
+			was[hp] = before(hp)
 		}
 	}
-	return hosts, unmatched
-}
-
-// CloseWhere closes each open connection whose host and port pred accepts, and
-// returns how many it closed for each host and port.
-func (s *ConnSet) CloseWhere(pred func(HostPort) bool) map[HostPort]int {
-	s.mu.Lock()
-	var doomed []*trackedConn
+	swap()
+	closed = map[HostPort]int{}
 	for t := range s.m {
-		if t.host != "" && pred(HostPort{t.host, t.port}) {
-			doomed = append(doomed, t)
+		hp := HostPort{t.host, t.port}
+		if t.host != "" && was[hp] && !after(hp) {
+			t.close()
+			closed[hp]++
 		}
 	}
-	s.mu.Unlock()
-	closed := map[HostPort]int{}
-	for _, t := range doomed {
-		t.close()
-		closed[HostPort{t.host, t.port}]++
-	}
-	return closed
+	return closed, unmatched
 }
 
 // maxHelloRecord is the longest TLS record that is read to find the server

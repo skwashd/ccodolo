@@ -46,6 +46,12 @@ const (
 	KindIronProxy     = "iron-proxy"
 	// KindFull is the one line that says the file reached its size limit.
 	KindFull = "log_full"
+	// KindBudget is what the budget has counted for one registered domain (Host),
+	// or for all of them (Msg "total"), so far: Counted bytes in Requests
+	// requests, of which Refused were refused. It holds numbers and a domain, and
+	// no text of a request. Each line is the whole count and not a step, so the
+	// last line of a domain is its total.
+	KindBudget = "budget"
 )
 
 // CodeSecretLeak is the reason code of a likely leak. It is netpolicy's
@@ -77,6 +83,10 @@ type Line struct {
 	// BytesSent is what the agent sent. BytesReceived is what came back.
 	BytesSent     int64 `json:"bytes_sent,omitempty"`
 	BytesReceived int64 `json:"bytes_received,omitempty"`
+	// Counted, Requests and Rejected are the numbers of a KindBudget line.
+	Counted  int `json:"counted,omitempty"`
+	Requests int `json:"requests,omitempty"`
+	Rejected int `json:"rejected,omitempty"`
 	// Count and Repeat: a line with Repeat set stands for Count more refusals,
 	// like the one before it, in the minute after it.
 	Count  int  `json:"count,omitempty"`

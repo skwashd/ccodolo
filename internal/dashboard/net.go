@@ -35,6 +35,11 @@ const (
 	netKeep = 8
 )
 
+// netReadLimit is the most that one refresh reads of a log. The writer stops at
+// 50 MB, so a log that has more to read than this is read over several refreshes
+// and a file that someone filled cannot make one refresh take long.
+const netReadLimit = 8 << 20
+
 // netRefreshEvery is how many ticks (seconds) pass between reads of the selected
 // session's log and its proxy's state.
 const netRefreshEvery = 5
@@ -47,6 +52,10 @@ type netSnapshot struct {
 	// has [network] on.
 	Present bool
 	Summary logline.Summary
+	// Unreadable is true when the file is not a regular file or could not be read.
+	// LongLines counts the lines that were too long and were dropped.
+	Unreadable bool
+	LongLines  int
 	// Proxy is "running", "stopped" or "" when it is not known yet.
 	Proxy string
 	// Sel counts back from the newest refusal in Summary.Last: 0 is the newest. A reread keeps
@@ -71,14 +80,20 @@ type netTail struct {
 func (t *netTail) read() netSnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	lines, _ := t.f.Next()
+	lines, rerr := t.f.Next()
 	for _, l := range lines {
 		t.sum.Add(l)
 	}
 	s := t.sum.S
 	s.Last = slices.Clone(s.Last)
-	_, err := os.Stat(t.path)
-	return netSnapshot{Present: err == nil, Summary: s}
+	// Only a regular file is a log. A link or a FIFO in its place is not read,
+	// and says so.
+	fi, err := os.Lstat(t.path)
+	snap := netSnapshot{Present: err == nil, Summary: s, LongLines: t.f.LongLines}
+	if err == nil && (!fi.Mode().IsRegular() || rerr != nil) {
+		snap.Unreadable = true
+	}
+	return snap
 }
 
 // netAllowFunc allows a host the way `ccodolo net allow` does, and returns what
@@ -117,6 +132,7 @@ func (m model) netTailFor(key string, r *row) *netTail {
 	path := filepath.Join(dir, r.SidecarSession, logline.ProxyFile)
 	t := &netTail{path: path, f: logline.NewFollower(path, r.SidecarSession)}
 	t.sum.Keep = netKeep
+	t.f.Limit = netReadLimit
 	m.tails[key] = t
 	return t
 }
@@ -230,6 +246,12 @@ func (m model) viewNet() string {
 	case "running":
 		head += "   " + faintStyle.Render("proxy running")
 	}
+	if s.Unreadable {
+		head += "   " + errorStyle.Render("the log file is not a regular file or cannot be read, so it is not shown")
+	}
+	if s.LongLines > 0 {
+		head += "   " + faintStyle.Render("a line of the log was too long and was dropped")
+	}
 	if s.Summary.Full {
 		head += "   " + faintStyle.Render("log full (50 MB): later requests are not in it")
 	}
@@ -261,7 +283,7 @@ func (m model) viewNet() string {
 
 // allowableCodes are the refusals that adding the host to allow would let
 // through, the ones whose message names `ccodolo net allow`.
-var allowableCodes = []string{string(netpolicy.CodeNotAllowed), string(netpolicy.CodeJudgeUnavailable)}
+var allowableCodes = []string{string(netpolicy.CodeNotAllowed), string(netpolicy.CodeJudgeUnavailable), string(netpolicy.CodeBudget)}
 
 // netEntry is the entry of allow for a refusal: the host, with its port when it
 // is not a web port. It is "" when the refusal has no host that can be allowed.

@@ -1021,6 +1021,49 @@ net_credential_checks() {
   not_run "container/credentials: one session with a real API key and one with gh" "needs a person with a real key and a gh login: the steps are in docs/development/testing.md"
 }
 
+# net_budget_checks TMP NIMAGE: the budget for hosts that no rule names, in a
+# session with unknown = "allow", started by the same code a launch uses. The
+# agent writes a long path to a public host: the first passes, the next does not
+# fit and is refused with the code budget_spent, another registered domain has a
+# budget of its own, and a host that a rule names is not limited. Lifting the
+# budget with ccodolo net allow is covered against the real iron-proxy by the Go
+# tests of verify.sh proxy, and in a container only by a person.
+net_budget_checks() {
+  local tmp=$1 nimage=$2
+  local d=$tmp/net-budget agent=ccodolo-verify-net-budget-$$
+  if ! net_start "$d" -unknown allow -allow registry.npmjs.org; then
+    fail "container/budget: the sidecars start with unknown = allow" "netsession start failed"
+    return
+  fi
+  pass "container/budget: the sidecars start with unknown = allow"
+  local net_in=$NETWORK_IN net_out=$NETWORK_OUT proxy=$PROXY
+  if ! net_agent "$agent" "$d" "$nimage"; then
+    fail "container/budget: the agent starts" "docker run failed"
+    docker rm -f "$proxy" >/dev/null 2>&1
+    docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+    return
+  fi
+  sleep 6
+  NETAGENT=$agent
+  net_must_work "budget: a small request to an unknown host passes" \
+    'c=$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://example.org/); test "$c" != 403 && test "$c" != 000'
+  net_must_work "budget: a path of 7000 bytes to the same registered domain still fits" \
+    'p=$(head -c 7000 /dev/zero | tr "\0" a); c=$(curl -s -m 30 -o /dev/null -w "%{http_code}" "https://www.example.org/$p"); test "$c" != 403 && test "$c" != 000'
+  net_must_work "budget: the next long path does not fit, and the refusal names the budget and net allow" \
+    'p=$(head -c 3000 /dev/zero | tr "\0" a); curl -s -m 30 -D /tmp/h -o /tmp/b "https://example.org/$p"; tr -d "\r" </tmp/h | grep -i "^x-ccodolo-denied: budget_spent" && grep -q "ccodolo net allow" /tmp/b'
+  net_must_work "budget: another registered domain has a budget of its own" \
+    'p=$(head -c 3000 /dev/zero | tr "\0" a); c=$(curl -s -m 30 -o /dev/null -w "%{http_code}" "https://example.net/$p"); test "$c" != 403 && test "$c" != 000'
+  net_must_work "budget: a host in allow is not limited" \
+    'p=$(head -c 9000 /dev/zero | tr "\0" a); c=$(curl -s -m 30 -o /dev/null -w "%{http_code}" "https://registry.npmjs.org/$p"); test "$c" != 403 && test "$c" != 000'
+  check "container/budget: the log of the proxy has a budget line for the domain and no path" \
+    bash -c "sleep 65; grep -q '\"kind\":\"budget\".*\"host\":\"example.org\"' '$d/logs/proxy.log' && ! grep '\"kind\":\"budget\"' '$d/logs/proxy.log' | grep -q aaaaaaaa"
+  docker kill "$agent" >/dev/null 2>&1
+  sleep 5
+  docker rm -f "$agent" >/dev/null 2>&1
+  docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+  not_run "container/budget: net allow lifts the budget of its host in a running session" "needs the project and home of the net command checks; the Go tests do the reload against the real iron-proxy"
+}
+
 # net_allow_checks TMP HOME PROJECT AGENT: ccodolo net, against the session that
 # net_session_checks just started. The agent keeps running through all of it: the
 # point is that a refused host works after net allow, with no restart, and that a
@@ -1258,6 +1301,9 @@ net_session_checks() {
 
   # --- a name in [network.credentials] ---
   net_credential_checks "$tmp" "$nimage"
+
+  # --- the budget for hosts that no rule names ---
+  net_budget_checks "$tmp" "$nimage"
 
   # --- two sessions of one project at the same time ---
   local d3=$tmp/net3 d4=$tmp/net4 sub3 sub4 agent3=ccodolo-verify-net-agent3-$$ agent4=ccodolo-verify-net-agent4-$$ n3 o3 n4 o4

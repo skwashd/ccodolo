@@ -32,6 +32,8 @@ const cleanupTimeout = 30 * time.Second
 type GitSessionSpec struct {
 	// ID is the session id, from NewSessionID.
 	ID string
+	// Project is the project's name, for the label on the gateway.
+	Project string
 	// Image is the gateway image, already resolved, pulled and checked.
 	Image string
 	// LogDir is the project's sidecar/logs directory on the host, which the
@@ -86,7 +88,7 @@ func (b Backend) StartGit(ctx context.Context, spec GitSessionSpec) (*GitSession
 		return nil, err
 	}
 
-	if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Image, s.Network, spec.LogDir)); err != nil {
+	if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Project, spec.Image, s.Network, spec.LogDir)); err != nil {
 		return fail(fmt.Errorf("starting the git gateway: %w", err))
 	}
 	addr, err := b.SidecarAddress(ctx, s.Gateway, s.Network)
@@ -139,10 +141,11 @@ func (s *GitSession) RunExtras(token string) *RunExtras {
 
 // gatewayStartSpec is the gateway's container on network. It is the same with
 // [network] on and off: only the network differs.
-func gatewayStartSpec(id, image, network, logDir string) SidecarSpec {
+func gatewayStartSpec(id, project, image, network, logDir string) SidecarSpec {
 	return SidecarSpec{
 		Role:    RoleGitGateway,
 		ID:      id,
+		Project: project,
 		Image:   image,
 		Network: network,
 		Args:    []string{"-log-dir", gatewayLogDir, "-session", id},

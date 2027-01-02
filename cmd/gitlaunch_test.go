@@ -78,6 +78,11 @@ func (c *gitFakeCLI) kind(args []string) string {
 }
 
 func (c *gitFakeCLI) run(ctx context.Context, inv docker.Invocation) ([]byte, error) {
+	// The launch lists the running sidecars before it prunes old logs. That is not
+	// a step of the launch that these tests count.
+	if len(inv.Args) > 0 && inv.Args[0] == "ps" {
+		return nil, nil
+	}
 	// The document is cleared once load is sent, so keep a copy to read.
 	inv.Stdin = bytes.Clone(inv.Stdin)
 	c.calls = append(c.calls, inv)
@@ -200,6 +205,20 @@ func setupGit(t *testing.T, global, project string) *gitFixture {
 }
 
 func (f *gitFixture) launch() error { return runRoot(rootCmd, nil) }
+
+// assertNoSessionLogDir fails when logs/ holds a directory: a launch that did
+// not start its sidecars leaves no empty log directory behind, which net log
+// would take for the newest session.
+func (f *gitFixture) assertNoSessionLogDir() {
+	f.t.Helper()
+	entries, err := os.ReadDir(filepath.Join(f.projectPath, "sidecar", "logs"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, e := range entries {
+		f.t.Errorf("the failed launch left %s in logs", e.Name())
+	}
+}
 
 // allCalls returns every call that went to the runtime.
 func (f *gitFixture) sawStopAndNetworkRemoval() (stopped, removed bool) {
@@ -343,6 +362,7 @@ func TestGitLaunchFailureCleansUp(t *testing.T) {
 			}
 			f.assertKeysZeroed()
 			f.assertNoSecretsInCalls()
+			f.assertNoSessionLogDir()
 		})
 	}
 	t.Run("the network cannot be made", func(t *testing.T) {

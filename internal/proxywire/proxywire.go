@@ -142,6 +142,11 @@ type ClosedHost struct {
 	Connections int    `json:"connections"`
 }
 
+// NotLoadedMessage is what a proxy answers to a status or a reload document that
+// arrives before its settings. The host reads it to tell a session that is still
+// starting from one that has failed.
+const NotLoadedMessage = "the proxy has not been given its settings yet"
+
 // KindStatus asks a running proxy what it has loaded. The document is
 // {"kind":"status","version":1}, and the command makes it itself, so there
 // is nothing on standard input.

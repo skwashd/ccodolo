@@ -40,7 +40,7 @@ func TestCheckOrder(t *testing.T) {
 // A check that has not been written is a no op, never an answer.
 func TestPlaceholdersDoNothing(t *testing.T) {
 	c := &Call{State: &State{Policy: &Policy{}}}
-	for _, f := range []func(*Call) *Decision{checkSecrets, checkLists, checkBudget} {
+	for _, f := range []func(*Call) *Decision{checkSecrets, checkLists} {
 		if d := f(c); d != nil {
 			t.Fatalf("a placeholder answered %+v", d)
 		}

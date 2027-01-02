@@ -273,6 +273,23 @@ func markGitKeyNoted(projectPath, fingerprint string) {
 	_ = os.WriteFile(gitNotedFile(projectPath), []byte(fingerprint+"\n"), 0o600)
 }
 
+// runningSessionIDs are the ids of the sessions that have a sidecar running, from
+// the labels on the sidecars. It is nil when the runtime cannot be asked.
+func runningSessionIDs(ctx context.Context, rt docker.Runtime) map[string]bool {
+	b := gitBackend(rt)
+	out := map[string]bool{}
+	for _, role := range []string{docker.RoleProxy, docker.RoleGitGateway} {
+		refs, err := b.RunningSidecars(ctx, role)
+		if err != nil {
+			return nil
+		}
+		for _, r := range refs {
+			out[r.ID] = true
+		}
+	}
+	return out
+}
+
 // ensureSidecarDirs makes the project's sidecar directory, closed to others,
 // and a directory for session id in its logs directory, which is what the
 // sidecars of that session are given to write to. The sidecars run as a user
@@ -283,7 +300,7 @@ func markGitKeyNoted(projectPath, fingerprint string) {
 //
 // The logs of all but the newest logline.KeepSessions sessions are removed
 // first. Only the launch deletes them, so a sidecar needs no right to.
-func ensureSidecarDirs(projectPath, id string) (logDir string, err error) {
+func ensureSidecarDirs(projectPath, id string, running map[string]bool) (logDir string, err error) {
 	dir := docker.SidecarDir(projectPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("making %s: %w", dir, err)
@@ -292,9 +309,13 @@ func ensureSidecarDirs(projectPath, id string) (logDir string, err error) {
 	if err := os.MkdirAll(logs, 0o755); err != nil {
 		return "", fmt.Errorf("making %s: %w", logs, err)
 	}
-	// A failure to clear old logs is not worth stopping a launch for.
-	if _, err := logline.Prune(logs, logline.KeepSessions-1); err != nil {
-		fmt.Fprintln(os.Stderr, "Note: removing old logs:", err)
+	// A failure to clear old logs is not worth stopping a launch for. When the
+	// running sessions could not be listed (running is nil) nothing is removed,
+	// because the log of a session that is running must never go.
+	if running != nil {
+		if _, err := logline.Prune(logs, logline.KeepSessions-1, running); err != nil {
+			fmt.Fprintln(os.Stderr, "Note: removing old logs:", err)
+		}
 	}
 	logDir = filepath.Join(logs, id)
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
@@ -307,6 +328,14 @@ func ensureSidecarDirs(projectPath, id string) (logDir string, err error) {
 	}
 	return logDir, nil
 }
+
+// dropEmptyLogDir removes the log directory of a session whose sidecars did not
+// start, when nothing was written to it. Left behind, it is the newest session
+// to `ccodolo net log`, which would say that nothing was refused, and it takes
+// the place of a real session among the ones that are kept. A directory that a
+// sidecar wrote to before the launch failed stays: os.Remove takes only an
+// empty one, and that log says what went wrong.
+func dropEmptyLogDir(logDir string) { _ = os.Remove(logDir) }
 
 // --- the launch ---
 
@@ -344,10 +373,16 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 	if err != nil {
 		return nil, err
 	}
-	logDir, err := ensureSidecarDirs(projectPath, id)
+	logDir, err := ensureSidecarDirs(projectPath, id, runningSessionIDs(ctx, rt))
 	if err != nil {
 		return nil, err
 	}
+	started := false
+	defer func() {
+		if !started {
+			dropEmptyLogDir(logDir)
+		}
+	}()
 
 	doc, keys, err := prepareGit(ctx, cfg, token)
 	if err != nil {
@@ -362,7 +397,7 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 	if _, err := b.CleanStaleNetworks(ctx, gitNow()); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "Note:", err)
 	}
-	s, err := b.StartGit(ctx, docker.GitSessionSpec{ID: id, Image: image, LogDir: logDir, Doc: doc})
+	s, err := b.StartGit(ctx, docker.GitSessionSpec{ID: id, Project: filepath.Base(projectPath), Image: image, LogDir: logDir, Doc: doc})
 	if err != nil {
 		return nil, err
 	}
@@ -372,6 +407,8 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 		Fingerprint: keys.auth.Fingerprint(),
 	}
 	info.FirstLaunch = firstGitLaunch(projectPath, info.Fingerprint)
+	// The gateway runs: from here the log directory is the session's.
+	started = true
 	if g.SignOn() {
 		info.SigningKey = s.Reply.SigningKey
 	}

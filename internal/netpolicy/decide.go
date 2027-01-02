@@ -58,6 +58,12 @@ type State struct {
 	Secrets *SecretSet
 	// Now is the time for checks that need one. Decide never reads a clock.
 	Now time.Time
+	// Budget counts what the agent has written to hosts that no rule names. It
+	// is the one part of a State that Decide changes, and it has a lock of its
+	// own. Every State of a session shares one, so a reload keeps the counts. Nil
+	// means no budget is enforced, which only a test and the probe for open
+	// connections want.
+	Budget *Budget
 }
 
 // Code is the reason for a decision. It is a short fixed word, because it
@@ -89,6 +95,7 @@ const (
 	CodeLookupFailed     Code = "lookup_failed"     // a name that the proxy could not look up, when it had to
 	CodeNotAllowed       Code = "not_allowed"       // no rule, and unknown does not allow it
 	CodeJudgeUnavailable Code = "judge_unavailable" // no rule, unknown is "judge", and there is no judge yet
+	CodeBudget           Code = "budget_spent"      // a host that no rule names has had its share of what the agent may send to such hosts
 	CodeSecretLeak       Code = "secret_leak"       // a placeholder where it does not belong, or the real value of a credential: a likely leak
 	CodeSecretHost       Code = "secret_host"       // a secret that was passed in, to a host that is not in allow
 	CodePinned           Code = "credential_pinned" // a credential that is not ours, to a host that has one
@@ -103,7 +110,7 @@ func Codes() []Code {
 		CodeAllowed, CodeUnknownAllowed, CodeConnectDeferred,
 		CodeBadRequest, CodeHostMismatch, CodePort, CodePlainHTTP, CodeIPAddress,
 		CodeDNSOverHTTPS, CodeDenied, CodeGitRepository, CodeGitRequest,
-		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision,
+		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision, CodeBudget,
 		CodeSecretLeak, CodeSecretHost, CodePinned, CodeBodyUnreadable,
 		CodeInternal, CodeTimeout,
 	}

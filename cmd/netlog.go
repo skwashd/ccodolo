@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -83,7 +84,7 @@ func runNetLog(ctx context.Context, w io.Writer, name string, all, follow bool) 
 		_, _ = fmt.Fprintf(w, "No log yet for project %s. A session with [network] on writes one to %s.\n", name, p.logsDir())
 		return nil
 	}
-	l := &netLogger{w: w, all: all, color: netColor(w), followers: map[string]*logline.Follower{}, multi: len(sessions) > 1}
+	l := &netLogger{w: w, all: all, color: netColor(w), followers: map[string]*logline.Follower{}, warned: map[string]bool{}, multi: len(sessions) > 1}
 	l.add(sessions)
 	first := l.read()
 	l.printFirst(first)
@@ -121,6 +122,8 @@ type netLogger struct {
 	color     bool
 	multi     bool
 	followers map[string]*logline.Follower
+	// warned holds what has been said once, by file.
+	warned map[string]bool
 }
 
 // add follows the files of the sessions that are not followed yet.
@@ -145,7 +148,15 @@ func (l *netLogger) read() []logline.Line {
 	slices.Sort(paths)
 	var out []logline.Line
 	for _, p := range paths {
-		ls, _ := l.followers[p].Next()
+		ls, err := l.followers[p].Next()
+		if err != nil && !l.warned[p] {
+			l.warned[p] = true
+			_, _ = fmt.Fprintf(l.w, "Not reading %s: %s\n", filepath.Base(filepath.Dir(p))+"/"+filepath.Base(p), oneLine(err.Error()))
+		}
+		if n := l.followers[p].LongLines; n > 0 && !l.warned[p+"#long"] {
+			l.warned[p+"#long"] = true
+			_, _ = fmt.Fprintf(l.w, "A line in %s was too long and was dropped.\n", filepath.Base(filepath.Dir(p))+"/"+filepath.Base(p))
+		}
 		for _, ln := range ls {
 			if l.keep(ln) {
 				out = append(out, ln)
@@ -235,6 +246,10 @@ func runNetStatus(ctx context.Context, w io.Writer, name string) error {
 	have, _ := logline.Sessions(p.logsDir())
 	for _, s := range proxies {
 		st, err := proxyStatus(ctx, p.rt, s)
+		if isStarting(err) {
+			_, _ = fmt.Fprintf(w, "Session %s: still starting. Its proxy has not been given its settings yet.\n", s.ID)
+			continue
+		}
 		if err != nil {
 			_, _ = fmt.Fprintf(w, "Session %s: the proxy did not answer: %s\n", s.ID, oneLine(err.Error()))
 			continue

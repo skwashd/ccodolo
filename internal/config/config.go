@@ -461,13 +461,18 @@ func loadFile(path string) (*Config, error) {
 
 // Save writes a config to the given path, through a temporary file in the same
 // directory and a rename, so that a reader sees the old file or the new one and a
-// failure part way leaves the old one. The file keeps its mode.
+// failure part way leaves the old one. The file keeps its mode. A path that is a
+// symbolic link stays one, and the file it points to is the one replaced.
 func Save(cfg *Config, path string) error {
 	out, err := encode(cfg)
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFile(path, out, filePerm(path))
+	target, err := writeTarget(path)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFile(target, out, filePerm(target))
 }
 
 // Merge combines global and project configs according to the merge semantics:

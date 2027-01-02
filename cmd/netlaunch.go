@@ -264,10 +264,16 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	if err != nil {
 		return nil, err
 	}
-	logDir, err := ensureSidecarDirs(projectPath, id)
+	logDir, err := ensureSidecarDirs(projectPath, id, runningSessionIDs(ctx, rt))
 	if err != nil {
 		return nil, err
 	}
+	started := false
+	defer func() {
+		if !started {
+			dropEmptyLogDir(logDir)
+		}
+	}()
 
 	ca, err := ensureCA(projectPath)
 	if err != nil {
@@ -280,7 +286,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	}
 
 	spec := docker.NetSessionSpec{
-		ID: id, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir,
+		ID: id, Project: project, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir,
 		TCPIPs: tcpIPs, Layout: layout, Ports: ports,
 	}
 	var info gitLaunchInfo
@@ -335,6 +341,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		}
 		nl.git = &gitLaunch{token: token, info: info}
 	}
+	started = true
 	return nl, nil
 }
 
@@ -485,9 +492,10 @@ func networkLaunchLines(info networkLaunchInfo) []string {
 		lines = append(lines, "On Apple's runtime the limit is a route lock inside the agent's own VM. That is weaker than Docker's: root with NET_ADMIN in the VM could undo it. docs/SECURITY.md has the detail.")
 	}
 	hosts := fmt.Sprintf("%d %s allowed", info.Allowed, plural(info.Allowed, "host rule is", "host rules are"))
+	budgetLine := fmt.Sprintf("%d KB for each domain and %d KB for all of them together, provisional", netpolicy.DomainBudget>>10, netpolicy.TotalBudget>>10)
 	switch info.Unknown {
 	case "allow":
-		lines = append(lines, `unknown = "allow": a host that nothing names is allowed. That is nearly everything on the web, so only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name.")
+		lines = append(lines, `unknown = "allow": a host that nothing names is allowed. That is nearly everything on the web, so only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name. The only limit on how much text the agent can send to such a host is a budget: "+budgetLine+". A host in allow has no budget.")
 	default:
 		lines = append(lines, "Unknown hosts are refused. "+hosts+".")
 	}

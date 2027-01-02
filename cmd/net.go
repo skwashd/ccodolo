@@ -215,12 +215,24 @@ func (p *netProject) runningProxies(ctx context.Context) ([]proxySession, error)
 	}
 	var out []proxySession
 	for _, r := range refs {
-		if slices.ContainsFunc(ours, func(s logline.Session) bool { return s.ID == r.ID }) {
+		// The label says whose it is. A sidecar with none was started before the
+		// label, and then the directory in the project's logs does.
+		mine := r.Project == p.name
+		if r.Project == "" {
+			mine = slices.ContainsFunc(ours, func(s logline.Session) bool { return s.ID == r.ID })
+		}
+		if mine {
 			out = append(out, proxySession{ID: r.ID, Name: r.Name})
 		}
 	}
 	slices.SortFunc(out, func(a, b proxySession) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
+}
+
+// isStarting reports whether an error is a proxy that has not been given its
+// settings yet: a session that is still starting.
+func isStarting(err error) bool {
+	return err != nil && strings.Contains(err.Error(), proxywire.NotLoadedMessage)
 }
 
 // proxyStatus asks a proxy what it has loaded.
@@ -504,18 +516,25 @@ func runNetChange(ctx context.Context, w io.Writer, name, entry string, deny boo
 func (p *netProject) reloadAll(ctx context.Context, w io.Writer, proxies []proxySession, entry string, deny, onlyBehind bool) error {
 	var failed []string
 	for _, s := range proxies {
-		agent := ""
 		st, serr := proxyStatus(ctx, p.rt, s)
-		if serr == nil {
-			agent = st.Agent
+		if serr != nil {
+			// Without its agent the rules cannot be built for it, and the wrong
+			// ones must not be sent.
+			if isStarting(serr) {
+				_, _ = fmt.Fprintf(w, "Session %s is still starting: its proxy has not been given its settings yet. It was not reloaded, and it will start with the rules of the file if it started after the change. Run the command again once it is up.\n", s.ID)
+			} else {
+				_, _ = fmt.Fprintf(w, "Session %s was not reloaded: its proxy did not say which agent it is for (%s), and the rules depend on it.\n", s.ID, oneLine(serr.Error()))
+			}
+			failed = append(failed, s.ID)
+			continue
 		}
-		pol, err := p.policyFor(agent)
+		pol, err := p.policyFor(st.Agent)
 		if err != nil {
 			failed = append(failed, s.ID)
 			_, _ = fmt.Fprintf(w, "Session %s: the rules could not be built: %v\n", s.ID, err)
 			continue
 		}
-		if onlyBehind && serr == nil && st.Policy == pol.Digest() {
+		if onlyBehind && st.Policy == pol.Digest() {
 			_, _ = fmt.Fprintf(w, "Session %s already has these rules.\n", s.ID)
 			continue
 		}

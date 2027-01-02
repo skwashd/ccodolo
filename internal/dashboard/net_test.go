@@ -416,3 +416,25 @@ func TestNetAllowStatusIsCleaned(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A link or a FIFO in the place of the log is not read, and the view says so. A
+// refresh reads at most netReadLimit bytes.
+func TestNetViewRefusesALogThatIsNotARegularFile(t *testing.T) {
+	m, _, _, logs := netTestModel(t)
+	p := filepath.Join(logs, "0a1b2c3d", logline.ProxyFile)
+	target := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(target, []byte(refusalLine("00:01", "GET", "linked.example.com", "not_allowed", "")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	m = runCmd(t, m, m.loadNet())
+	out := plain(m)
+	if strings.Contains(out, "linked.example.com") || !strings.Contains(out, "not a regular file") {
+		t.Errorf("%s", out)
+	}
+	if got := m.tails["docker/aaa"].f.Limit; got != netReadLimit {
+		t.Errorf("limit = %d", got)
+	}
+}

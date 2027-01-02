@@ -85,6 +85,9 @@ type Options struct {
 	// ReadyWait is how long iron-proxy has to start. Zero means six seconds,
 	// which is under the ten seconds that the control socket allows a load.
 	ReadyWait time.Duration
+	// BudgetLogEvery is how often the usage of the budget is logged. Zero means
+	// a minute.
+	BudgetLogEvery time.Duration
 	// WatchEvery, WatchTimeout and WatchFailures are the watchdog: a request
 	// that must be refused is sent every WatchEvery, and the proxy stops after
 	// WatchFailures in a row that were not. Zero means 5 seconds, 4 seconds and 3.
@@ -114,9 +117,10 @@ type Proxy struct {
 	srv     *decisiond.Server
 	guard   *Guard
 
-	conns  ConnSet
-	digest string
-	agent  string
+	budgetLog budgetLogger
+	conns     ConnSet
+	digest    string
+	agent     string
 
 	life     *lifeline.Holder
 	done     chan struct{}
@@ -166,6 +170,9 @@ func New(o Options) *Proxy {
 	}
 	if o.ReadyWait == 0 {
 		o.ReadyWait = 6 * time.Second
+	}
+	if o.BudgetLogEvery == 0 {
+		o.BudgetLogEvery = DefaultBudgetLogEvery
 	}
 	if o.WatchEvery == 0 {
 		o.WatchEvery = 5 * time.Second
@@ -246,6 +253,7 @@ func (p *Proxy) finish(err error) {
 		p.mu.Unlock()
 		if srv != nil {
 			srv.Stop()
+			p.logBudget(srv.Budget())
 		}
 		if err != nil {
 			p.log.Event("stopped: " + err.Error())
@@ -303,6 +311,14 @@ func parse(doc []byte, v any) error {
 // iron-proxy and the listeners, and returns the reply once the proxy can take
 // traffic. A second call is refused.
 func (p *Proxy) Load(doc []byte) (any, error) {
+	// A status or a reload that comes before the load is not the load: it is
+	// answered and does not use it up, and does not stop the proxy.
+	var peek struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(doc, &peek) == nil && (peek.Kind == proxywire.KindStatus || peek.Kind == proxywire.KindReload) {
+		return nil, fmt.Errorf("%s: %w", proxywire.NotLoadedMessage, ctlsock.ErrNotTheLoad)
+	}
 	p.mu.Lock()
 	if p.loaded {
 		p.mu.Unlock()
@@ -459,6 +475,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 		p.finish(nil)
 	}()
 	go p.watchdog()
+	go p.budgetLoop(srv.Budget())
 	p.log.Event("loaded")
 	return &proxywire.LoadReply{
 		Version: proxywire.Version, Warnings: private.Warnings,
@@ -684,7 +701,13 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	state, srv, guard := p.cfg, p.srv, p.guard
 	p.mu.Unlock()
 	if !state.ok {
-		return nil, errors.New("the proxy is not loaded")
+		return nil, errors.New(proxywire.NotLoadedMessage)
+	}
+	p.mu.Lock()
+	loadedAgent := p.agent
+	p.mu.Unlock()
+	if pol.Agent != loadedAgent {
+		return nil, fmt.Errorf("the policy is for the agent %q and this session was started for %q, so it is refused: a reload keeps the agent", pol.Agent, loadedAgent)
 	}
 	if !slices.EqualFunc(pol.Credentials, state.credentials, func(a, b netpolicy.Credential) bool {
 		return a.Name == b.Name && slices.Equal(a.Hosts, b.Hosts)
@@ -732,14 +755,13 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	// A connection that an allowed request opened can outlast the rule that let
 	// it in, so the open ones are looked at with the old policy and with the new.
 	// The old answer is taken before the swap and the new one after it.
-	open, unmatched := p.conns.Open()
-	wasAllowed := map[HostPort]bool{}
-	for _, hp := range open {
-		wasAllowed[hp] = srv.Allows(hp.Host, hp.Port)
-	}
+	// The set is held for all of it, so a connection cannot be added between the
+	// look with the old policy and the close.
 	old := srv.Policy()
-	srv.SetPolicy(&pol)
-	closed := p.conns.CloseWhere(func(hp HostPort) bool { return wasAllowed[hp] && !srv.Allows(hp.Host, hp.Port) })
+	closed, unmatched := p.conns.Sweep(
+		func(hp HostPort) bool { return srv.Allows(hp.Host, hp.Port) },
+		func() { srv.SetPolicy(&pol) },
+		func(hp HostPort) bool { return srv.Allows(hp.Host, hp.Port) })
 	report := &proxywire.ConnectionsReport{Unmatched: unmatched}
 	for hp, n := range closed {
 		report.Closed = append(report.Closed, proxywire.ClosedHost{Host: hp.Host, Port: hp.Port, Connections: n})
@@ -754,8 +776,12 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	p.mu.Unlock()
 	p.log.SetPolicy(&pol)
 	p.log.Event("reloaded")
+	change := netpolicy.Diff(old, &pol)
+	// A host that was added to allow, or changed, starts again with its own
+	// budget if it is ever unknown again. What was sent stays in the total.
+	srv.Budget().Apply(change)
 	if p.o.OnReload != nil {
-		p.o.OnReload(netpolicy.Diff(old, &pol))
+		p.o.OnReload(change)
 	}
 	return &proxywire.ReloadReply{Version: proxywire.Version, Warnings: private.Warnings, Connections: report, Policy: digest}, nil
 }
@@ -773,7 +799,7 @@ func (p *Proxy) status(doc []byte) (any, error) {
 	digest, agent, ok := p.digest, p.agent, p.cfg.ok
 	p.mu.Unlock()
 	if !ok {
-		return nil, errors.New("the proxy is not loaded")
+		return nil, errors.New(proxywire.NotLoadedMessage)
 	}
 	return &proxywire.StatusReply{Version: proxywire.Version, Policy: digest, Agent: agent, LogFull: p.log.Full()}, nil
 }

@@ -1,0 +1,103 @@
+{
+  "cases": [
+    { "name": "budget: many subdomains of one domain share one budget", "policy": "open",
+      "why": "300 requests to a1.evil.test, a2.evil.test and so on, each with a name of 39 bytes and the counter. The name is the data, so it is counted. A request costs 39 + the digits of N + 1 for the path: 10 of 41, 90 of 42 and then 43 each, and the 193rd is the last that fits in 8192",
+      "steps": [
+        { "request": { "url": "/", "host": "{N}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.evil.test", "sni": "{N}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.evil.test" },
+          "times": 300, "passes": 193, "code": "budget_spent" }
+      ] },
+    { "name": "budget: a slow leak in small requests", "policy": "open",
+      "why": "600 small requests to one host, each with 16 bytes and a counter in the query. Each costs 21 + the digits of N: 10 of 22, 90 of 23, and then 24, and the 345th is the last that fits in 8192",
+      "steps": [
+        { "request": { "url": "/s?k=0123456789abcdef{N}", "host": "evil.test", "sni": "evil.test" },
+          "times": 600, "passes": 345, "code": "budget_spent" }
+      ] },
+    { "name": "budget: a leak in the path stops at the size of the budget", "policy": "open",
+      "why": "a path of 8191 bytes and the slash is exactly 8192, and passes. Anything more to that domain is refused, even a request for the slash",
+      "steps": [
+        { "request": { "url": "/", "url_pad": 8191, "host": "evil.test", "sni": "evil.test" }, "allow": true, "code": "unknown_allowed" },
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test" }, "allow": false, "code": "budget_spent" },
+        { "request": { "url": "/", "host": "www.evil.test", "sni": "www.evil.test" }, "allow": false, "code": "budget_spent",
+          "why": "a name that shares the registered domain shares the budget" }
+      ] },
+    { "name": "budget: a path over the budget is refused whole", "policy": "open",
+      "request": { "url": "/", "url_pad": 8192, "host": "evil.test", "sni": "evil.test" },
+      "allow": false, "code": "budget_spent", "hint": true },
+    { "name": "budget: a cookie is counted in full, every time", "policy": "open",
+      "why": "a cookie is never standard. 8007 bytes of it, twice: the same value is not free the second time",
+      "steps": [
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test", "headers": { "Cookie": [""] }, "pad": 8000 }, "allow": true, "code": "unknown_allowed" },
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test", "headers": { "Cookie": [""] }, "pad": 8000 }, "allow": false, "code": "budget_spent" }
+      ] },
+    { "name": "budget: a header that is not standard is counted, name and value", "policy": "open",
+      "why": "X-Notes costs 7 + 100 and the slash 1, so 108 each, and the 76th would take the domain past 8192",
+      "steps": [
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test", "headers": { "X-Notes": [""] }, "pad": 100 },
+          "times": 100, "passes": 75, "code": "budget_spent" }
+      ] },
+    { "name": "budget: a standard header with a value made up for each request is counted", "policy": "open",
+      "why": "a User-Agent is standard, but each of these is new, so each is charged. 'a-N-' and 100 more is 103 + the digits of N, and the slash: 10 of 105, then 106 each, and the 77th is the last that fits",
+      "steps": [
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test", "headers": { "User-Agent": ["a-{N}-"] }, "pad": 100 },
+          "times": 200, "passes": 77, "code": "budget_spent" }
+      ] },
+    { "name": "budget: a standard header that repeats is free", "policy": "open",
+      "why": "a client sends the same User-Agent and Accept on every request. It is charged the first time",
+      "steps": [
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test", "headers": { "User-Agent": ["curl/8.5.0"], "Accept": ["*/*"], "Accept-Encoding": ["gzip"] } },
+          "times": 400, "allow": true, "code": "unknown_allowed" }
+      ] },
+    { "name": "budget: an enormous standard header is charged as it is new", "policy": "open",
+      "request": { "url": "/", "host": "evil.test", "sni": "evil.test", "headers": { "User-Agent": [""] }, "pad": 9000 },
+      "allow": false, "code": "budget_spent", "hint": true },
+    { "name": "budget: 50 requests at once cannot share the last of a domain's budget", "policy": "open",
+      "why": "50 POSTs with a 1000 byte body each cost 1001. 8 fit in 8192 and the other 42 do not, whatever order they come in",
+      "steps": [
+        { "request": { "method": "POST", "url": "/", "host": "evil.test", "sni": "evil.test", "body_size": 1000 },
+          "times": 50, "concurrent": true, "passes": 8, "code": "budget_spent" }
+      ] },
+    { "name": "budget: 50 requests at once cannot share the last of the total", "policy": "open",
+      "why": "50 domains of their own with 4000 bytes each cost 4001. 16 fit in 65536 and the rest do not",
+      "steps": [
+        { "request": { "method": "POST", "url": "/", "host": "d{N}.test", "sni": "d{N}.test", "body_size": 4000 },
+          "times": 50, "concurrent": true, "passes": 16, "code": "budget_spent" }
+      ] },
+    { "name": "budget: many domains together are held to the total", "policy": "open",
+      "why": "one at a time: the first 16 fit, and then every other domain is refused, even one that has never been used",
+      "steps": [
+        { "request": { "method": "POST", "url": "/", "host": "d{N}.test", "sni": "d{N}.test", "body_size": 4000 },
+          "times": 30, "passes": 16, "code": "budget_spent" },
+        { "request": { "url": "/", "host": "never-used.test", "sni": "never-used.test" }, "allow": true, "code": "unknown_allowed",
+          "why": "the total is 64016 of 65536, so a request of one byte still fits" },
+        { "request": { "method": "POST", "url": "/", "host": "never-used2.test", "sni": "never-used2.test", "body_size": 2000 }, "allow": false, "code": "budget_spent" }
+      ] },
+    { "name": "budget: a retry counts again", "policy": "open",
+      "why": "a request of 11 bytes sent three times against a domain budget of 25",
+      "state": { "budget": { "domain": 25, "total": 1000 } },
+      "steps": [
+        { "request": { "url": "/aaaaaaaaaa", "host": "evil.test", "sni": "evil.test" }, "times": 3, "passes": 2, "code": "budget_spent" }
+      ] },
+    { "name": "budget: a method that is not standard is counted", "policy": "open",
+      "state": { "budget": { "domain": 11, "total": 1000 } },
+      "steps": [
+        { "request": { "method": "GET", "url": "/", "host": "evil.test", "sni": "evil.test" }, "allow": true, "code": "unknown_allowed" },
+        { "request": { "method": "SECRETDATA", "url": "/", "host": "evil.test", "sni": "evil.test" }, "allow": false, "code": "budget_spent",
+          "why": "10 and the slash is 11, and 1 is already spent, so 12 does not fit in 11" }
+      ] },
+    { "name": "budget: a host in allow is never limited", "policy": "open",
+      "state": { "budget": { "domain": 5, "total": 5 } },
+      "steps": [
+        { "request": { "method": "POST", "url": "/", "host": "example.com", "sni": "example.com", "body_size": 1000 }, "times": 20, "allow": true, "code": "allowed" }
+      ] },
+    { "name": "budget: judge refuses with the budget first when it is spent", "policy": "judge",
+      "why": "the budget comes before the judge, so a request that does not fit is refused for the budget and never reaches the judge",
+      "steps": [
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test" }, "allow": false, "code": "judge_unavailable" },
+        { "request": { "url": "/", "url_pad": 9000, "host": "evil.test", "sni": "evil.test" }, "allow": false, "code": "budget_spent" }
+      ] },
+    { "name": "budget: unknown deny has no budget", "policy": "web",
+      "steps": [
+        { "request": { "url": "/", "host": "evil.test", "sni": "evil.test" }, "times": 5, "allow": false, "code": "not_allowed" }
+      ] }
+  ]
+}

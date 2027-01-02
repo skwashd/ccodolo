@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/BurntSushi/toml"
 
@@ -78,7 +79,11 @@ func (f *ProjectFile) Save() error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.WriteFile(f.Path, out, filePerm(f.Path)); err != nil {
+	target, err := writeTarget(f.Path)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFile(target, out, filePerm(target)); err != nil {
 		return fmt.Errorf("writing %s: %w", f.Path, err)
 	}
 	return nil
@@ -90,6 +95,31 @@ func encode(cfg *Config) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// writeTarget is the path that a write to path has to replace. A config file
+// that is a symbolic link, to a dotfiles repository for one, stays a link: the
+// write goes beside the file it points to, by rename, so the link is kept and the
+// target is updated whole. Links are followed to the end, a chain included, and a
+// relative link is read from the directory of the link. A link that leads to
+// nothing is followed too, and the file is made where it points, which is what
+// os.Create did before the write went by rename. It stops at 40 links.
+func writeTarget(path string) (string, error) {
+	for range 40 {
+		fi, err := os.Lstat(path)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			return path, nil
+		}
+		dest, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(filepath.Dir(path), dest)
+		}
+		path = dest
+	}
+	return "", fmt.Errorf("%s is a chain of more than 40 symbolic links", path)
 }
 
 // filePerm is the mode of the file at path, or 0644 when there is none.

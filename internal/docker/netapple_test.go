@@ -44,7 +44,7 @@ func TestAppleStartNetworkOrderAndArgv(t *testing.T) {
 		// The outside network is first: it gets the default route.
 		"run -d --rm --name ccodolosc-proxy-a1b2c3d4 --network " + appleOut + " --network " + appleIn +
 			" --label ccodolo.role=proxy --label ccodolo.session=a1b2c3d4 --cap-drop ALL --cap-add NET_BIND_SERVICE" +
-			" -v /home/u/.ccodolo/projects/p/sidecar/logs:/var/log/ccodolo docker.io/skwashd/ccodolo-proxy:v1 -log-dir /var/log/ccodolo",
+			" -v /home/u/.ccodolo/projects/p/sidecar/logs:/var/log/ccodolo docker.io/skwashd/ccodolo-proxy:v1 -log-dir /var/log/ccodolo -session a1b2c3d4",
 		"inspect ccodolosc-proxy-a1b2c3d4",
 		"inspect ccodolosc-proxy-a1b2c3d4",
 		"exec -i ccodolosc-proxy-a1b2c3d4 /usr/local/bin/ccodolo-proxy load",

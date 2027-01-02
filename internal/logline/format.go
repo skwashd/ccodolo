@@ -34,7 +34,10 @@ func (l Line) Describe() string {
 		if l.Secret != "" {
 			b.WriteString("  (" + l.Secret + ")")
 		}
-		if l.Inspected == InspectedPart {
+		switch {
+		case l.BodyUnreadable:
+			b.WriteString("  (body in a coding that is not read)")
+		case l.Inspected == InspectedPart:
 			b.WriteString("  (part)")
 		}
 		if n := l.Times(); n > 1 || l.Repeat {
@@ -43,6 +46,9 @@ func (l Line) Describe() string {
 				b.WriteString(" more")
 			}
 		}
+	case KindBudget:
+		b.WriteString("[budget] " + firstNonEmpty(l.Host, "all unknown hosts"))
+		fmt.Fprintf(&b, "  %d bytes counted, %d requests, %d refused", l.Counted, l.Requests, l.Rejected)
 	default:
 		b.WriteString("[" + firstNonEmpty(l.Kind, "event") + "]")
 		for _, s := range []string{l.Level, l.Host, l.Msg, l.Error} {

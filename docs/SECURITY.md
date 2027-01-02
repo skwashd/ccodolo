@@ -79,7 +79,9 @@ What it does not protect:
 - **A runtime socket.** A volume that mounts the Docker socket gives the agent a container with no limits. `[network]`
   refuses one that it knows, unless `allow_runtime_socket = true`, and a socket under a name it does not know is not found.
 - **A `tcp` entry is not inspected.** Only the listed host and port can be reached, and nothing sent there is read.
-- **A host in `allow` can receive anything.** The limit is where, not what.
+- **A host in `allow` can receive anything.** The limit is where, not what. A host that no rule names, with `unknown = "judge"` or `"allow"`,
+  has a budget on the text the agent writes (see [Budgets for Unknown Hosts](network.md#budgets-for-unknown-hosts)). The budget is a ceiling and not a detector, its
+  sizes are provisional, and it never applies to a host in `allow` or `tcp`.
 - **Apple's runtime is weaker.** A launch there stops until the checks have run on a Mac. When it works, the limit is
   weaker than Docker's: see [Apple's Runtime and `[network]`](#apples-runtime-and-network).
 - **Credentials you did not list.** A token in `passthrough_vars` or `[secrets]` is the real one, and the agent holds it. The proxy

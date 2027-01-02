@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -163,5 +164,98 @@ func TestSaveWritesByRenameAndKeepsTheMode(t *testing.T) {
 	// A path in a directory that is not there yet is made.
 	if err := Save(cfg, filepath.Join(t.TempDir(), "new", "ccodolo.toml")); err != nil {
 		t.Error(err)
+	}
+}
+
+// A config that is a symbolic link stays a link, and the file it points to is
+// the one that is updated, by Save and by ProjectFile.Save.
+func TestSavesWriteThroughSymbolicLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need privileges on Windows")
+	}
+	cfgOf := func(agent string) *Config { return &Config{Agent: agent} }
+	for _, shape := range []string{"absolute link", "relative link", "chain of two", "regular file"} {
+		for _, viaFile := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s via ProjectFile %v", shape, viaFile), func(t *testing.T) {
+				pp, other := t.TempDir(), t.TempDir()
+				path := ProjectConfigPath(pp)
+				real := filepath.Join(other, "dotfiles.toml")
+				if err := os.WriteFile(real, []byte(`agent = "claude"`), 0o640); err != nil {
+					t.Fatal(err)
+				}
+				switch shape {
+				case "absolute link":
+					must(t, os.Symlink(real, path))
+				case "relative link":
+					rel, _ := filepath.Rel(pp, real)
+					must(t, os.Symlink(rel, path))
+				case "chain of two":
+					mid := filepath.Join(other, "mid.toml")
+					must(t, os.Symlink(real, mid))
+					must(t, os.Symlink(mid, path))
+				default:
+					must(t, os.Remove(real))
+					real = path
+					must(t, os.WriteFile(path, []byte(`agent = "claude"`), 0o640))
+				}
+				if viaFile {
+					f, err := ReadProjectFile(pp)
+					must(t, err)
+					f.Config.Agent = "codex"
+					must(t, f.Save())
+				} else {
+					must(t, Save(cfgOf("codex"), path))
+				}
+				fi, err := os.Lstat(path)
+				must(t, err)
+				if isLink := fi.Mode()&os.ModeSymlink != 0; isLink != (shape != "regular file") {
+					t.Errorf("the link was replaced, or made: link = %v", isLink)
+				}
+				got, err := os.ReadFile(real)
+				must(t, err)
+				if !strings.Contains(string(got), `agent = "codex"`) {
+					t.Errorf("the target is stale: %s", got)
+				}
+				if st, _ := os.Stat(real); st.Mode().Perm() != 0o640 {
+					t.Errorf("mode %v", st.Mode().Perm())
+				}
+				if ents, _ := os.ReadDir(other); shape != "regular file" && len(ents) > 2 {
+					t.Errorf("a temporary file was left: %v", ents)
+				}
+			})
+		}
+	}
+}
+
+// A link that leads to nothing is followed, and the file is made where it points,
+// as os.Create did. A file that changed since it was read is still refused, through
+// a link as well.
+func TestDanglingLinkAndChangeCheckThroughALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need privileges on Windows")
+	}
+	pp, other := t.TempDir(), t.TempDir()
+	path := ProjectConfigPath(pp)
+	target := filepath.Join(other, "later.toml")
+	must(t, os.Symlink(target, path))
+	must(t, Save(&Config{Agent: "codex"}, path))
+	if fi, _ := os.Lstat(path); fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("the dangling link was replaced")
+	}
+	if got, err := os.ReadFile(target); err != nil || !strings.Contains(string(got), "codex") {
+		t.Errorf("the file was not made where the link points: %v %s", err, got)
+	}
+	f, err := ReadProjectFile(pp)
+	must(t, err)
+	must(t, os.WriteFile(target, []byte("agent = \"claude\"\n# edited\n"), 0o600))
+	if err := f.Save(); !errors.Is(err, ErrChangedSinceRead) {
+		t.Errorf("a change through a link was not seen: %v", err)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

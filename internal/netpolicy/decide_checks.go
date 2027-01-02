@@ -191,6 +191,11 @@ func checkUnknown(c *Call) *Decision {
 		// Only the web ports. Another port needs an entry in allow that
 		// names it, whatever unknown is.
 		if c.Port == 443 || c.Port == 80 {
+			// The budget is the only limit on what such a host receives, so it
+			// is taken here, before the request is let through.
+			if d := checkBudget(c); d != nil {
+				return d
+			}
 			return &Decision{Allow: true, Code: CodeUnknownAllowed, NotFullyChecked: c.Truncated}
 		}
 		return &Decision{Code: CodePort, Hint: true}
@@ -199,10 +204,6 @@ func checkUnknown(c *Call) *Decision {
 	}
 	return &Decision{Code: CodeNotAllowed, Hint: true}
 }
-
-// checkBudget is where task 17 limits what the agent can send to a host that no
-// rule names. It comes after unknown. It does nothing yet.
-func checkBudget(*Call) *Decision { return nil }
 
 // checkJudge is where task 18 asks the judge about a host that no rule names.
 // Until it exists, "judge" refuses every such host with its own code, and

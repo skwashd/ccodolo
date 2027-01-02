@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -162,7 +163,7 @@ func TestEnsureSidecarDirsMakesASessionDirectoryAndPrunes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(logs, "notes.txt"), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := ensureSidecarDirs(project, "0a1b2c3d")
+	dir, err := ensureSidecarDirs(project, "0a1b2c3d", map[string]bool{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,5 +189,82 @@ func TestEnsureSidecarDirsMakesASessionDirectoryAndPrunes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(logs, "00000001")); err == nil {
 		t.Error("the oldest session was kept")
+	}
+}
+
+// The launch asks which sidecars run, and gives the ids to the prune: the oldest of
+// 31 sessions keeps its directory when its sidecar is running.
+func TestLaunchKeepsTheLogOfARunningSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	project := filepath.Join(home, ".ccodolo", "projects", "p")
+	logs := filepath.Join(docker.SidecarDir(project), "logs")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 31 {
+		d := filepath.Join(logs, fmt.Sprintf("%08x", i+1))
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mt := base.Add(time.Duration(i) * time.Hour)
+		_ = os.Chtimes(d, mt, mt)
+	}
+	old := gitBackend
+	t.Cleanup(func() { gitBackend = old })
+	gitBackend = func(rt docker.Runtime) docker.Backend {
+		return docker.Backend{Runtime: rt, Run: func(_ context.Context, inv docker.Invocation) ([]byte, error) {
+			if strings.Contains(strings.Join(inv.Args, " "), "role=proxy") {
+				return []byte("ccodolosc-proxy-00000001\tp\n"), nil
+			}
+			return nil, nil
+		}}
+	}
+	running := runningSessionIDs(context.Background(), docker.RuntimeDocker)
+	if !running["00000001"] {
+		t.Fatalf("running = %v", running)
+	}
+	if _, err := ensureSidecarDirs(project, "0a1b2c3d", running); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(logs, "00000001")); err != nil {
+		t.Error("the directory of a running session was removed")
+	}
+	if _, err := os.Stat(filepath.Join(logs, "00000002")); err == nil {
+		t.Error("the next oldest, which does not run, was kept")
+	}
+	// When the runtime cannot be asked nothing is removed.
+	gitBackend = func(rt docker.Runtime) docker.Backend {
+		return docker.Backend{Runtime: rt, Run: func(context.Context, docker.Invocation) ([]byte, error) { return nil, errors.New("down") }}
+	}
+	if r := runningSessionIDs(context.Background(), docker.RuntimeDocker); r != nil {
+		t.Fatalf("running = %v", r)
+	}
+	if _, err := ensureSidecarDirs(project, "0b1b2c3d", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(logs, "00000003")); err != nil {
+		t.Error("a directory was removed with nobody to ask")
+	}
+}
+
+// A running proxy with the project label and no directory is the project's, and is
+// reloaded. A proxy of another project that has a directory in this one's logs is
+// not. A proxy with no label falls back to the directory.
+func TestNetFindsSessionsByLabelWithTheDirectoryAsFallback(t *testing.T) {
+	f := setupNetCmd(t, netCmdGlobal, netProjectToml)
+	f.session("0a0a0a0a", true) // no label: found by its directory
+	f.session("1b1b1b1b", true)
+	f.running["1b1b1b1b"].project = "triage"
+	if err := os.RemoveAll(filepath.Join(docker.SidecarDir(f.projectPath), "logs", "1b1b1b1b")); err != nil { // labelled, no directory
+		t.Fatal(err)
+	}
+	f.session("2c2c2c2c", true) // labelled for another project, with a directory here
+	f.running["2c2c2c2c"].project = "elsewhere"
+	out, err := change(f, "api.example.com", false)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(f.reloads["0a0a0a0a"]) != 1 || len(f.reloads["1b1b1b1b"]) != 1 || len(f.reloads["2c2c2c2c"]) != 0 {
+		t.Errorf("reloads: %v", f.reloads)
 	}
 }

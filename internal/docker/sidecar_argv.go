@@ -47,8 +47,11 @@ type SidecarTmpfs struct {
 // SidecarSpec describes one sidecar container. The same struct starts the
 // git gateway, and the proxy and holder later.
 type SidecarSpec struct {
-	Role    string
-	ID      string
+	Role string
+	ID   string
+	// Project is the project's name, set as the label ccodolo.project, so that
+	// `ccodolo net` finds the sessions of a project by label. Empty adds none.
+	Project string
 	Image   string
 	Network string
 	// Args follow the image name. The image's entrypoint comes first.
@@ -140,6 +143,9 @@ func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
 		args = append(args, "--ip", spec.IP)
 	}
 	args = append(args, sidecarLabels(spec.Role, spec.ID)...)
+	if spec.Project != "" {
+		args = append(args, "--label", LabelProject+"="+spec.Project)
+	}
 	args = append(args, hardeningArgs(rt)...)
 	for _, c := range spec.CapAdd {
 		args = append(args, "--cap-add", c)

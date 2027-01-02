@@ -140,20 +140,23 @@ func (f *Front) handle(c net.Conn) {
 			return
 		}
 		_ = c.SetReadDeadline(time.Time{})
-		if _, err := up.Write(b[:]); err != nil {
-			return
-		}
-		atomic.AddInt64(&f.stats.BytesIn, 1)
+		first := b[:]
 		if f.Conns != nil {
+			// What the agent has sent is held back until the connection is in the
+			// set, so that a reload that sweeps the set sees every connection
+			// that could have a request decided: the first request needs the
+			// handshake, and the handshake needs these bytes.
 			var ok bool
-			if host, ok = f.readHello(c, up, b[0]); !ok {
+			if first, host, ok = f.readHello(c, b[0]); !ok {
 				return
 			}
+			forget := f.Conns.add(host, f.Port, func() { _ = c.Close(); _ = up.Close() })
+			defer forget()
 		}
-	}
-	if f.Conns != nil {
-		forget := f.Conns.add(host, f.Port, func() { _ = c.Close(); _ = up.Close() })
-		defer forget()
+		if _, err := up.Write(first); err != nil {
+			return
+		}
+		atomic.AddInt64(&f.stats.BytesIn, int64(len(first)))
 	}
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -162,39 +165,31 @@ func (f *Front) handle(c net.Conn) {
 	wg.Wait()
 }
 
-// readHello reads the rest of a TLS record that starts a handshake, passes it
-// to up, and returns the server name in it. A first byte that does not start a
-// handshake, a record that is too long and a name that cannot be read give "",
-// and the connection goes on. ok is false when a read or a write failed, and
-// the connection ends.
-func (f *Front) readHello(c, up net.Conn, first byte) (host string, ok bool) {
+// readHello reads the rest of a TLS record that starts a handshake, and returns
+// what has been read, to pass on, and the server name in it. A first byte that
+// does not start a handshake, a record that is too long and a name that cannot be
+// read give "", and the connection goes on. ok is false when a read failed, and the
+// connection ends.
+func (f *Front) readHello(c net.Conn, first byte) (sent []byte, host string, ok bool) {
 	if first != 0x16 {
-		return "", true
+		return []byte{first}, "", true
 	}
 	_ = c.SetReadDeadline(time.Now().Add(f.FirstByte))
 	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
 	rec := make([]byte, 5, 5+maxHelloRecord)
 	rec[0] = first
 	if _, err := io.ReadFull(c, rec[1:]); err != nil {
-		return "", false
+		return nil, "", false
 	}
 	n := int(rec[3])<<8 | int(rec[4])
 	if n > maxHelloRecord {
-		if _, err := up.Write(rec[1:]); err != nil {
-			return "", false
-		}
-		atomic.AddInt64(&f.stats.BytesIn, 4)
-		return "", true
+		return rec, "", true
 	}
 	rec = rec[:5+n]
 	if _, err := io.ReadFull(c, rec[5:]); err != nil {
-		return "", false
+		return nil, "", false
 	}
-	if _, err := up.Write(rec[1:]); err != nil {
-		return "", false
-	}
-	atomic.AddInt64(&f.stats.BytesIn, int64(len(rec)-1))
-	return serverName(rec), true
+	return rec, serverName(rec), true
 }
 
 // copyHalf copies src to dst and then closes the write side of dst.

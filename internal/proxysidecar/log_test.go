@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,5 +183,75 @@ func TestLogRedactsEveryFormOfASecret(t *testing.T) {
 	l.Close()
 	if strings.Contains(out.String(), "sk-live") || strings.Contains(out.String(), "0123456789abcdef") {
 		t.Errorf("a secret with an escape code in it got through: %s", out.String())
+	}
+}
+
+// Connections are added in a loop while sweeps run. After each sweep, no
+// connection that was in the set when it started is still open to the denied
+// host: a connection added during the sweep waits for it, and one added after
+// it is decided by the new policy.
+func TestConnSetSweepMissesNoConnection(t *testing.T) {
+	for run := range 20 {
+		var s ConnSet
+		var closedMu sync.Mutex
+		closed := map[int]bool{}
+		var next atomic.Int64
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					id := int(next.Add(1))
+					host := "denied.test"
+					if id%3 == 0 {
+						host = "kept.test"
+					}
+					s.add(host, id, func() { closedMu.Lock(); closed[id] = true; closedMu.Unlock() })
+				}
+			}()
+		}
+		var allowDenied atomic.Bool
+		allowDenied.Store(true)
+		for range 30 {
+			allowDenied.Store(true)
+			before := func(hp HostPort) bool { return true }
+			after := func(hp HostPort) bool { return hp.Host != "denied.test" }
+			s.Sweep(before, func() {}, after)
+			// Whatever the sweep saw, and that is still in the set, was closed if it was denied.
+			s.mu.Lock()
+			for tc := range s.m {
+				closedMu.Lock()
+				ok := closed[tc.port]
+				closedMu.Unlock()
+				if tc.host == "denied.test" && tc.gen < s.gen && !ok {
+					t.Errorf("run %d: a connection to the denied host that was in the set before the sweep is open", run)
+				}
+			}
+			s.mu.Unlock()
+		}
+		close(stop)
+		wg.Wait()
+	}
+}
+
+// Sweep reports what it closed and what it could not match.
+func TestConnSetSweepReports(t *testing.T) {
+	var s ConnSet
+	var closed []string
+	s.add("a.test", 443, func() { closed = append(closed, "a1") })
+	s.add("a.test", 443, func() { closed = append(closed, "a2") })
+	s.add("b.test", 443, func() { closed = append(closed, "b") })
+	s.add("", 443, func() { closed = append(closed, "unknown") })
+	swapped := false
+	got, unmatched := s.Sweep(func(HostPort) bool { return !swapped }, func() { swapped = true }, func(hp HostPort) bool { return hp.Host == "b.test" })
+	if got[HostPort{"a.test", 443}] != 2 || len(got) != 1 || unmatched != 1 || len(closed) != 2 {
+		t.Errorf("closed %v, unmatched %d, calls %v", got, unmatched, closed)
 	}
 }

@@ -62,8 +62,12 @@ type netCmdFixture struct {
 type fakeProxy struct {
 	digest, agent string
 	failReload    string
-	reply         *proxywire.ConnectionsReport
-	noReport      bool
+	failStatus    string
+	// project is the label ccodolo.project of the proxy: empty for one that was
+	// started before the label.
+	project  string
+	reply    *proxywire.ConnectionsReport
+	noReport bool
 }
 
 func setupNetCmd(t *testing.T, global, project string) *netCmdFixture {
@@ -143,11 +147,11 @@ func (f *netCmdFixture) run(_ context.Context, inv docker.Invocation) ([]byte, e
 			return nil, f.psError
 		}
 		var names []string
-		for id := range f.running {
-			names = append(names, "ccodolosc-proxy-"+id)
+		for id, px := range f.running {
+			names = append(names, "ccodolosc-proxy-"+id+"\t"+px.project)
 		}
 		for _, id := range f.others {
-			names = append(names, "ccodolosc-proxy-"+id)
+			names = append(names, "ccodolosc-proxy-"+id+"\tother")
 		}
 		slices.Sort(names)
 		return []byte(strings.Join(names, "\n") + "\n"), nil
@@ -166,6 +170,9 @@ func (f *netCmdFixture) run(_ context.Context, inv docker.Invocation) ([]byte, e
 		switch a[len(a)-1] {
 		case "status":
 			f.statuses++
+			if px.failStatus != "" {
+				return nil, &docker.CLIError{What: "exec", Err: errors.New("exit status 1"), Stderr: "ccodolo-proxy: " + px.failStatus}
+			}
 			return []byte(fmt.Sprintf(`{"version":1,"policy":%q,"agent":%q}`, px.digest, px.agent)), nil
 		case "reload":
 			if px.failReload != "" {
@@ -729,5 +736,61 @@ func TestNetCompletion(t *testing.T) {
 	// allow has no file names to offer.
 	if got := run("net", "allow", "--project", "triage", ""); !strings.Contains(got, ":4") {
 		t.Errorf("net allow offers files: %s", got)
+	}
+}
+
+// A session whose status cannot be read is not reloaded: its agent is not known,
+// and the rules for the wrong agent must not be sent.
+func TestNetDoesNotReloadASessionWhoseStatusFails(t *testing.T) {
+	f := setupNetCmd(t, netCmdGlobal, netProjectToml)
+	f.session("0a0a0a0a", true)
+	f.session("1b1b1b1b", true)
+	f.running["0a0a0a0a"].failStatus = "the control socket gave no usable reply"
+	out, err := change(f, "api.example.com", false)
+	if err == nil || !strings.Contains(err.Error(), "1 of 2 sessions were not reloaded: 0a0a0a0a") {
+		t.Fatalf("got %v\n%s", err, out)
+	}
+	if len(f.reloads["0a0a0a0a"]) != 0 || len(f.reloads["1b1b1b1b"]) != 1 {
+		t.Errorf("reloads: %v", f.reloads)
+	}
+	if !strings.Contains(out, "Session 0a0a0a0a was not reloaded: its proxy did not say which agent it is for") {
+		t.Errorf("%s", out)
+	}
+}
+
+// A session that is still starting is said to be, and is skipped.
+func TestNetSaysASessionIsStillStarting(t *testing.T) {
+	f := setupNetCmd(t, netCmdGlobal, netProjectToml)
+	f.session("0a0a0a0a", true)
+	f.running["0a0a0a0a"].failStatus = proxywire.NotLoadedMessage
+	out, err := change(f, "api.example.com", false)
+	if err == nil || !strings.Contains(out, "Session 0a0a0a0a is still starting") || len(f.reloads) != 0 {
+		t.Fatalf("got %v\n%s", err, out)
+	}
+	var st bytes.Buffer
+	if err := runNetStatus(context.Background(), &st, "triage"); err != nil || !strings.Contains(st.String(), "Session 0a0a0a0a: still starting") {
+		t.Errorf("status: %v\n%s", err, st.String())
+	}
+}
+
+// A link in the place of a log is not followed, and net log says so once.
+func TestNetLogDoesNotFollowALinkInPlaceOfTheLog(t *testing.T) {
+	f := setupNetCmd(t, netCmdGlobal, netProjectToml)
+	f.session("0a0a0a0a", true)
+	dir := filepath.Join(docker.SidecarDir(f.projectPath), "logs", "0a0a0a0a")
+	secret := filepath.Join(t.TempDir(), "other.txt")
+	if err := os.WriteFile(secret, []byte(logLine("2026-12-27T11:00:00Z", "linked.example.com", "not_allowed", "")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, logline.ProxyFile)); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	var out bytes.Buffer
+	if err := runNetLog(context.Background(), &out, "triage", false, false); err != nil {
+		t.Fatal(err)
+	}
+	// Session.Files skips a link, so there is nothing to read, and nothing from the target.
+	if strings.Contains(out.String(), "linked.example.com") {
+		t.Errorf("the link was followed:\n%s", out.String())
 	}
 }

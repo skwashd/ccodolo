@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,7 +320,7 @@ func TestPruneKeepsTheNewestSessions(t *testing.T) {
 	outside := t.TempDir()
 	_ = os.WriteFile(filepath.Join(outside, "keep"), []byte("x"), 0o600)
 	_ = os.Symlink(outside, filepath.Join(dir, "ffffffff"))
-	removed, err := Prune(dir, KeepSessions)
+	removed, err := Prune(dir, KeepSessions, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,5 +401,116 @@ func TestOpenFileIsReadableWhateverTheUmask(t *testing.T) {
 	fi, _ = os.Stat(filepath.Join(dir, ProxyFile))
 	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
 		t.Errorf("mode after reopen = %v", fi.Mode().Perm())
+	}
+}
+
+func TestBudgetLineDescribesNumbersAndADomain(t *testing.T) {
+	l := Line{Kind: KindBudget, Host: "evil\x1b[31m.test", Counted: 120, Requests: 4, Rejected: 1}
+	want := "[budget] evil.test  120 bytes counted, 4 requests, 1 refused"
+	if got := l.Describe(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if l.IsRequest() || l.Refused() {
+		t.Fatal("a budget line is not a request or a refusal")
+	}
+	if got := (Line{Kind: KindBudget, Msg: "total", Counted: 1}).Describe(); !strings.Contains(got, "all unknown hosts") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Two refusals that differ in any field that is not in joinIgnored are two
+// lines, and two that differ only in an ignored field are one line with a count.
+// The test reads the fields of Line by reflection, so a field that is added has to
+// be placed in joinIgnored or left in the key on purpose: the list below says
+// which, and the test fails for a field that is on neither list.
+func TestJoinKeyClassifiesEveryField(t *testing.T) {
+	inKey := []string{"Kind", "Inspected", "Action", "Host", "Port", "Method", "Path", "Decision", "Code", "Reason", "Rule", "Secret", "Entry", "Repository", "Key", "SignKind", "PayloadSHA256", "Subject", "Msg", "Level", "Error", "Status", "BodyUnreadable", "Counted", "Requests", "Rejected"}
+	ty := reflect.TypeOf(Line{})
+	for i := range ty.NumField() {
+		name := ty.Field(i).Name
+		if !joinIgnored[name] && !slices.Contains(inKey, name) {
+			t.Errorf("Line.%s is on neither list: say whether two refusals that differ in it are one line", name)
+		}
+		if joinIgnored[name] && slices.Contains(inKey, name) {
+			t.Errorf("Line.%s is on both lists", name)
+		}
+	}
+	base := refusal("example.com", "/a")
+	for i := range ty.NumField() {
+		f := ty.Field(i)
+		other := base
+		v := reflect.ValueOf(&other).Elem().Field(i)
+		switch v.Kind() {
+		case reflect.String:
+			v.SetString(v.String() + "-other")
+		case reflect.Int, reflect.Int64:
+			v.SetInt(v.Int() + 1)
+		case reflect.Float64:
+			v.SetFloat(v.Float() + 1)
+		case reflect.Bool:
+			v.SetBool(!v.Bool())
+		default:
+			t.Fatalf("Line.%s has a kind the test does not set", f.Name)
+		}
+		joined := joinKey(base) == joinKey(other)
+		if joinIgnored[f.Name] != joined {
+			t.Errorf("a difference in Line.%s: joined = %v, but ignored = %v", f.Name, joined, joinIgnored[f.Name])
+		}
+	}
+	// And through the writer: a refused push to two repositories is two lines.
+	w, buf, _ := newTestWriter(Options{})
+	for _, repo := range []string{"org/a", "org/b", "org/a"} {
+		l := Line{Kind: KindDecision, Action: ActionGitPush, Host: "github.com", Repository: repo, Decision: DecisionRefused, Reason: "not listed"}
+		w.Write(l)
+	}
+	w.Close()
+	ls := lines(t, buf)
+	if len(ls) != 3 || ls[0].Repository != "org/a" || ls[1].Repository != "org/b" || !ls[2].Repeat || ls[2].Repository != "org/a" {
+		t.Errorf("%+v", ls)
+	}
+}
+
+// A session whose sidecar runs keeps its directory, however old its file is.
+func TestPruneNeverRemovesARunningSession(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 31 {
+		d := filepath.Join(dir, fmt.Sprintf("%08x", i+1))
+		must(t, os.Mkdir(d, 0o700))
+		mt := base.Add(time.Duration(i) * time.Hour)
+		_ = os.Chtimes(d, mt, mt)
+	}
+	removed, err := Prune(dir, KeepSessions, map[string]bool{"00000001": true})
+	must(t, err)
+	if len(removed) != 0 {
+		t.Errorf("removed %v, but the only one over the limit is running", removed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "00000001")); err != nil {
+		t.Error("the running session's directory is gone")
+	}
+	// Not running, it goes.
+	removed, _ = Prune(dir, KeepSessions, map[string]bool{})
+	if len(removed) != 1 || removed[0] != "00000001" {
+		t.Errorf("removed %v", removed)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A line for a body that could not be read says so, and not only that it was
+// read in part.
+func TestDescribeSaysABodyWasNotRead(t *testing.T) {
+	l := Line{Kind: KindDecision, Action: ActionHTTP, Method: "POST", Host: "a.example.com", Port: 443, Decision: DecisionAllowed, Code: "allowed", Inspected: InspectedPart, BodyUnreadable: true}
+	if got := l.Describe(); !strings.Contains(got, "(body in a coding that is not read)") || strings.Contains(got, "(part)") {
+		t.Errorf("%s", got)
+	}
+	l.BodyUnreadable = false
+	if got := l.Describe(); !strings.Contains(got, "(part)") {
+		t.Errorf("%s", got)
 	}
 }

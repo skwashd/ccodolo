@@ -59,6 +59,12 @@ type envelope struct {
 	Error string          `json:"error,omitempty"`
 }
 
+// ErrNotTheLoad is what a handler returns, wrapped or not, for a document that
+// is not the first one that it waits for: a status query, or a reload that
+// arrives before the settings. The client gets the error, the document does not
+// use up the one chance to load, and the sidecar goes on waiting.
+var ErrNotTheLoad = errors.New("not the settings document")
+
 // Handler checks and applies one document. The reply is encoded as JSON for
 // the client. An error is sent to the client as text, so it must not hold a
 // secret. It also ends Serve.
@@ -159,7 +165,10 @@ func serveOne(conn net.Conn, handle, reload Handler, loaded bool) (used bool, er
 	} else {
 		used = true
 		reply, herr := handle(doc)
-		if herr != nil {
+		if errors.Is(herr, ErrNotTheLoad) {
+			used = false
+			env = envelope{Error: herr.Error()}
+		} else if herr != nil {
 			err = herr
 			env = envelope{Error: herr.Error()}
 		} else if raw, merr := json.Marshal(reply); merr != nil {

@@ -89,8 +89,10 @@ func Sessions(logsDir string) ([]Session, error) {
 // Prune removes the directories of all but the keep newest sessions in
 // logsDir, and returns their ids. The launch calls it: a sidecar writes only to
 // its own session's directory, so it needs no right to delete anything else.
-// Only a directory with a session id for a name is removed, and never a link.
-func Prune(logsDir string, keep int) ([]string, error) {
+// Only a directory with a session id for a name is removed, and never a link. A
+// session in running is never removed: it is ranked by when its file last
+// changed, which is old for a session that has been quiet.
+func Prune(logsDir string, keep int, running map[string]bool) ([]string, error) {
 	all, err := Sessions(logsDir)
 	if err != nil || len(all) <= keep {
 		return nil, err
@@ -98,6 +100,9 @@ func Prune(logsDir string, keep int) ([]string, error) {
 	var removed []string
 	var errs []error
 	for _, s := range all[keep:] {
+		if running[s.ID] {
+			continue // a session that runs keeps its log, however old the file
+		}
 		if err := os.RemoveAll(s.Dir); err != nil {
 			errs = append(errs, err)
 			continue
@@ -107,19 +112,24 @@ func Prune(logsDir string, keep int) ([]string, error) {
 	return removed, errors.Join(errs...)
 }
 
+// MaxFileRead is the most that ReadFile reads of one file. The writer stops at 50
+// MB, so more than this is a file that someone else wrote.
+const MaxFileRead = 64 << 20
+
 // ReadFile reads the lines of one log file. A line that is not a line of the
 // log is skipped, and every text field is cleaned. session is filled in on a
 // line that has none, from the name of the directory, because a sidecar that
-// was not told its session leaves it empty.
+// was not told its session leaves it empty. The file is opened with OpenRegular:
+// a link, a FIFO or a device is refused, and a line with no end is dropped.
 func ReadFile(path, session string) ([]Line, error) {
-	f, err := os.Open(path)
+	f, err := OpenRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	var out []Line
 	fo := &Follower{session: session}
-	if _, err := fo.read(f, func(l Line) { out = append(out, l) }); err != nil {
+	if _, err := fo.read(io.LimitReader(f, MaxFileRead), func(l Line) { out = append(out, l) }); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -127,10 +137,19 @@ func ReadFile(path, session string) ([]Line, error) {
 
 // Follower reads the lines that a file gains, from where it left off.
 type Follower struct {
-	Path    string
-	session string
-	off     int64
-	partial []byte
+	Path string
+	// Limit is the most that one call of Next reads. Zero is no limit. A
+	// reader that runs often, such as the dashboard, sets it, and catches up over
+	// several calls.
+	Limit int64
+	// LongLines counts the lines that were over MaxLineBytes and were dropped.
+	// A line with no end is dropped as it is read, never held whole.
+	LongLines int
+
+	session  string
+	off      int64
+	partial  []byte
+	skipping bool // in the middle of a line that is being dropped
 }
 
 // NewFollower follows path from its start. session is as in ReadFile.
@@ -138,9 +157,10 @@ func NewFollower(path, session string) *Follower { return &Follower{Path: path, 
 
 // Next returns the lines that were added since the last call. A file that is
 // not there yet is no lines. A file that is shorter than before was replaced,
-// and is read from its start.
+// and is read from its start. A file that is not a regular file, or is a link, is
+// an error, and is never read.
 func (f *Follower) Next() ([]Line, error) {
-	fh, err := os.Open(f.Path)
+	fh, err := OpenRegular(f.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -149,56 +169,72 @@ func (f *Follower) Next() ([]Line, error) {
 	}
 	defer func() { _ = fh.Close() }()
 	if fi, err := fh.Stat(); err == nil && fi.Size() < f.off {
-		f.off, f.partial = 0, nil
+		f.off, f.partial, f.skipping = 0, nil, false
 	}
 	if _, err := fh.Seek(f.off, io.SeekStart); err != nil {
 		return nil, err
 	}
+	var r io.Reader = fh
+	if f.Limit > 0 {
+		r = io.LimitReader(fh, f.Limit)
+	}
 	var out []Line
-	n, err := f.read(fh, func(l Line) { out = append(out, l) })
+	n, err := f.read(r, func(l Line) { out = append(out, l) })
 	f.off += n
 	return out, err
 }
 
 // read takes lines from r, and returns how many bytes it used. A last line
 // with no newline is not used: the sidecar may be part way through writing it,
-// and the next read starts at its beginning.
+// and the next read starts at its beginning. A line over MaxLineBytes is dropped
+// as it goes by, so that a line with no end cannot make the reader grow: what
+// has gone by is used up, and the rest is dropped as it comes, up to its newline.
 func (f *Follower) read(r io.Reader, emit func(Line)) (int64, error) {
 	var n int64
 	br := bufio.NewReaderSize(r, 64<<10)
-	var long bool       // the line being read is over the limit, and is skipped
-	var lineBytes int64 // what the unfinished line has used so far
+	var lineBytes int64 // what the unfinished line has used so far, if it is kept
 	f.partial = f.partial[:0]
 	for {
 		chunk, err := br.ReadSlice('\n')
 		switch {
 		case errors.Is(err, bufio.ErrBufferFull):
+			if f.skipping {
+				n += int64(len(chunk))
+				continue
+			}
 			lineBytes += int64(len(chunk))
-			if !long {
-				f.partial = append(f.partial, chunk...)
-				if len(f.partial) > MaxLineBytes {
-					long, f.partial = true, f.partial[:0]
-				}
+			f.partial = append(f.partial, chunk...)
+			if len(f.partial) > MaxLineBytes {
+				f.skipping, f.partial = true, f.partial[:0]
+				f.LongLines++
+				n, lineBytes = n+lineBytes, 0
 			}
 			continue
 		case errors.Is(err, io.EOF):
-			// Not a whole line, so none of it is used.
+			if f.skipping {
+				n += int64(len(chunk)) // still part of the long line
+			}
+			// Otherwise not a whole line, so none of it is used.
 			f.partial = f.partial[:0]
 			return n, nil
 		case err != nil:
 			return n, err
 		}
-		n += lineBytes + int64(len(chunk))
-		if !long {
-			f.partial = append(f.partial, chunk...)
-			if l, ok := Parse(bytes.TrimSpace(f.partial)); ok {
-				if l.Session == "" {
-					l.Session = f.session
-				}
-				emit(l)
-			}
+		if f.skipping {
+			n += int64(len(chunk))
+			f.skipping = false
+			f.partial = f.partial[:0]
+			continue
 		}
-		long, lineBytes = false, 0
+		n += lineBytes + int64(len(chunk))
+		f.partial = append(f.partial, chunk...)
+		if l, ok := Parse(bytes.TrimSpace(f.partial)); ok {
+			if l.Session == "" {
+				l.Session = f.session
+			}
+			emit(l)
+		}
+		lineBytes = 0
 		f.partial = f.partial[:0]
 	}
 }

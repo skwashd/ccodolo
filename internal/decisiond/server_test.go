@@ -392,3 +392,32 @@ func TestAReviewThatHangsOrPanicsIsARefusal(t *testing.T) {
 		})
 	}
 }
+
+// The budget is made by the server when the config has none, it is the same one
+// after a swap of the policy, and the probe for open connections does not take
+// from it.
+func TestBudgetSurvivesASwapAndAProbeTakesNothing(t *testing.T) {
+	b := netpolicy.NewBudget(netpolicy.BudgetLimits{Domain: 50, Total: 1000}, time.Time{})
+	s, c := start(t, Config{Policy: policy(t, netpolicy.Input{Unknown: "allow"}), Project: "p", Budget: b}, nil)
+	if s.Budget() != b {
+		t.Fatal("the server does not use the budget it was given")
+	}
+	if out := call(t, c, httpsReq("other.test", "POST", "/", make([]byte, 40))); out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE {
+		t.Fatalf("a request that fits: %v", out)
+	}
+	for range 5 {
+		if !s.Allows("other.test", 443) {
+			t.Fatal("the probe was refused")
+		}
+	}
+	if got := b.Snapshot().Total; got != 41 {
+		t.Fatalf("the budget holds %d bytes, want 41: a probe took from it", got)
+	}
+	s.SetPolicy(policy(t, netpolicy.Input{Unknown: "allow", Deny: []string{"zzz.example.com"}}))
+	requireRefusal(t, call(t, c, httpsReq("other.test", "POST", "/", make([]byte, 40))), netpolicy.CodeBudget)
+
+	n, err := New(Config{Policy: policy(t, netpolicy.Input{Unknown: "deny"})})
+	if err != nil || n.Budget() == nil {
+		t.Fatalf("a server with no budget in its config has none: %v", err)
+	}
+}

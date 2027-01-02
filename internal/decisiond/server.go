@@ -47,6 +47,10 @@ type Config struct {
 	Secrets *netpolicy.SecretSet
 	// DeferConnect is netpolicy.State.DeferConnect.
 	DeferConnect bool
+	// Budget is netpolicy.State.Budget. Nil makes one with the default limits, so
+	// a session always has a budget. It is the same for every policy that a reload
+	// sets, which is how a reload keeps the counts.
+	Budget *netpolicy.Budget
 	// Timeout is how long a decision may take. Zero means AnswerTimeout.
 	Timeout time.Duration
 	// Review is called with each decision that allows a request, and may turn it
@@ -72,6 +76,7 @@ type Server struct {
 	project      string
 	deferConnect bool
 	secrets      *netpolicy.SecretSet
+	budget       *netpolicy.Budget
 	timeout      time.Duration
 	review       func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision
 	observe      func(Observation)
@@ -92,6 +97,7 @@ func New(cfg Config) (*Server, error) {
 		project:      cfg.Project,
 		deferConnect: cfg.DeferConnect,
 		secrets:      cfg.Secrets,
+		budget:       cfg.Budget,
 		timeout:      cfg.Timeout,
 		review:       cfg.Review,
 		observe:      cfg.Observe,
@@ -99,6 +105,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if s.timeout <= 0 {
 		s.timeout = AnswerTimeout
+	}
+	if s.budget == nil {
+		s.budget = netpolicy.NewBudget(netpolicy.DefaultBudgetLimits(), time.Now())
 	}
 	s.SetPolicy(cfg.Policy)
 	return s, nil
@@ -118,8 +127,13 @@ func (s *Server) SetPolicy(p *netpolicy.Policy) {
 		BodyLimit:    MaxRequestBodyBytes,
 		DeferConnect: s.deferConnect,
 		Secrets:      s.secrets,
+		Budget:       s.budget,
 	})
 }
+
+// Budget returns the budget of the session, for the proxy to tell about a
+// reload and to write to the log.
+func (s *Server) Budget() *netpolicy.Budget { return s.budget }
 
 // Register adds the service to a gRPC server.
 func (s *Server) Register(g grpc.ServiceRegistrar) {
@@ -306,7 +320,10 @@ func (s *Server) Allows(host string, port int) bool {
 	if port != 443 {
 		hostHeader = net.JoinHostPort(host, strconv.Itoa(port))
 	}
-	return s.decide(netpolicy.Request{Method: "GET", URL: "/", Host: hostHeader, SNI: host}, st).Allow
+	// A probe takes nothing from the budget: it is not a request of the agent.
+	probe := *st
+	probe.Budget = nil
+	return s.decide(netpolicy.Request{Method: "GET", URL: "/", Host: hostHeader, SNI: host}, &probe).Allow
 }
 
 // Policy returns the policy that is loaded now.

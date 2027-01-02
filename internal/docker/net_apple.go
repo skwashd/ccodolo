@@ -314,9 +314,9 @@ func (b Backend) startNetworkApple(ctx context.Context, spec NetSessionSpec) (*N
 	// 2. The proxy. It is on the outside network first, which gets its default route
 	// and the published ports, and on the agent's network from the start.
 	proxySpec := SidecarSpec{
-		Role: RoleProxy, ID: spec.ID, Image: spec.ProxyImage,
+		Role: RoleProxy, ID: spec.ID, Project: spec.Project, Image: spec.ProxyImage,
 		Networks: []string{s.Outside, s.Inside},
-		Args:     []string{"-log-dir", proxyLogDir},
+		Args:     []string{"-log-dir", proxyLogDir, "-session", spec.ID},
 		Mounts:   []SidecarMount{{Host: spec.LogDir, Container: proxyLogDir}},
 		CapAdd:   []string{appleProxyCap},
 		Publish:  publishArgs(spec.Ports),
@@ -336,7 +336,7 @@ func (b Backend) startNetworkApple(ctx context.Context, spec NetSessionSpec) (*N
 
 	// 3. The gateway.
 	if s.Gateway != "" {
-		gw := gatewayStartSpec(spec.ID, spec.GatewayImage, s.Outside, spec.LogDir)
+		gw := gatewayStartSpec(spec.ID, spec.Project, spec.GatewayImage, s.Outside, spec.LogDir)
 		gw.Networks = []string{s.Outside, s.Inside}
 		if err := b.StartSidecar(ctx, gw); err != nil {
 			return fail(fmt.Errorf("starting the git gateway: %w", err))

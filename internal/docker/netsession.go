@@ -26,6 +26,8 @@ type PortMap struct{ Host, Container int }
 type NetSessionSpec struct {
 	// ID is the session id, from NewSessionID.
 	ID string
+	// Project is the project's name, for the label on the proxy and the gateway.
+	Project string
 	// ProxyImage is the proxy image, already resolved, pulled and checked. The
 	// holder and the container that adds addresses run from it as well.
 	ProxyImage string
@@ -200,7 +202,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 
 	// 3. The proxy.
 	proxySpec := SidecarSpec{
-		Role: RoleProxy, ID: spec.ID, Image: spec.ProxyImage, Network: s.Outside,
+		Role: RoleProxy, ID: spec.ID, Project: spec.Project, Image: spec.ProxyImage, Network: s.Outside,
 		Args:    []string{"-log-dir", proxyLogDir, "-session", spec.ID},
 		Mounts:  []SidecarMount{{Host: spec.LogDir, Container: proxyLogDir}},
 		Tmpfs:   []SidecarTmpfs{{Path: proxywire.RunDir, UID: sidecarUID, GID: sidecarUID, Mode: "0700", NoSize: true}},
@@ -231,7 +233,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 	// 4. The gateway: on the outside network, to reach the forge, and on the
 	// inside network, so that the agent can reach it.
 	if s.Gateway != "" {
-		if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.GatewayImage, s.Outside, spec.LogDir)); err != nil {
+		if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.Project, spec.GatewayImage, s.Outside, spec.LogDir)); err != nil {
 			return fail(fmt.Errorf("starting the git gateway: %w", err))
 		}
 		if _, err := b.call(ctx, networkConnectArgs(s.Inside, s.Gateway, addrs.Gateway.String()), nil); err != nil {

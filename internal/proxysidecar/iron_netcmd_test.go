@@ -444,3 +444,137 @@ func TestSidecar_FullLogSaysSoAndDecisionsGoOn(t *testing.T) {
 		t.Errorf("status does not say that the log is full: %s", out.String())
 	}
 }
+
+// A status or a reload that arrives before the load is answered and is not the
+// load: it does not use up the one chance, and does not stop the proxy. `ccodolo
+// net` run while a launch starts must not kill the new session.
+func TestSidecar_StatusAndReloadBeforeTheLoadDoNotStopIt(t *testing.T) {
+	var up *upstream
+	s := startSidecarWithUpstream(t, &up, func(port int) sidecarOpts {
+		return sidecarOpts{allow: []string{"up.test:" + strconv.Itoa(port)}, noLoad: true}
+	}, nil)
+	pol := newPolicy(t, sidecarOpts{allow: []string{"up.test:" + strconv.Itoa(up.port)}})
+	var out strings.Builder
+	err := ctlsock.Send(context.Background(), s.sock, strings.NewReader(string(proxywire.StatusDocument())), &out)
+	if err == nil || !strings.Contains(err.Error(), proxywire.NotLoadedMessage) {
+		t.Errorf("status before the load: %v", err)
+	}
+	if _, err := s.reload(pol); err == nil || !strings.Contains(err.Error(), proxywire.NotLoadedMessage) {
+		t.Errorf("reload before the load: %v", err)
+	}
+	// A second of each, and still nothing has stopped it.
+	_ = ctlsock.Send(context.Background(), s.sock, strings.NewReader(string(proxywire.StatusDocument())), &out)
+	select {
+	case <-s.p.Done():
+		t.Fatalf("a status or a reload stopped the proxy: %v", s.p.Err())
+	default:
+	}
+	pj, _ := pol.Marshal()
+	reply, err := s.send(proxywire.LoadRequest{
+		Kind: proxywire.KindLoad, Version: proxywire.Version, Project: "triage", Policy: pj,
+		InsideIP: insideIP, CACert: s.ca[0], CAKey: s.ca[1],
+	})
+	if err != nil {
+		t.Fatalf("the real load after them: %v\n%s", err, s.log.String())
+	}
+	_ = reply
+	s.holdLifeline("")
+	p := strconv.Itoa(up.port)
+	if resp, _, err := get(t, s.client("https:"+p, false), "https://up.test:"+p+"/", "ok"); err != nil || resp.StatusCode != 200 {
+		t.Errorf("the proxy does not run after them: %v %v", err, resp)
+	}
+}
+
+// A reload for another agent is refused by the proxy whatever the host sends.
+func TestSidecar_ReloadRefusesAnotherAgent(t *testing.T) {
+	var up *upstream
+	s := startSidecarWithUpstream(t, &up, func(port int) sidecarOpts {
+		return sidecarOpts{allow: []string{"up.test:" + strconv.Itoa(port)}}
+	}, nil)
+	s.mustLoad()
+	p := strconv.Itoa(up.port)
+	other, err := netpolicy.Build(netpolicy.Input{Agent: "codex", Unknown: "deny", Allow: []string{"up.test:" + p}})
+	must(t, err)
+	_, err = s.reload(other)
+	if err == nil || !strings.Contains(err.Error(), `"codex"`) || !strings.Contains(err.Error(), `"claude"`) {
+		t.Errorf("a reload for another agent: %v", err)
+	}
+}
+
+// WebSockets are opened in a loop while reloads allow and deny their host. After a
+// deny has been answered, no WebSocket that got its 101 before the answer is
+// still open.
+func TestSidecar_NoConnectionOpenedDuringADenyReloadIsLeftOpen(t *testing.T) {
+	var up *upstream
+	s := startSidecarWithUpstream(t, &up, func(port int) sidecarOpts {
+		return sidecarOpts{allow: []string{"up.test:" + strconv.Itoa(port)}}
+	}, wsHandler)
+	s.mustLoad()
+	s.holdLifeline("")
+	p := strconv.Itoa(up.port)
+	allow := newPolicy(t, sidecarOpts{allow: []string{"up.test:" + p}})
+	deny := newPolicy(t, sidecarOpts{allow: []string{"up.test:" + p}, deny: []string{"up.test"}})
+
+	type wsConn struct {
+		c  *tls.Conn
+		br *bufio.Reader
+	}
+	var mu sync.Mutex
+	var open []wsConn
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				conn, err := tls.Dial("tcp", s.p.Addr("https:"+p).String(), &tls.Config{ServerName: "up.test", RootCAs: s.pool, NextProtos: []string{"http/1.1"}})
+				if err != nil {
+					continue
+				}
+				_, _ = fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: up.test:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", p)
+				br := bufio.NewReader(conn)
+				resp, err := http.ReadResponse(br, nil)
+				if err != nil || resp.StatusCode != 101 {
+					_ = conn.Close()
+					continue
+				}
+				mu.Lock()
+				open = append(open, wsConn{conn, br})
+				mu.Unlock()
+			}
+		}()
+	}
+	defer func() { close(stop); wg.Wait() }()
+	total := 0
+	defer func() {
+		if total < 6 {
+			t.Errorf("only %d connections were open at a deny, so the test proved little", total)
+		}
+	}()
+	for round := range 6 {
+		if _, err := s.reload(allow); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(60 * time.Millisecond)
+		if _, err := s.reload(deny); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		got := append([]wsConn(nil), open...)
+		open = nil
+		mu.Unlock()
+		total += len(got)
+		for i, w := range got {
+			if echoes(w.c, w.br) {
+				t.Fatalf("round %d: connection %d of %d to the denied host got its 101 before the deny was answered, and is still open", round, i, len(got))
+			}
+			_ = w.c.Close()
+		}
+	}
+}

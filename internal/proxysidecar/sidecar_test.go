@@ -329,13 +329,10 @@ func TestSidecar_LoadRefusals(t *testing.T) {
 		"a published port that the proxy uses": func(o *sidecarOpts) {
 			o.load = func(s *sidecar, r *proxywire.LoadRequest) { r.Ports = []int{s.ports.HTTPS} }
 		},
-		"a published port of 0":      func(o *sidecarOpts) { o.published = []int{0} },
-		"a published port twice":     func(o *sidecarOpts) { o.published = []int{20001, 20001} },
-		"a name in allow and in tcp": func(o *sidecarOpts) { o.allow, o.tcp = []string{"db.example.com"}, []string{"db.example.com:5432"} },
-		"a version that is not ours": func(o *sidecarOpts) { o.load = func(_ *sidecar, r *proxywire.LoadRequest) { r.Version = 9 } },
-		"a reload document as the first": func(o *sidecarOpts) {
-			o.load = func(_ *sidecar, r *proxywire.LoadRequest) { r.Kind = proxywire.KindReload }
-		},
+		"a published port of 0":              func(o *sidecarOpts) { o.published = []int{0} },
+		"a published port twice":             func(o *sidecarOpts) { o.published = []int{20001, 20001} },
+		"a name in allow and in tcp":         func(o *sidecarOpts) { o.allow, o.tcp = []string{"db.example.com"}, []string{"db.example.com:5432"} },
+		"a version that is not ours":         func(o *sidecarOpts) { o.load = func(_ *sidecar, r *proxywire.LoadRequest) { r.Version = 9 } },
 		"an inside address that is not IPv4": func(o *sidecarOpts) { o.load = func(_ *sidecar, r *proxywire.LoadRequest) { r.InsideIP = "::1" } },
 		"a CA with no key":                   func(o *sidecarOpts) { o.load = func(_ *sidecar, r *proxywire.LoadRequest) { r.CAKey = "" } },
 		"a CA key that does not match": func(o *sidecarOpts) {

@@ -85,6 +85,9 @@ func (c *netFakeCLI) addMember(network, name, ip string) {
 }
 
 func (c *netFakeCLI) run(ctx context.Context, inv docker.Invocation) ([]byte, error) {
+	if len(inv.Args) > 0 && inv.Args[0] == "ps" {
+		return nil, nil // the list of running sidecars, for the prune of old logs
+	}
 	inv.Stdin = append([]byte(nil), inv.Stdin...)
 	c.calls = append(c.calls, inv)
 	k := c.label(inv.Args)
@@ -508,6 +511,7 @@ func TestNetworkLaunchFailureAtEachStepStartsNothing(t *testing.T) {
 					t.Errorf("cleanup: %d container removals and %d network removals in %v", rm, netrm, f.rec.calls)
 				}
 			}
+			f.assertNoSessionLogDir()
 			// The files the plan edits were not written.
 			if _, err := os.Stat(filepath.Join(f.projectPath, ".claude", "settings.json")); err == nil && step != "" {
 				t.Log("a settings file exists, as the project had one")
@@ -718,6 +722,14 @@ func TestNetworkLaunchLines(t *testing.T) {
 	allow := join(networkLaunchLines(networkLaunchInfo{Unknown: "allow", Allowed: 3}))
 	if !strings.Contains(allow, `unknown = "allow"`) || !strings.Contains(allow, "nearly everything") || strings.Contains(allow, "Unknown hosts are refused") {
 		t.Errorf("allow lines:\n%s", allow)
+	}
+	for _, want := range []string{"only limit on how much text", "8 KB for each domain and 64 KB", "provisional", "A host in allow has no budget"} {
+		if !strings.Contains(allow, want) {
+			t.Errorf("the lines for unknown allow do not say %q:\n%s", want, allow)
+		}
+	}
+	if deny := join(networkLaunchLines(networkLaunchInfo{Unknown: "deny", Allowed: 3})); strings.Contains(deny, "budget") {
+		t.Errorf("the lines for unknown deny mention a budget:\n%s", deny)
 	}
 
 	tcp := join(networkLaunchLines(networkLaunchInfo{Unknown: "deny", TCP: []string{"db.example.com:5432", "10.20.0.15:5432"}, GitOn: true}))

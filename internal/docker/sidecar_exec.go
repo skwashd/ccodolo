@@ -12,6 +12,9 @@ type SidecarRef struct {
 	// ID is the session id.
 	ID   string
 	Name string
+	// Project is the label ccodolo.project, or empty for a sidecar that was
+	// started before the label, or by a program that sets none.
+	Project string
 }
 
 // listSidecarsArgs lists the running containers that have role. Docker filters
@@ -21,14 +24,15 @@ func listSidecarsArgs(rt Runtime, role string) []string {
 	if rt == RuntimeApple {
 		return []string{"ls", "--format", "json"}
 	}
-	return []string{"ps", "--filter", "label=" + LabelRole + "=" + role, "--filter", "status=running", "--format", "{{.Names}}"}
+	return []string{"ps", "--filter", "label=" + LabelRole + "=" + role, "--filter", "status=running", "--format", "{{.Names}}\t{{.Label \"" + LabelProject + "\"}}"}
 }
 
 // parseSidecarList reads the output of listSidecarsArgs. A name that is not a
 // sidecar name of the role is left out, so nothing else is ever sent a command.
 func parseSidecarList(rt Runtime, role string, out []byte) ([]SidecarRef, error) {
 	prefix := SidecarName(role, "")
-	var names []string
+	type named struct{ name, project string }
+	var names []named
 	if rt == RuntimeApple {
 		var all []appleContainer
 		if err := json.Unmarshal(out, &all); err != nil {
@@ -36,19 +40,24 @@ func parseSidecarList(rt Runtime, role string, out []byte) ([]SidecarRef, error)
 		}
 		for _, c := range all {
 			if c.Configuration.Labels[LabelRole] == role && strings.EqualFold(c.Status.State, "running") {
-				names = append(names, c.Configuration.ID)
+				names = append(names, named{c.Configuration.ID, c.Configuration.Labels[LabelProject]})
 			}
 		}
 	} else {
-		names = strings.Fields(string(out))
+		for _, line := range strings.Split(string(out), "\n") {
+			name, project, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, named{name, strings.TrimSpace(project)})
+			}
+		}
 	}
 	var refs []SidecarRef
 	for _, n := range names {
-		id, ok := strings.CutPrefix(n, prefix)
+		id, ok := strings.CutPrefix(n.name, prefix)
 		if !ok || !validSessionID(id) {
 			continue
 		}
-		refs = append(refs, SidecarRef{ID: id, Name: n})
+		refs = append(refs, SidecarRef{ID: id, Name: n.name, Project: n.project})
 	}
 	return refs, nil
 }
