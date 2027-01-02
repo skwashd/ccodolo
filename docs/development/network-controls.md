@@ -130,6 +130,11 @@ gateway_image = "artifactory.example.com/docker-remote/skwashd/ccodolo-git-gatew
 - **No tag or digest:** ccodolo adds the tag for its own version and checks the
   digest that it was released with. A mirror that copies images keeps the digest,
   so this proves that it is the same image.
+  A `go install` build has a version but no digest. It uses the version tag and
+  says that the digest was not checked. A build from a checkout is a development
+  build: it uses `ccodolo-git-gateway:dev` and `ccodolo-proxy:dev` from the local
+  image store, never pulls, and names `scripts/build-sidecars.sh` when one is
+  missing.
 - **A tag or digest:** ccodolo uses exactly that. This is for an image that you
   rebuilt or scanned and signed again. ccodolo cannot check its contents, and says
   so at launch. A label on the image has to name an interface version that this
@@ -144,7 +149,14 @@ matters, because the sidecars hold the real credentials.
 
 The programs that run in the agent container, such as `ccodolo-ssh-sign`, are taken
 from the sidecar image when the project image is built, and only when a section is
-on. So these keys cover them too.
+on. So these keys cover them too. ccodolo runs the image once with
+`run --rm --entrypoint /ccodolo-agent <image> export`, which works on both runtimes
+and through the runtime's own registry login, and keeps the copy by image ID in
+`~/.ccodolo/cache/sidecar/`. The copy is staged in the build context, so its contents
+change the image tag. With both sections on it comes from the proxy image, and the
+two images must have the same `ccodolo.interface` label. The image is not copied with
+`COPY --from`, because that needs a builder that can see local images and does not use
+the runtime's login. See [Sidecar Images and the Helper](../image-builds.md#sidecar-images-and-the-helper).
 
 They do not cover the project images. Their base, `docker.io/library/debian`, is
 fixed, and each tool has its own source image. See

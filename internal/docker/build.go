@@ -36,10 +36,28 @@ func buildArgs(_ Runtime, agentName, tag string) []string {
 	}
 }
 
+// HelperContextPath is where the staged ccodolo-agent sits in the build
+// context. The Dockerfile copies it from here, and its contents are hashed
+// into the image tag like any staged file.
+const HelperContextPath = "ccodolo-sidecar/ccodolo-agent"
+
 // Build builds a container image from the given config.
 // It returns the image tag.
 func Build(rt Runtime, cfg *config.Config, project, projectPath string, force bool) (string, error) {
-	dockerfile, err := RenderDockerfile(cfg)
+	return BuildWithHelper(rt, cfg, project, projectPath, force, "")
+}
+
+// BuildWithHelper is Build for a launch with a sidecar section on. helperPath
+// is the host path of the ccodolo-agent program taken from a sidecar image:
+// it is staged in the context, hashed into the tag, and installed with the
+// lifeline at the top of the startup runner. An empty helperPath is Build, and
+// the image and its tag are then exactly what they were before sidecars.
+func BuildWithHelper(rt Runtime, cfg *config.Config, project, projectPath string, force bool, helperPath string) (string, error) {
+	render := RenderDockerfile
+	if helperPath != "" {
+		render = RenderDockerfileWithHelper
+	}
+	dockerfile, err := render(cfg)
 	if err != nil {
 		return "", fmt.Errorf("rendering Dockerfile: %w", err)
 	}
@@ -50,6 +68,10 @@ func Build(rt Runtime, cfg *config.Config, project, projectPath string, force bo
 	staged, err := resolveBuildContextFiles(cfg, projectPath)
 	if err != nil {
 		return "", fmt.Errorf("resolving build context files: %w", err)
+	}
+	if helperPath != "" {
+		staged = append(staged, stagedFile{RelPath: HelperContextPath, SrcPath: helperPath})
+		sort.Slice(staged, func(i, j int) bool { return staged[i].RelPath < staged[j].RelPath })
 	}
 
 	tag := ImageTag(project, cfg.Agent, dockerfile, staged)

@@ -23,6 +23,7 @@ ccodolo/
 │   ├── connectorlookup.go           # dockerLookup seam, lookupFor (per-agent lookup), prepareLookup (checks, image build) and lookupRun.run (lookup, parse, save the table)
 │   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
 │   ├── git.go                       # checkGitReady: the stop for a launch with [git] on, until the git sidecar launches
+│   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
 │   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
 │   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
@@ -45,6 +46,9 @@ ccodolo/
 │   │   ├── ports.go                 # Port parsing, validation and merge
 │   │   ├── migrate.go               # ccodolo.config → ccodolo.toml migration
 │   │   └── migrate_test.go
+│   ├── sidecar/
+│   │   ├── resolve.go               # Resolve: which sidecar image a launch uses (release, go install, development build)
+│   │   └── image.go                 # Pull, label check and helper export through the Exec seam, argv in pure functions; the cache by image ID
 │   ├── dashboard/                   # `ccodolo dashboard` TUI (bubbletea)
 │   │   ├── dashboard.go             # Run(), backend detection
 │   │   ├── sources.go               # Stats/events feeds per backend, pause while attached
@@ -57,6 +61,7 @@ ccodolo/
 │   │   ├── build.go                 # Image build orchestration, build-context staging
 │   │   ├── build_test.go
 │   │   ├── dockerfile.go            # Dockerfile template rendering
+│   │   ├── golden_test.go           # Golden Dockerfile and tag of the default image (testdata/), and the helper variant
 │   │   ├── dockerfile_test.go
 │   │   ├── exec_unix.go             # execCLI: replace the process via execve (see Architecture Notes)
 │   │   ├── exec_windows.go          # execCLI: child process with inherited console (no execve on Windows)
@@ -150,10 +155,15 @@ ccodolo/
 ├── docs/                            # User docs, one topic per page (index: docs/README.md)
 │   ├── PRODUCT.md, DESIGN.md, SECURITY.md  # Principles: read before changing behaviour
 │   └── development/                 # For people changing the code: testing, CI, this map, subsystem notes
+├── sidecar/
+│   ├── agent-helper/                # ccodolo-agent: version, export, hold. Linux only. Included in both sidecar images
+│   └── git-gateway/                 # Dockerfile of the git gateway image: for now only the helper
 ├── scripts/
 │   ├── verify.sh                    # Self-verification: quick, agents, container modes (see Go Code Validation)
+│   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev) with the helper
 │   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes
-│       └── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
+│       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
+│       └── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
 ├── release/
 │   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build
 │   └── macos-frameworks/            # Link-time CoreFoundation stub for the darwin/arm64 ccodolo-1password cross-compile

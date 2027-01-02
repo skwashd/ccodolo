@@ -2,8 +2,9 @@
 
 > **Not ready.** This page describes a feature that ccodolo reads and checks but
 > does not run yet. A launch with `[git]` turned on stops with
-> `[git] is not ready in this version of ccodolo`. `--build-only`, `--exec` and
-> `ccodolo dump` still work. Nothing here limits the agent today.
+> `[git] is not ready in this version of ccodolo`. `--exec` and `ccodolo dump` still work, and so does
+> `--build-only`, which also gets the gateway image: see
+> [Sidecar Images and the Helper](image-builds.md#sidecar-images-and-the-helper). Nothing here limits the agent today.
 
 `[git]` is for an agent that has to push to a forge or sign its commits with your
 SSH key, without holding the key. The plan is a small sidecar container, the

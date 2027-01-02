@@ -4,7 +4,7 @@
 #   scripts/verify.sh quick      vet, tests and lint with and without secrets_1password, Windows build
 #   scripts/verify.sh agents     real pinned agents against dummy MCP servers (no Docker, no credentials)
 #                                --allow-not-run=NAME[,NAME...] makes every other NOT RUN a FAIL (for CI)
-#   scripts/verify.sh container  build an image and run basic checks inside it (needs Docker)
+#   scripts/verify.sh container  build an image and run basic checks inside it, with and without a sidecar section (needs Docker)
 #
 # Every check prints PASS, FAIL or NOT RUN with a reason. The exit status is
 # non-zero if any check FAILs. NOT RUN is never counted as a pass.
@@ -192,6 +192,102 @@ mode_agents() {
   not_run "agents/antigravity" "Antigravity is not pinned and needs a login: its mcp_config.json was checked with 'antigravity mcp list' (no login), but not the cover, which needs a session. Steps: sign in, set mcp = [] in a project, put a server in the repository's .agents/mcp_config.json, run /mcp in the session"
 }
 
+# sidecar_checks TMP: an image built with [git] on holds ccodolo-agent, the
+# lifeline holds a connection, session.sh is still PID 1, and docker stop is
+# still fast. It builds the development sidecar image first, which a
+# development build of ccodolo uses and never pulls.
+sidecar_checks() {
+  local tmp=$1
+  if ! "$ROOT/scripts/build-sidecars.sh" docker >"$LOG" 2>&1; then
+    fail "container/sidecar images build" "scripts/build-sidecars.sh failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  pass "container/sidecar images build"
+
+  # A project with [git] on. The key is never read: --build-only builds only.
+  local home=$tmp/sidecar-home project=verify-sidecar
+  mkdir -p "$home"
+  if ! DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" HOME="$home" "$tmp/ccodolo" --project "$project" --create-new --agent opencode --tools nodejs --build-only >"$LOG" 2>&1; then
+    fail "container/sidecar image build" "creating the project failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  printf '\n[git]\nkey = "~/.ssh/id_ed25519"\nname = "Verify"\nemail = "verify@example.com"\n' >>"$home/.ccodolo/projects/$project/ccodolo.toml"
+  local simage
+  simage=$(DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" HOME="$home" "$tmp/ccodolo" --project "$project" --build-only 2>"$LOG" | tail -n1)
+  if [ -z "$simage" ]; then
+    fail "container/sidecar image build" "ccodolo --build-only printed no image tag"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  pass "container/image with a section on builds ($simage)"
+  check "container/image with a section on holds ccodolo-agent, owned by root, mode 0755" limit 60 docker run --rm --entrypoint sh "$simage" -c \
+    'test "$(stat -c "%U %a" /usr/local/bin/ccodolo-agent)" = "root 755" && ccodolo-agent version && grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup'
+  check "container/with no lifeline the image runs as before" limit 60 docker run --rm --entrypoint /usr/local/bin/ccodolo-startup "$simage" sh -c 'echo ok'
+
+  # The lifeline: a listener on the host stands in for a sidecar's port 7000.
+  if ! go build -o "$tmp/lifeline" ./scripts/verify/lifeline >"$LOG" 2>&1; then
+    fail "container/lifeline listener" "build failed"
+    return
+  fi
+  local events=$tmp/lifeline-events portfile=$tmp/lifeline-port name=ccodolo-verify-lifeline-$$
+  : >"$events"
+  "$tmp/lifeline" "$events" >"$portfile" &
+  local lpid=$! port="" i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    port=$(head -n1 "$portfile")
+    [ -n "$port" ] && break
+    sleep 0.2
+  done
+  if [ -z "$port" ]; then
+    kill "$lpid" 2>/dev/null
+    fail "container/lifeline listener" "it printed no port"
+    return
+  fi
+  # A terminal is what makes session.sh start tmux, so -t. The agent is
+  # sleep, because the real agent needs a login.
+  if ! docker run -dt --name "$name" --add-host host.docker.internal:host-gateway \
+    -e "CCODOLO_LIFELINE=host.docker.internal:$port" \
+    --entrypoint /usr/local/bin/ccodolo-startup "$simage" sleep 300 >"$LOG" 2>&1; then
+    kill "$lpid" 2>/dev/null
+    fail "container/lifeline: start" "docker run failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  sleep 3
+  if [ "$(grep -c '^open$' "$events")" -ge 1 ] && [ "$(grep -c '^closed$' "$events")" -eq 0 ]; then
+    pass "container/lifeline: the connection is open while the session runs"
+  else
+    fail "container/lifeline: the connection is open while the session runs" "events: $(tr '\n' ' ' <"$events")"
+  fi
+  if docker exec "$name" sh -c 'tr "\0" " " </proc/1/cmdline' 2>"$LOG" | grep -q 'session\.sh'; then
+    pass "container/session.sh is still PID 1 after the lifeline"
+  else
+    fail "container/session.sh is still PID 1 after the lifeline" "PID 1 is: $(docker exec "$name" sh -c 'tr "\0" " " </proc/1/cmdline' 2>&1)"
+  fi
+  local started ended
+  started=$(date +%s)
+  docker stop "$name" >"$LOG" 2>&1
+  ended=$(date +%s)
+  if [ $((ended - started)) -le 5 ]; then
+    pass "container/docker stop is fast with the lifeline ($((ended - started))s)"
+  else
+    fail "container/docker stop is fast with the lifeline" "took $((ended - started))s, so SIGTERM did not reach the trap"
+  fi
+  sleep 1
+  if [ "$(grep -c '^closed$' "$events")" -ge 1 ]; then
+    pass "container/lifeline: the connection closes when the container ends"
+  else
+    fail "container/lifeline: the connection closes when the container ends" "events: $(tr '\n' ' ' <"$events")"
+  fi
+  docker rm -f "$name" >/dev/null 2>&1
+  kill "$lpid" 2>/dev/null
+  # The same program refuses to start the agent when an address does not answer.
+  check "container/lifeline: an address with nothing on it stops the agent" limit 60 docker run --rm --entrypoint sh "$simage" -c \
+    'out=$(ccodolo-agent hold --wait 2s 127.0.0.1:9 -- echo ran 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "cannot reach" && ! echo "$out" | grep -qx ran'
+}
+
 mode_container() {
   if ! command -v docker >/dev/null 2>&1; then
     not_run "container" "docker is not installed"
@@ -268,6 +364,10 @@ mode_container() {
     -e GIT_CONFIG_KEY_3=filter.ccodolo-cover.required -e GIT_CONFIG_VALUE_3=true \
     -e GIT_AUTHOR_NAME=t -e GIT_AUTHOR_EMAIL=t@example.com -e GIT_COMMITTER_NAME=t -e GIT_COMMITTER_EMAIL=t@example.com \
     -w /w --entrypoint sh "$image" -c 'git config --global --add safe.directory /w; echo more >README; git add -A && git commit -q -m second && git show HEAD:.kiro/settings/mcp.json | grep -q "\"repo\""'
+  # The default image has no sidecar helper and no lifeline.
+  check "container/default image is unchanged: no helper, no lifeline" limit 60 docker run --rm --entrypoint sh "$image" -c \
+    'test ! -e /usr/local/bin/ccodolo-agent && ! grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup'
+  sidecar_checks "$tmp"
   not_run "container/launch with MCP and plugin limits" "needs a login-free agent run in a container; do it by hand with the steps in docs/development/testing.md"
 }
 

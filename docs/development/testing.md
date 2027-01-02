@@ -50,7 +50,7 @@ It installs with `npm install --global=false --location=project --prefix <dir>`,
 
 ### `container`
 
-Builds an image and runs basic checks inside it. It prints NOT RUN when Docker is missing.
+Builds an image and runs basic checks inside it. It builds a second image with `[git]` on, from the sidecar images of `scripts/build-sidecars.sh`, and checks that it holds `ccodolo-agent`, that the lifeline holds a connection, that `session.sh` is still PID 1 and that `docker stop` is still fast. It prints NOT RUN when Docker is missing.
 
 ## Manual Checks
 

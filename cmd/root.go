@@ -452,7 +452,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	}
 
 	// Build image.
-	imageTag, err := dockerBuild(rt, cfg, flagProject, projectPath, flagRebuild)
+	imageTag, err := buildProjectImage(rt, cfg, flagProject, projectPath, flagRebuild)
 	if err != nil {
 		return fmt.Errorf("building image: %w", err)
 	}

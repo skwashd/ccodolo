@@ -86,8 +86,18 @@ USER root
 # because they may echo secrets.
 COPY --chmod=0755 scripts/git-hygiene.sh scripts/session.sh /etc/ccodolo/
 COPY --chmod=0644 scripts/tmux.conf /etc/ccodolo/tmux.conf
+{{- if .Helper }}
+COPY --chmod=0755 {{ .HelperSource }} /usr/local/bin/ccodolo-agent
+{{- end }}
 RUN printf '%s\n' \
     '#!/bin/sh' \
+{{- if .Helper }}
+    '# Hold the lifeline to each sidecar, before anything uses the network.' \
+    'if [ -n "${CCODOLO_LIFELINE:-}" ] && [ -z "${CCODOLO_HELD:-}" ]; then' \
+    '    export CCODOLO_HELD=1' \
+    '    exec ccodolo-agent hold $CCODOLO_LIFELINE -- "$0" "$@"' \
+    'fi' \
+{{- end }}
     '# ccodolo startup runner: git hygiene, tool hooks, then the agent session.' \
     'sh /etc/ccodolo/git-hygiene.sh || echo "Warning: git worktree hygiene failed" >&2' \
     'CCODOLO_HOOK_LOG=/tmp/ccodolo-startup.log' \

@@ -35,6 +35,12 @@ type RenderData struct {
 	ToolPath         string   // pre-computed PATH value
 	NpmConfig        string   // npm .npmrc setup (empty if no nodejs)
 	StartupHookSteps []string // RUN instructions installing tool startup hooks
+
+	// Helper installs ccodolo-agent and the lifeline at the top of the startup
+	// runner. Only a launch with a sidecar section on sets it, so the default
+	// image does not change. HelperSource is the build context path of the file.
+	Helper       bool
+	HelperSource string
 }
 
 // resolveTools resolves the final, dependency-ordered, deterministically
@@ -64,6 +70,16 @@ func resolveTools(cfg *config.Config, meta agent.Meta) ([]tool.ResolvedTool, err
 
 // RenderDockerfile generates the full Dockerfile content from a config.
 func RenderDockerfile(cfg *config.Config) (string, error) {
+	return renderDockerfile(cfg, false)
+}
+
+// RenderDockerfileWithHelper is RenderDockerfile for a launch with a sidecar
+// section on: the image also holds ccodolo-agent, staged at HelperContextPath.
+func RenderDockerfileWithHelper(cfg *config.Config) (string, error) {
+	return renderDockerfile(cfg, true)
+}
+
+func renderDockerfile(cfg *config.Config, helper bool) (string, error) {
 	a, err := agent.Parse(cfg.Agent)
 	if err != nil {
 		return "", err
@@ -159,6 +175,8 @@ func RenderDockerfile(cfg *config.Config) (string, error) {
 		ToolPath:         toolPath,
 		NpmConfig:        npmConfig,
 		StartupHookSteps: hookSteps,
+		Helper:           helper,
+		HelperSource:     HelperContextPath,
 	}
 
 	tmpl, err := template.New("Dockerfile").Parse(string(embedded.DockerfileTemplate))

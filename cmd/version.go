@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/skwashd/ccodolo/internal/secrets"
+	"github.com/skwashd/ccodolo/internal/sidecar"
 )
 
 var (
@@ -22,6 +23,7 @@ func SetVersionInfo(version, commit, date string) {
 	buildCommit = commit
 	buildDate = date
 	secrets.SetVersion(version)
+	sidecar.Version = version
 }
 
 var versionCmd = &cobra.Command{
