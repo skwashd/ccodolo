@@ -44,6 +44,9 @@ type RenderData struct {
 	// SignLink also links the helper as ccodolo-ssh-sign, which git runs to
 	// sign. It is set only with Helper and [git] on.
 	SignLink bool
+	// GitSSH adds openssh-client and the system SSH config that sends every
+	// connection to the git gateway. It is set with SignLink, and only then.
+	GitSSH bool
 }
 
 // resolveTools resolves the final, dependency-ordered, deterministically
@@ -187,6 +190,7 @@ func renderFrom(cfg *config.Config, meta agent.Meta, resolved []tool.ResolvedToo
 		Helper:           helper,
 		HelperSource:     HelperContextPath,
 		SignLink:         helper && cfg.GitEnabled(),
+		GitSSH:           helper && cfg.GitEnabled(),
 	}
 
 	tmpl, err := template.New("Dockerfile").Parse(string(embedded.DockerfileTemplate))

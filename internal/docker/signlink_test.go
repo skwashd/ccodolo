@@ -43,8 +43,8 @@ func TestSignLinkOnlyWithGit(t *testing.T) {
 	// The link comes right after the helper, and nothing else changes.
 	a, _ := renderFrom(&plain, standInAgent, standInTools, true)
 	b, _ := renderFrom(&withGit, standInAgent, standInTools, true)
-	if strings.ReplaceAll(b, "# git runs this as gpg.ssh.program. The helper tells itself apart by its name.\n"+signLinkLine, "") != a {
-		t.Error("[git] changes the Dockerfile in more than the link")
+	if strings.ReplaceAll(withoutGitSSH(b), "# git runs this as gpg.ssh.program. The helper tells itself apart by its name.\n"+signLinkLine, "") != a {
+		t.Error("[git] changes the Dockerfile in more than the link, the client and the SSH config")
 	}
 	if !strings.Contains(b, "/usr/local/bin/ccodolo-agent\n# git runs this as gpg.ssh.program") {
 		t.Error("the link is not right after the helper")

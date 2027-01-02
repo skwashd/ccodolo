@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +32,7 @@ func pemEncode(b *pem.Block) []byte { return pem.EncodeToMemory(b) }
 // and ssh do.
 // helperDir holds the built ccodolo-ssh-sign. Only the Linux tests build it, and
 // TestMain removes it.
-var helperDir string
+var helperDir, agentDir string
 
 func TestMain(m *testing.M) {
 	if os.Getenv("CCODOLO_TEST_SSH_HELPER") == "1" {
@@ -39,6 +41,9 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	if helperDir != "" {
 		_ = os.RemoveAll(helperDir)
+	}
+	if agentDir != "" {
+		_ = os.RemoveAll(agentDir)
 	}
 	os.Exit(code)
 }
@@ -66,15 +71,23 @@ func sshHelper(args []string) int {
 			i = len(args)
 		}
 	}
-	conn, err := net.Dial("tcp", os.Getenv("CCODOLO_TEST_GW"))
+	var conn net.Conn
+	var err error
+	if agent := os.Getenv("CCODOLO_TEST_AGENT"); agent != "" {
+		// The transport is the built ccodolo-agent connect, as the image's
+		// ProxyCommand runs it: it sends the token line and joins the streams.
+		conn, err = dialViaAgent(agent, host, port)
+	} else {
+		conn, err = net.Dial("tcp", os.Getenv("CCODOLO_TEST_GW"))
+		if err == nil {
+			_, err = fmt.Fprintf(conn, "%s %s %s\n", os.Getenv("CCODOLO_TEST_TOKEN"), host, port)
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "helper:", err)
 		return 255
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := fmt.Fprintf(conn, "%s %s %s\n", os.Getenv("CCODOLO_TEST_TOKEN"), host, port); err != nil {
-		return 255
-	}
 	hk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(os.Getenv("CCODOLO_TEST_HOSTKEY")))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "helper: host key")
@@ -212,7 +225,17 @@ func startRig(t *testing.T, ro rigOptions) *rig {
 func (r *rig) load(req gitwire.LoadRequest) gitwire.LoadReply {
 	r.t.Helper()
 	var out bytes.Buffer
-	if err := ctlsock.Send(context.Background(), r.sock, strings.NewReader(mustJSON(req)), &out); err != nil {
+	err := ctlsock.Send(context.Background(), r.sock, strings.NewReader(mustJSON(req)), &out)
+	// On Windows the end of the document is now and then not seen by the other side of
+	// a Unix socket (CI, once: the gateway read until its limit and sent no reply). The
+	// gateway has then loaded nothing, so the load is sent again. The control socket is
+	// only used in a Linux container, and no other system gets a second try.
+	if err != nil && runtime.GOOS == "windows" && !errors.Is(err, ctlsock.ErrRefused) {
+		r.t.Logf("load, first try: %v", err)
+		out.Reset()
+		err = ctlsock.Send(context.Background(), r.sock, strings.NewReader(mustJSON(req)), &out)
+	}
+	if err != nil {
 		r.t.Fatalf("load: %v", err)
 	}
 	var rep gitwire.LoadReply
@@ -284,7 +307,9 @@ func (r *rig) gitToken(token, dir string, extraEnv []string, args ...string) (st
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(plainGitEnv(r.t),
-		"GIT_SSH_COMMAND="+self, "GIT_SSH_VARIANT=ssh",
+		// With slashes: git gives the command to a shell, which takes a backslash of a
+		// Windows path for an escape.
+		"GIT_SSH_COMMAND="+filepath.ToSlash(self), "GIT_SSH_VARIANT=ssh",
 		"CCODOLO_TEST_SSH_HELPER=1", "CCODOLO_TEST_GW="+r.gwAddr,
 		"CCODOLO_TEST_TOKEN="+token, "CCODOLO_TEST_HOSTKEY="+r.hostPub)
 	cmd.Env = append(cmd.Env, extraEnv...)
@@ -371,3 +396,62 @@ func execGit(t testing.TB, dir string, args ...string) *exec.Cmd {
 	cmd.Env = plainGitEnv(t)
 	return cmd
 }
+
+// dialViaAgent starts "ccodolo-agent connect host port" and returns its
+// standard input and output as a connection, as ssh sees a ProxyCommand. The
+// session variables come from the environment the test set, the way the
+// container's do.
+func dialViaAgent(agent, host, port string) (net.Conn, error) {
+	cmd := exec.Command(agent, "connect", host, port)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"CCODOLO_GIT_GATEWAY=" + os.Getenv("CCODOLO_TEST_GW"),
+		"CCODOLO_GIT_SESSION=" + os.Getenv("CCODOLO_TEST_TOKEN"),
+		"CCODOLO_GIT_HOST=" + os.Getenv("CCODOLO_TEST_HOSTKEY"),
+	}
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &procConn{cmd: cmd, r: out, w: in}, nil
+}
+
+// procConn is a net.Conn over a child's standard streams.
+type procConn struct {
+	cmd   *exec.Cmd
+	r     io.Reader
+	w     io.WriteCloser
+	close sync.Once
+}
+
+func (p *procConn) Read(b []byte) (int, error)  { return p.r.Read(b) }
+func (p *procConn) Write(b []byte) (int, error) { return p.w.Write(b) }
+
+// Close is called by two goroutines of the SSH client when a connection ends, and a
+// command is waited for once.
+func (p *procConn) Close() error {
+	p.close.Do(func() {
+		_ = p.w.Close()
+		_ = p.cmd.Process.Kill()
+		_ = p.cmd.Wait()
+	})
+	return nil
+}
+func (p *procConn) LocalAddr() net.Addr              { return pipeAddr{} }
+func (p *procConn) RemoteAddr() net.Addr             { return pipeAddr{} }
+func (p *procConn) SetDeadline(time.Time) error      { return nil }
+func (p *procConn) SetReadDeadline(time.Time) error  { return nil }
+func (p *procConn) SetWriteDeadline(time.Time) error { return nil }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "ccodolo-agent" }

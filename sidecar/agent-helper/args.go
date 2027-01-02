@@ -1,9 +1,11 @@
 // Command ccodolo-agent is the small program that sidecar images carry and
-// the project image installs. It is static, and it has three commands:
+// the project image installs. It is static, and it has these commands:
 //
 //	ccodolo-agent version
 //	ccodolo-agent export
 //	ccodolo-agent hold [--wait <duration>] <addr>... -- <command>...
+//	ccodolo-agent connect <host> <port>
+//	ccodolo-agent known-hosts
 //
 // This file holds what builds on every platform: the arguments. The commands
 // need Linux, and are in main_linux.go.

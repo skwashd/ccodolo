@@ -37,7 +37,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: ccodolo-agent version | export | hold <addr>... -- <command>...")
+		_, _ = fmt.Fprintln(stderr, "usage: ccodolo-agent version | export | hold <addr>... -- <command>... | connect <host> <port> | known-hosts")
 		return 2
 	}
 	switch args[0] {
@@ -50,6 +50,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "connect":
+		return runConnect(args[1:], sessionEnv(), os.Stdin, stdout, stderr)
+	case "known-hosts":
+		return runKnownHosts(sessionEnv(), stdout, stderr)
 	case "hold":
 		h, err := parseHold(args[1:])
 		if err != nil {

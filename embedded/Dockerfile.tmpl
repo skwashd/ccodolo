@@ -18,6 +18,9 @@ RUN apt update && apt upgrade -y \
     less \
     locales \
     man \
+{{- if .GitSSH }}
+    openssh-client \
+{{- end }}
     procps \
     sudo \
     tmux \
@@ -92,6 +95,26 @@ COPY --chmod=0755 {{ .HelperSource }} /usr/local/bin/ccodolo-agent
 # git runs this as gpg.ssh.program. The helper tells itself apart by its name.
 RUN ln -s ccodolo-agent /usr/local/bin/ccodolo-ssh-sign
 {{- end }}
+{{- end }}
+{{- if .GitSSH }}
+# Send every SSH connection to the git gateway, and trust the session's host
+# key for every host. A user's own ssh config can still override this, and
+# docs/git-keys.md says what that means.
+RUN mkdir -p /etc/ssh/ssh_config.d \
+ && printf '%s\n' \
+    'Host *' \
+    '  ProxyCommand /usr/local/bin/ccodolo-agent connect %h %p' \
+    '  HostKeyAlias ccodolo-gateway' \
+    '  KnownHostsCommand /usr/local/bin/ccodolo-agent known-hosts' \
+    '  UserKnownHostsFile /dev/null' \
+    '  GlobalKnownHostsFile /dev/null' \
+    '  StrictHostKeyChecking yes' \
+    '  IdentityFile none' \
+    '  IdentityAgent none' \
+    '  ControlMaster no' \
+    '  LogLevel ERROR' \
+    > /etc/ssh/ssh_config.d/00-ccodolo.conf \
+ && chmod 0644 /etc/ssh/ssh_config.d/00-ccodolo.conf
 {{- end }}
 RUN printf '%s\n' \
     '#!/bin/sh' \
