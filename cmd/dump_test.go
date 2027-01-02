@@ -182,3 +182,57 @@ func TestDumpConfigDoesNotMigrate(t *testing.T) {
 		t.Error("dump moved ccodolo.config")
 	}
 }
+
+// dump writes before it validates, so that an invalid config can be read. A value that validation
+// does not show, because it may be a key pasted where a name, a path or a host goes, is not
+// printed by dump either, from either file, as a value or as the one that was replaced.
+func TestDumpHidesWhatValidationDoesNotShow(t *testing.T) {
+	file := func(tag string) string {
+		return `
+[git]
+key = "-----BEGIN OPENSSH PRIVATE KEY----- s3cr3t` + tag + `1"
+signing_key = "s3cr3t` + tag + `2"
+
+[network]
+unknown = "judge"
+allow = ["github.com", "https://user:s3cr3t` + tag + `3@x.example.com/"]
+tcp = ["s3cr3t` + tag + `4 value"]
+deny = ["s3cr3t` + tag + `5!"]
+blocklists = ["s3cr3t` + tag + `6 not a list"]
+proxy_image = "s3cr3t` + tag + `7 image"
+
+[network.credentials]
+GH_TOKEN = ["api.github.com", "s3cr3t` + tag + `8 host"]
+"s3cr3t` + tag + `9-value" = ["github.com"]
+
+[network.judge]
+url = "sk-s3cr3t` + tag + `10"
+key = "sk-s3cr3t` + tag + `11"
+`
+	}
+	for name, tc := range map[string]struct{ global, project string }{
+		"in the project":   {"", file("P")},
+		"in the global":    {file("G"), ""},
+		"in both":          {file("G"), file("P")},
+		"a removed global": {file("G"), "[network.credentials]\n\"s3cr3tG9-value\" = []\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupDumpHome(t, tc.global, tc.project)
+			var buf bytes.Buffer
+			err := dumpConfig(&buf, "demo")
+			if err == nil || !strings.Contains(err.Error(), "invalid config") {
+				t.Fatalf("err = %v, want an invalid config error", err)
+			}
+			out := buf.String()
+			if strings.Contains(out, "s3cr3t") || strings.Contains(err.Error(), "s3cr3t") {
+				t.Errorf("a value that is not shown was printed.\nerr: %v\n%s", err, out)
+			}
+			// What is valid is still there, and each hidden value says that it is hidden.
+			for _, want := range []string{`"github.com"`, `GH_TOKEN = ["api.github.com", "(hidden: `, `key = "(hidden: `, `signing_key = "(hidden: `, `proxy_image = "(hidden: `, `url = "(hidden: `} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the dump lacks %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}

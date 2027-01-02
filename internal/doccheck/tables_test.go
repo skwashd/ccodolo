@@ -14,6 +14,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/agent"
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/extensions"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
 
 // docTable returns the rows of the first table of the page at path (from the
@@ -745,6 +746,80 @@ var mergeTable = []mergeRow{
 		if len(m.Secrets["1password"]) != 0 {
 			t.Errorf("an empty project list should turn the provider off: %v", m.Secrets)
 		}
+	}},
+	{"`key`, `signing_key`, `name`, `email`, `sign`, `gateway_image`, `enabled` (in `[git]`)", "Project overrides global", func(t *testing.T) {
+		g := config.Config{Git: &config.GitConfig{Key: "g", SigningKey: "g", Name: "g", Email: "g", Sign: bp(true), GatewayImage: "g", Enabled: bp(true)}}
+		p := config.Config{Git: &config.GitConfig{Key: "p", SigningKey: "p", Name: "p", Email: "p", Sign: bp(false), GatewayImage: "p", Enabled: bp(false)}}
+		m := config.Merge(&g, &p).Git
+		expect(t, "overridden", [6]string{m.Key, m.SigningKey, m.Name, m.Email, m.GatewayImage, fmt.Sprint(*m.Sign, *m.Enabled)}, [6]string{"p", "p", "p", "p", "p", "false false"})
+		m = config.Merge(&g, &config.Config{Git: &config.GitConfig{Name: "p"}}).Git
+		expect(t, "kept", [3]string{m.Key, m.Email, m.Name}, [3]string{"g", "g", "p"})
+	}},
+	{"`hosts` (in `[git]`)", "Union by host and port. For a host in both files, each field the project sets replaces the global one", func(t *testing.T) {
+		g := config.Config{Git: &config.GitConfig{Hosts: []config.GitHost{{Host: "a.example.com", HostKey: "g"}, {Host: "b.example.com", Port: 2222}}}}
+		p := config.Config{Git: &config.GitConfig{Hosts: []config.GitHost{{Host: "a.example.com", Push: []string{"p/r"}}, {Host: "b.example.com"}, {Host: "c.example.com"}}}}
+		hosts := config.Merge(&g, &p).Git.Hosts
+		expect(t, "count", len(hosts), 4)
+		expect(t, "host in both keeps the global host_key", [2]string{hosts[0].HostKey, hosts[0].Push[0]}, [2]string{"g", "p/r"})
+		expect(t, "another port is another host", [2]int{hosts[1].Port, hosts[2].Port}, [2]int{2222, 0})
+	}},
+	{"`push`, `fetch`, `public` (in a host)", "The project value replaces the global one for that host. It is not a union", func(t *testing.T) {
+		host := func(push, fetch []string, public *bool) *config.Config {
+			return &config.Config{Git: &config.GitConfig{Hosts: []config.GitHost{{Host: "github.com", Push: push, Fetch: fetch, Public: public}}}}
+		}
+		h := config.Merge(host([]string{"a/b"}, []string{"a/c"}, bp(true)), host([]string{"x/y"}, nil, bp(false))).Git.Hosts[0]
+		expect(t, "push replaced", h.Push, []string{"x/y"})
+		expect(t, "fetch kept", h.Fetch, []string{"a/c"})
+		expect(t, "public replaced", *h.Public, false)
+		h = config.Merge(host([]string{"a/b"}, nil, nil), host([]string{}, nil, nil)).Git.Hosts[0]
+		expect(t, "empty list means none", h.Push, []string{})
+	}},
+	{"`unknown`, `focus`, `proxy_image`, `proxy_memory`, `max_connections`, `allow_runtime_socket`, `enabled` (in `[network]`)", "Project overrides global", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Unknown: "g", Focus: "g", ProxyImage: "g", ProxyMemory: "3g", MaxConnections: 16, AllowRuntimeSocket: bp(true), Enabled: bp(true)}}
+		p := config.Config{Network: &config.NetworkConfig{Unknown: "p", Focus: "p", ProxyImage: "p", ProxyMemory: "4g", MaxConnections: 32, AllowRuntimeSocket: bp(false), Enabled: bp(false)}}
+		m := config.Merge(&g, &p).Network
+		expect(t, "overridden", [7]string{m.Unknown, m.Focus, m.ProxyImage, m.ProxyMemory, fmt.Sprint(m.MaxConnections), fmt.Sprint(*m.AllowRuntimeSocket), fmt.Sprint(*m.Enabled)}, [7]string{"p", "p", "p", "4g", "32", "false", "false"})
+		m = config.Merge(&g, &config.Config{Network: &config.NetworkConfig{Focus: "p"}}).Network
+		expect(t, "kept", [5]string{m.Unknown, m.ProxyImage, m.ProxyMemory, fmt.Sprint(m.MaxConnections), m.Focus}, [5]string{"g", "g", "3g", "16", "p"})
+	}},
+	{"`allow`, `tcp`, `deny` (in `[network]`)", "Union, global entries first", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Unknown: "deny", Allow: []string{"a.example.com"}, TCP: []string{"10.0.0.5:5432"}, Deny: []string{"d.example.com"}}}
+		p := config.Config{Network: &config.NetworkConfig{Allow: []string{"a.example.com", "b.example.com"}, TCP: []string{"db.example.com:5432"}, Deny: []string{"a.example.com"}}}
+		m := config.Merge(&g, &p).Network
+		expect(t, "allow", m.Allow, []string{"a.example.com", "b.example.com"})
+		expect(t, "tcp", m.TCP, []string{"10.0.0.5:5432", "db.example.com:5432"})
+		expect(t, "deny", m.Deny, []string{"d.example.com", "a.example.com"})
+		// deny wins: the policy of the merge has no a.example.com and no tcp entry for 10.0.0.5.
+		in, err := config.Merge(&g, &config.Config{Network: &config.NetworkConfig{Deny: []string{"a.example.com", "10.0.0.5"}}}).NetworkInput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol, err := netpolicy.Build(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expect(t, "deny wins", [3]bool{pol.AllowsHost("a.example.com"), pol.AllowedTCP("10.0.0.5", 5432), pol.Denied("a.example.com", 443)}, [3]bool{false, false, true})
+	}},
+	{"`blocklists` (in `[network]`)", "Union, global entries first", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Blocklists: []string{"https://lists.example.com/a.txt"}}}
+		p := config.Config{Network: &config.NetworkConfig{Blocklists: []string{"https://lists.example.com/a.txt", "https://lists.example.com/b.txt"}}}
+		expect(t, "blocklists", config.Merge(&g, &p).Network.Blocklists, []string{"https://lists.example.com/a.txt", "https://lists.example.com/b.txt"})
+		// A project cannot remove a global list: an empty project list changes nothing.
+		expect(t, "kept", config.Merge(&g, &config.Config{Network: &config.NetworkConfig{Blocklists: []string{}}}).Network.Blocklists, []string{"https://lists.example.com/a.txt"})
+	}},
+	{"`credentials` (in `[network]`)", "By name", func(t *testing.T) {
+		g := config.Config{Network: &config.NetworkConfig{Credentials: map[string][]string{"A": {"a.example.com", "b.example.com"}, "B": {"b.example.com"}}}}
+		p := config.Config{Network: &config.NetworkConfig{Credentials: map[string][]string{"A": {"c.example.com"}}}}
+		expect(t, "credentials", config.Merge(&g, &p).Network.Credentials, map[string][]string{"A": {"c.example.com"}, "B": {"b.example.com"}})
+	}},
+	{"`url`, `threshold`, `key` (in `[network.judge]`)", "Project overrides global, each on its own", func(t *testing.T) {
+		thr := func(f float64) *float64 { return &f }
+		g := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{URL: "http://g", Key: "G_KEY", Threshold: thr(0.5)}}}
+		p := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{Threshold: thr(1)}}}
+		j := config.Merge(&g, &p).Network.Judge
+		expect(t, "judge", [3]any{j.URL, j.Key, *j.Threshold}, [3]any{"http://g", "G_KEY", 1.0})
+		p2 := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{Key: "P_KEY"}}}
+		expect(t, "key", config.Merge(&g, &p2).Network.Judge.Key, "P_KEY")
 	}},
 }
 

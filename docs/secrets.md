@@ -88,9 +88,40 @@ A secret may not have the same name as:
   another `--secrets` source.
 
 The error names each secret, the source it came from, and what it conflicts
-with. Rename or remove one of the two. A secret that has the same name as a
+with. Rename or remove one of the two. With [`[network]`](network.md) on, the message for `passthrough_vars` also says what each one asks for.
+A secret that has the same name as a
 host variable which is *not* in `passthrough_vars` is fine: the container
-gets the secret.
+gets the secret, or a replacement token for it when `[network]` is on.
+
+## With `[network]` On, the Agent Does Not Get the Value
+
+With [`[network]`](network.md) on, **no variable from `[secrets]` reaches the container with its real value.** The container gets a replacement
+token under the same name, and the real value goes to the proxy sidecar and nowhere else. The proxy swaps the real value in, in a request header, over HTTPS:
+
+- for a name in [`[network.credentials]`](network.md#credentials), at the hosts that you list for it, and those hosts are pinned to it;
+- for every other variable, at the hosts that you listed in `allow` (an entry or a preset) and, for an agent that has a list of its own hosts ([Agent Support](agent-support.md#under-network) says which), at those hosts, and nowhere else. The hosts of `mcp` servers, the agent's connector host and a host that a credential owns are not among them unless you listed them. With a list, a key for the agent's provider that you fetch here is swapped at the provider with no entry in `allow`, and any secret sent in a header to those hosts is swapped there too. Name a key in `[network.credentials]` to limit it to its own hosts. For an agent with no list, add the provider's host to `allow`, or name the key in `[network.credentials]`.
+
+`passthrough_vars` and `[environment]` are not changed by `[network]`: the container gets the real value, and the proxy does not look for it.
+
+Because the container holds a token, a secret that the agent uses for anything but a header sent to an allowed host stops working: a value in a request body or query, a
+database password on a `tcp` entry, a key that a program signs requests with (other than the AWS key pair, below), an SSH key, a value that a program reads and does not send. [What Stops Working](network.md#what-stops-working)
+has the list and what to do. In short, a value that is not a secret goes in `[environment]`, and a value that the agent must hold for real goes in `passthrough_vars`, and not in `[secrets]`.
+
+**AWS keys are signed by the proxy.** When `[secrets]` fetches both `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the proxy holds them and signs requests to AWS with them, at the exact AWS hosts that you name in `allow`. The container gets placeholders that an AWS SDK accepts, and they are not swapped. The limits are in [AWS Keys](network.md#aws-keys): static keys only, no presigned URLs made in the container, and the whole body is held. Nothing has been run against real AWS.
+
+**A setting is not a secret, and ccodolo does not guess which is which.** Every variable that `[secrets]` fetches is held and searched for at every host, so a setting in the secrets environment, such as `NODE_ENV=production`, gets a token in the container, and a request that contains the word anywhere is refused as `secret_leak`. The launch lists every held variable by name, and the refusal names it. Put settings in `[environment]`: see [A Setting Is Not a Secret](network.md#a-setting-is-not-a-secret).
+
+The launch stops, before any container starts, and names the variable, when:
+
+- a variable from `[secrets]` has a value under 8 characters. It cannot be given a token that no other text could be mistaken for, and the agent must not get the real value quietly. Move a setting such as a port to `[environment]`;
+- a variable from `[secrets]` is `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` is not there, or the other way round. The proxy signs with the two together. Add the other one, or move this one to `passthrough_vars` and take it out of the source;
+- a variable from `[secrets]` is `AWS_SESSION_TOKEN`. The proxy's signing has no session token, so temporary credentials (SSO, an assumed role) cannot be held. Put all three AWS names in `passthrough_vars` and take them out of the source: the container then holds the real values. Another `AWS_` name, such as `AWS_BEARER_TOKEN_BEDROCK`, is an ordinary secret;
+- the same name is a secret and in `passthrough_vars` (this stops the launch without `[network]` too): one asks for the real value and the other for a token;
+- there are more than 64 secrets, which is as many as the proxy holds.
+
+The value of a credential comes from `[secrets]` first, and then from the environment of the shell that runs ccodolo.
+A credential with no value, or one under 8 characters, stops the launch and names the variable. A variable that has an empty value is left as it is.
+A value that lives only in your secrets provider and that the agent has to hold as it is has no way in with `[network]` on: [What Stops Working](network.md#what-stops-working) says what to do instead.
 
 ## Some Names Are Not Allowed
 
@@ -173,6 +204,8 @@ a browser sign in. The variable names are in
 listing its own Environment in its `[secrets]`: a project value overrides a
 global one of the same name. This needs the `ccodolo-1password` build.
 Untested: no real 1Password app was used with an agent's token.
+
+With [`[network]`](network.md) on, the agent holds a token and not the login, and the proxy swaps the login in at the hosts that you listed in `allow`, and at the agent's own hosts for an agent that has a list of them ([Agent Support](agent-support.md#under-network)). For an agent with no list, add the provider's host to `allow`, or name the variable in `[network.credentials]` with the provider's host, which also pins it. An agent that has only a browser login keeps that token in the container, where the proxy cannot hold it: see [Do Not Log In Inside the Container](network.md#do-not-log-in-inside-the-container). Untested with a real login.
 
 ## Bitwarden Is Not Supported
 

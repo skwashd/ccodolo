@@ -3,11 +3,15 @@ package config
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/skwashd/ccodolo/internal/blocklist"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 )
 
 // WriteAnnotated writes merged as TOML, with a comment on each entry naming
@@ -46,6 +50,8 @@ func WriteAnnotated(w io.Writer, global, project, merged *Config) error {
 	writeEnvironment(&b, global.Environment, merged)
 	writeSecrets(&b, global.Secrets, merged)
 	writeMCPServers(&b, global.MCPServers, project.MCPServers, merged)
+	writeGit(&b, global, project, merged)
+	writeNetwork(&b, global, project, merged)
 
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -460,4 +466,253 @@ func quote(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// writeGit writes the merged [git] section, then each host as a [[git.hosts]]
+// table, with the file each value came from. A value that a project set over
+// a global one shows the old value. A project list replaces the global list,
+// so the note shows the whole list it replaced.
+func writeGit(b *strings.Builder, global, project, merged *Config) {
+	g := merged.Git
+	if g == nil {
+		return
+	}
+	var gg, pg GitConfig
+	if global.Git != nil {
+		gg = *global.Git
+	}
+	if project.Git != nil {
+		pg = *project.Git
+	}
+	b.WriteString("\n[git]\n")
+
+	str := func(key, value, globalValue string) {
+		if value == "" {
+			return
+		}
+		origin := merged.GitOrigin(key)
+		writeLine(b, "", key+" = "+quote(value), overrideNote(origin, origin == OriginProject && globalValue != "", quote(globalValue)))
+	}
+	flag := func(key string, value, globalValue *bool) {
+		if value == nil {
+			return
+		}
+		origin := merged.GitOrigin(key)
+		prev := ""
+		if globalValue != nil {
+			prev = fmt.Sprint(*globalValue)
+		}
+		writeLine(b, "", key+" = "+fmt.Sprint(*value), overrideNote(origin, origin == OriginProject && globalValue != nil, prev))
+	}
+	flag("enabled", g.Enabled, gg.Enabled)
+	// A reference or a path, and a private key when one was pasted here.
+	str("key", dumpValue(g.Key, validGitKeyRef), dumpValue(gg.Key, validGitKeyRef))
+	str("signing_key", dumpValue(g.SigningKey, validGitKeyRef), dumpValue(gg.SigningKey, validGitKeyRef))
+	str("name", g.Name, gg.Name)
+	str("email", g.Email, gg.Email)
+	flag("sign", g.Sign, gg.Sign)
+	str("gateway_image", g.GatewayImage, gg.GatewayImage)
+
+	find := func(hosts []GitHost, h GitHost) (GitHost, bool) {
+		for _, x := range hosts {
+			if gitHostKey(x) == gitHostKey(h) {
+				return x, true
+			}
+		}
+		return GitHost{}, false
+	}
+	for i, h := range g.Hosts {
+		gh, inGlobal := find(gg.Hosts, h)
+		_, inProject := find(pg.Hosts, h)
+		note := string(merged.GitHostOrigin(i, "host"))
+		if inGlobal && inProject {
+			note = "global and project"
+		}
+		b.WriteString("\n")
+		writeLine(b, "", "[[git.hosts]]", note)
+		writeLine(b, "", "host = "+quote(h.Host), "")
+		if h.Port != 0 {
+			origin := merged.GitHostOrigin(i, "port")
+			writeLine(b, "", "port = "+strconv.Itoa(h.Port), overrideNote(origin, origin == OriginProject && gh.Port != 0, strconv.Itoa(gh.Port)))
+		}
+		if h.HostKey != "" {
+			origin := merged.GitHostOrigin(i, "host_key")
+			writeLine(b, "", "host_key = "+quote(h.HostKey), overrideNote(origin, origin == OriginProject && gh.HostKey != "", quote(gh.HostKey)))
+		}
+		list := func(key string, value, globalValue []string) {
+			if value == nil {
+				return
+			}
+			origin := merged.GitHostOrigin(i, key)
+			prev := "[" + quoteList(globalValue) + "]"
+			writeLine(b, "", key+" = ["+quoteList(value)+"]", overrideNote(origin, origin == OriginProject && globalValue != nil, prev))
+		}
+		list("push", h.Push, gh.Push)
+		list("fetch", h.Fetch, gh.Fetch)
+		if h.Public != nil {
+			origin := merged.GitHostOrigin(i, "public")
+			prev := ""
+			if gh.Public != nil {
+				prev = fmt.Sprint(*gh.Public)
+			}
+			writeLine(b, "", "public = "+fmt.Sprint(*h.Public), overrideNote(origin, origin == OriginProject && gh.Public != nil, prev))
+		}
+	}
+}
+
+// writeNetwork writes the merged [network] section, then [network.credentials]
+// and [network.judge], with the file each value came from. A value that a
+// project set over a global one shows the old value. The lists are unions, so
+// each entry shows the file that listed it first.
+func writeNetwork(b *strings.Builder, global, project, merged *Config) {
+	n := merged.Network
+	if n == nil {
+		return
+	}
+	var gn, pn NetworkConfig
+	if global.Network != nil {
+		gn = *global.Network
+	}
+	if project.Network != nil {
+		pn = *project.Network
+	}
+	b.WriteString("\n[network]\n")
+
+	str := func(key, field, value, globalValue string) {
+		if value == "" {
+			return
+		}
+		origin := merged.NetworkOrigin(field)
+		writeLine(b, "", key+" = "+quote(value), overrideNote(origin, origin == OriginProject && globalValue != "", quote(globalValue)))
+	}
+	flag := func(key string, value, globalValue *bool) {
+		if value == nil {
+			return
+		}
+		origin := merged.NetworkOrigin(key)
+		prev := ""
+		if globalValue != nil {
+			prev = fmt.Sprint(*globalValue)
+		}
+		writeLine(b, "", key+" = "+fmt.Sprint(*value), overrideNote(origin, origin == OriginProject && globalValue != nil, prev))
+	}
+	flag("enabled", n.Enabled, gn.Enabled)
+	str("unknown", "unknown", n.Unknown, gn.Unknown)
+	for _, l := range []struct {
+		key          string
+		merged, g, p []string
+		ok           func(string) bool
+	}{
+		{"allow", n.Allow, gn.Allow, pn.Allow, netpolicy.Showable}, {"tcp", n.TCP, gn.TCP, pn.TCP, netpolicy.Showable},
+		{"deny", n.Deny, gn.Deny, pn.Deny, netpolicy.Showable}, {"blocklists", n.Blocklists, gn.Blocklists, pn.Blocklists, validBlocklistSource},
+	} {
+		writeNameList(b, l.key, dumpValues(l.g, l.ok), dumpValues(l.p, l.ok), dumpValues(l.merged, l.ok), func(i int) StepOrigin { return merged.NetworkListOrigin(l.key, i) })
+	}
+	flag("allow_runtime_socket", n.AllowRuntimeSocket, gn.AllowRuntimeSocket)
+	str("focus", "focus", n.Focus, gn.Focus)
+	str("proxy_image", "proxy_image", dumpValue(n.ProxyImage, validImageRef), dumpValue(gn.ProxyImage, validImageRef))
+	str("proxy_memory", "proxy_memory", n.ProxyMemory, gn.ProxyMemory)
+	if n.MaxConnections != 0 {
+		origin := merged.NetworkOrigin("max_connections")
+		prev := ""
+		if gn.MaxConnections != 0 {
+			prev = fmt.Sprint(gn.MaxConnections)
+		}
+		writeLine(b, "", "max_connections = "+fmt.Sprint(n.MaxConnections), overrideNote(origin, origin == OriginProject && gn.MaxConnections != 0, prev))
+	}
+
+	if len(n.Credentials) > 0 || len(merged.NetworkOrigins.removed()) > 0 {
+		b.WriteString("\n[network.credentials]\n")
+		for _, name := range sortedKeys(merged.NetworkOrigins.removed()) {
+			// A comment, because an empty list is not valid in a merged config.
+			writeLine(b, "", "# "+bareOrQuoted(dumpValue(name, validEnvVarName))+" removed by the project (global: ["+quoteList(dumpValues(merged.NetworkOrigins.removed()[name], netpolicy.Showable))+"])", "")
+		}
+		for _, name := range sortedKeys(n.Credentials) {
+			origin := merged.NetworkCredentialOrigin(name)
+			prev, inGlobal := gn.Credentials[name]
+			// A name is a variable's name, and a value when one was pasted here.
+			writeLine(b, "", bareOrQuoted(dumpValue(name, validEnvVarName))+" = ["+quoteList(dumpValues(n.Credentials[name], netpolicy.Showable))+"]",
+				overrideNote(origin, origin == OriginProject && inGlobal, "["+quoteList(dumpValues(prev, netpolicy.Showable))+"]"))
+		}
+	}
+	if j := n.Judge; j != nil {
+		var gj NetworkJudge
+		if gn.Judge != nil {
+			gj = *gn.Judge
+		}
+		b.WriteString("\n[network.judge]\n")
+		str("url", "judge.url", dumpJudgeURL(j.URL), dumpJudgeURL(gj.URL))
+		// The name of a variable, and a key when one was pasted here.
+		str("key", "judge.key", dumpValue(j.Key, validEnvVarName), dumpValue(gj.Key, validEnvVarName))
+		if j.Threshold != nil {
+			origin := merged.NetworkOrigin("judge.threshold")
+			prev := ""
+			if gj.Threshold != nil {
+				prev = formatFloat(*gj.Threshold)
+			}
+			writeLine(b, "", "threshold = "+formatFloat(*j.Threshold), overrideNote(origin, origin == OriginProject && gj.Threshold != nil, prev))
+		}
+	}
+}
+
+// formatFloat writes a float as TOML does: a whole number keeps its ".0".
+func formatFloat(f float64) string {
+	s := strconv.FormatFloat(f, 'g', -1, 64)
+	if !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	return s
+}
+
+// judgeURLHidden stands for a judge URL that dump will not print.
+const judgeURLHidden = "(hidden: the url has a user name, a query or a fragment)"
+
+// dumpHidden stands for a value that dump will not print.
+const dumpHidden = "(hidden: it is not valid here, so it may be a pasted secret)"
+
+// dumpValue returns a value for dump, or dumpHidden when it is not what its key takes. dump writes
+// before it validates, so that an invalid config can still be read, and validation does not show
+// such a value either: a key pasted where a name or a path goes must not reach a terminal or a
+// bug report. Every value whose validation message says that it is not shown goes through here.
+func dumpValue(v string, ok func(string) bool) string {
+	if v == "" || ok(v) {
+		return v
+	}
+	return dumpHidden
+}
+
+// dumpValues is dumpValue for a list. A nil list stays nil, which dump tells from an empty one.
+func dumpValues(vs []string, ok func(string) bool) []string {
+	if vs == nil {
+		return nil
+	}
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = dumpValue(v, ok)
+	}
+	return out
+}
+
+func validEnvVarName(s string) bool { return envVarNameRegexp.MatchString(s) }
+
+func validBlocklistSource(s string) bool {
+	_, err := blocklist.ParseSource(s)
+	return err == nil
+}
+
+// dumpJudgeURL returns the URL for dump, or judgeURLHidden when it has a user
+// part, a query or a fragment, where a key could be, or dumpHidden when it is
+// not a URL that the judge can have.
+func dumpJudgeURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err == nil && (u.User != nil || strings.ContainsAny(raw, "?#")) {
+		return judgeURLHidden
+	}
+	if validateJudgeURL(raw) != nil {
+		return dumpHidden
+	}
+	return raw
 }

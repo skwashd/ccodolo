@@ -14,6 +14,7 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 	t.Helper()
 	tmuxOn, tmuxOff := true, false
 	cpus, moreCPUs := 2, 4
+	globalThreshold, projectThreshold := 0.9, 1.0
 	global = &Config{
 		Agent:           "claude",
 		Runtime:         "docker",
@@ -28,6 +29,21 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		Environment:     map[string]string{"AWS_PROFILE": "dev", "REGION": "global"},
 		PassthroughVars: []string{"GITHUB_TOKEN"},
 		Secrets:         map[string]SecretRefs{"1password": {"global-ref", "shared-ref"}},
+		Git: &GitConfig{
+			Key: "op://Private/GitHub/private key", Name: "Global Name", Email: "global@example.com",
+			Sign: &tmuxOn, GatewayImage: "mirror.example.com/gateway",
+			Hosts: []GitHost{
+				{Host: "github.com", Push: []string{"me/app", "me/lib"}, Fetch: []string{"org/shared"}, Public: &tmuxOn},
+				{Host: "git.example.com", Port: 2222, HostKey: testHostKey},
+			},
+		},
+		Network: &NetworkConfig{
+			Unknown: "deny", Allow: []string{"@github", "docs.example.com"}, TCP: []string{"10.20.0.15:5432"},
+			Deny: []string{"gist.github.com"}, Focus: "Global focus.", ProxyImage: "mirror.example.com/proxy", ProxyMemory: "3g", MaxConnections: 16,
+			AllowRuntimeSocket: &tmuxOff,
+			Credentials:        map[string][]string{"GH_TOKEN": {"github.com"}, "NPM_TOKEN": {"registry.npmjs.org"}},
+			Judge:              &NetworkJudge{URL: "http://host.docker.internal:8000", Threshold: &globalThreshold},
+		},
 
 		MCP:               []string{"github", "shared"},
 		Plugins:           []string{"global-plugin"},
@@ -51,6 +67,19 @@ func annotateFixture(t *testing.T) (global, project *Config) {
 		Environment:     map[string]string{"REGION": "project", "has.dot": "x"},
 		PassthroughVars: []string{"GITHUB_TOKEN", "NPM_TOKEN"},
 		Secrets:         map[string]SecretRefs{"1password": {"shared-ref", "project-ref"}},
+		Git: &GitConfig{
+			Enabled: &tmuxOn, Name: "Project Name", SigningKey: "~/.ssh/sign", Sign: &tmuxOff,
+			Hosts: []GitHost{
+				{Host: "github.com", Push: []string{}, Public: &tmuxOff},
+				{Host: "gitlab.com", Fetch: []string{"grp/sub/repo"}},
+			},
+		},
+		Network: &NetworkConfig{
+			Enabled: &tmuxOn, Unknown: "judge", Allow: []string{"@npm", "docs.example.com"}, TCP: []string{"db.example.com:5432"},
+			Deny: []string{"*.evil.example.com"}, Focus: "Project focus.", AllowRuntimeSocket: &tmuxOn, MaxConnections: 32,
+			Credentials: map[string][]string{"GH_TOKEN": {"api.github.com"}},
+			Judge:       &NetworkJudge{Threshold: &projectThreshold},
+		},
 
 		MCP:               []string{"shared", "docs"},
 		Plugins:           []string{},
@@ -113,7 +142,7 @@ func TestWriteAnnotatedRoundTrip(t *testing.T) {
 	want.Build.CustomStepOrigins, want.Build.RootStepOrigins = nil, nil
 	want.EnvironmentOrigins, want.SecretOrigins = nil, nil
 	want.MCPOrigins, want.PluginOrigins, want.MCPServerOrigins = nil, nil, nil
-	want.ConnectorOrigins = nil
+	want.ConnectorOrigins, want.GitOrigins, want.NetworkOrigins = nil, nil, nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("round trip differs\n got: %+v\nwant: %+v\noutput:\n%s", got, want, b.String())
 	}
@@ -150,6 +179,42 @@ func TestWriteAnnotatedNotes(t *testing.T) {
 		`"has.dot" = "x"  # project`,
 		`  "global-ref",  # global`,
 		`  "shared-ref",  # project`,
+		`[git]`,
+		`key = "op://Private/GitHub/private key"  # global`,
+		`name = "Project Name"  # project (overrides global: "Global Name")`,
+		`email = "global@example.com"  # global`,
+		`signing_key = "~/.ssh/sign"  # project`,
+		`sign = false  # project (overrides global: true)`,
+		`enabled = true  # project`,
+		`gateway_image = "mirror.example.com/gateway"  # global`,
+		`[[git.hosts]]  # global and project`,
+		`push = []  # project (overrides global: ["me/app", "me/lib"])`,
+		`fetch = ["org/shared"]  # global`,
+		`public = false  # project (overrides global: true)`,
+		`[[git.hosts]]  # global`,
+		`port = 2222  # global`,
+		`host_key = "` + testHostKey + `"  # global`,
+		`[[git.hosts]]  # project`,
+		`fetch = ["grp/sub/repo"]  # project`,
+		`[network]`,
+		`enabled = true  # project`,
+		`unknown = "judge"  # project (overrides global: "deny")`,
+		`  "@github",  # global`,
+		`  "@npm",  # project`,
+		`  "docs.example.com",  # global`,
+		`  "10.20.0.15:5432",  # global`,
+		`  "db.example.com:5432",  # project`,
+		`  "*.evil.example.com",  # project`,
+		`allow_runtime_socket = true  # project (overrides global: false)`,
+		`focus = "Project focus."  # project (overrides global: "Global focus.")`,
+		`proxy_image = "mirror.example.com/proxy"  # global`,
+		`proxy_memory = "3g"  # global`,
+		`max_connections = 32  # project (overrides global: 16)`,
+		"[network.credentials]\n",
+		`GH_TOKEN = ["api.github.com"]  # project (overrides global: ["github.com"])`,
+		`NPM_TOKEN = ["registry.npmjs.org"]  # global`,
+		`url = "http://host.docker.internal:8000"  # global`,
+		`threshold = 1.0  # project (overrides global: 0.9)`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)

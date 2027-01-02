@@ -44,6 +44,7 @@ var (
 	flagDashboard   bool
 	flagSecrets     []string
 	flagNoSecrets   bool
+	flagFocus       string
 	flagMCPs        string
 	flagConnectors  string
 )
@@ -94,6 +95,7 @@ func init() {
 	rootCmd.Flags().StringVar(&flagConnectors, "connectors", "", "Comma-separated account connectors to turn on, saved as the project's account_connectors; names may contain spaces. Empty means none. For a new project or with --reconfigure")
 	rootCmd.Flags().StringArrayVar(&flagSecrets, "secrets", nil, "Secrets source as <provider>:<ref>, for this run only; repeatable. Replaces [secrets] from config")
 	rootCmd.Flags().BoolVar(&flagNoSecrets, "no-secrets", false, "Skip the secrets sources in config for this run")
+	rootCmd.Flags().StringVar(&flagFocus, "focus", "", "What this session is for, in a sentence or two, for this run only. The judge of [network] compares each request with it, in place of focus in config")
 	// Deprecated in favour of the dashboard subcommand; hidden from help but
 	// still accepted so existing scripts and aliases keep working.
 	rootCmd.Flags().BoolVar(&flagDashboard, "dashboard", false, "Deprecated: use `ccodolo dashboard`")
@@ -402,10 +404,56 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// --focus is the focus of this run, for the judge. The proxy is given it when the
+	// session starts, so it means nothing on a run that starts none.
+	if flagFocus != "" {
+		switch {
+		case flagExec:
+			return fmt.Errorf("--focus cannot be used with --exec: the focus is set when the session starts; --exec attaches to a running one")
+		case flagBuildOnly:
+			return fmt.Errorf("--focus cannot be used with --build-only: the focus is set when the session starts, and a build has none")
+		}
+		if err := cfg.ApplyFocus(flagFocus); err != nil {
+			return err
+		}
+	}
+
 	// Handle --exec mode. [secrets] from config is ignored: the running
 	// container already has the values it was started with.
 	if flagExec {
 		return dockerExec(rt, flagProject, workdir)
+	}
+
+	// A launch that [network] would change stops here, before anything is
+	// planned or built. --build-only starts no container, so it is not
+	// stopped. With both sections on, this stop is the one the user sees.
+	if !flagBuildOnly {
+		if err := checkNetworkReady(cfg, rt); err != nil {
+			return err
+		}
+		// What the proxy's load would refuse, and the host can know now.
+		if err := checkNetworkLoad(cfg); err != nil {
+			return err
+		}
+		// What can be checked about [git] without a container, before the
+		// build: the host key of each host, whether this build can read the
+		// key, a variable that ccodolo owns, and an address that the gateway
+		// would refuse.
+		if err := checkGitHostKeys(cfg); err != nil {
+			return err
+		}
+		if err := checkGitKeyBuild(cfg); err != nil {
+			return err
+		}
+		if err := checkGitReservedNames(cfg, nil); err != nil {
+			return err
+		}
+		if err := checkNetworkReservedNames(cfg, nil); err != nil {
+			return err
+		}
+		if err := checkGitIdentityEnvironment(cfg); err != nil {
+			return err
+		}
 	}
 
 	// Work out the mcp, plugins and account_connectors launch before the
@@ -441,10 +489,13 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		if n := docker.GitGuardNotice(cfg, workdir); n != "" {
 			fmt.Fprintln(os.Stderr, "Note:", n)
 		}
+		if w := docker.RuntimeSocketWarning(rt, cfg, workdir); w != "" {
+			fmt.Fprintln(os.Stderr, "Warning:", w)
+		}
 	}
 
 	// Build image.
-	imageTag, err := dockerBuild(rt, cfg, flagProject, projectPath, flagRebuild)
+	imageTag, imageCA, err := buildProjectImageCA(rt, cfg, flagProject, projectPath, flagRebuild)
 	if err != nil {
 		return fmt.Errorf("building image: %w", err)
 	}
@@ -461,12 +512,38 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// passthrough_vars and secrets are known now: the same check for them.
+	if err := checkGitIdentityVars(cfg, secretVars, os.Getenv); err != nil {
+		return err
+	}
+	if err := checkGitReservedNames(cfg, secrets.Names(secretVars)); err != nil {
+		return err
+	}
+	if err := checkNetworkReservedNames(cfg, secrets.Names(secretVars)); err != nil {
+		return err
+	}
+	// Each name in [network.credentials] needs a value, from the secrets that were
+	// just fetched or from the environment. The launch stops here, before the
+	// sidecars, and names the variables and no value.
+	if err := checkNetworkCredentialValues(cfg, secretVars, os.Getenv); err != nil {
+		return err
+	}
+	// The judge's key, the same way: a name with no value stops the launch.
+	if err := checkNetworkJudgeKey(cfg, secretVars, os.Getenv); err != nil {
+		return err
+	}
 
 	// Secrets and passthrough_vars are known now, so names can be compared:
 	// a clash with a variable ccodolo sets is an error, and a variable a
 	// server needs but will not get is a warning. Files change only after
 	// this, so an error leaves them as they were.
-	warnings, err := ext.CheckVars(cfg, secrets.Names(secretVars), func(name string) bool {
+	// A name in [network.credentials] reaches the container too, as a placeholder,
+	// so a server that reads it is not a warning.
+	varNames := secrets.Names(secretVars)
+	if cfg.NetworkEnabled() {
+		varNames = append(varNames, cfg.Network.CredentialNames()...)
+	}
+	warnings, err := ext.CheckVars(cfg, varNames, func(name string) bool {
 		return os.Getenv(name) != ""
 	})
 	if err != nil {
@@ -475,12 +552,23 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "Warning:", w)
 	}
+	// Run container. The launch arguments go in front of the user's.
+	runArgs := append(slices.Clone(ext.Args), args...)
+
+	reportUnusedBlocklists(cfg)
+	// With [network] on (checkNetworkReady stopped what is not ready), the
+	// proxy comes up first, and with [git] the gateway beside it.
+	if cfg.NetworkEnabled() {
+		return launchWithNetwork(rt, cfg, ext, flagProject, projectPath, workdir, imageTag, imageCA, runArgs, secretVars)
+	}
+	// With [git] on, the gateway comes up before anything is written, and the
+	// agent starts only if it did.
+	if cfg.GitEnabled() {
+		return launchWithGit(rt, cfg, ext, flagProject, projectPath, workdir, imageTag, runArgs, secretVars)
+	}
 	if err := ext.Apply(time.Now()); err != nil {
 		return err
 	}
-
-	// Run container. The launch arguments go in front of the user's.
-	runArgs := append(slices.Clone(ext.Args), args...)
 	return dockerRun(rt, ext.Configure(cfg), flagProject, workdir, imageTag, runArgs, secretVars)
 }
 

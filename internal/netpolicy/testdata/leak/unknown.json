@@ -1,0 +1,23 @@
+{
+  "cases": [
+    { "name": "unknown allow passes a name", "policy": "open",
+      "request": { "url": "/", "host": "other.test", "sni": "other.test" },
+      "allow": true, "code": "unknown_allowed" },
+    { "name": "unknown allow still passes a listed name by its rule", "policy": "open",
+      "request": { "url": "/", "host": "example.com", "sni": "example.com" },
+      "allow": true, "code": "allowed" },
+    { "name": "unknown judge refuses a name with its own code", "policy": "judge",
+      "why": "until task 18 there is no judge, and a host that nothing names is never allowed",
+      "request": { "url": "/", "host": "other.test", "sni": "other.test" },
+      "allow": false, "code": "judge_unavailable", "hint": true },
+    { "name": "unknown judge passes a listed name", "policy": "judge",
+      "request": { "url": "/", "host": "example.com", "sni": "example.com" },
+      "allow": true, "code": "allowed" },
+    { "name": "unknown deny refuses a name", "policy": "web",
+      "request": { "url": "/", "host": "other.test", "sni": "other.test" },
+      "allow": false, "code": "not_allowed", "hint": true },
+    { "name": "a request to a tcp host is not web traffic", "policy": "web",
+      "request": { "url": "/", "host": "db.example.test:5432", "sni": "db.example.test" },
+      "allow": false, "code": "not_allowed", "hint": true }
+  ]
+}

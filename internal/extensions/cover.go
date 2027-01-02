@@ -9,11 +9,11 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/fsutil"
+	"github.com/skwashd/ccodolo/internal/gitenv"
 )
 
 // Covering a repository file.
@@ -39,7 +39,6 @@ const (
 	coverOriginalDir = coverDir + "/original"
 	coverAttributes  = coverDir + "/attributes"
 	coverFilter      = "ccodolo-cover"
-	gitConfigCount   = "GIT_CONFIG_COUNT"
 )
 
 // coverEmpty is the empty server list both agents read.
@@ -57,6 +56,7 @@ type cover struct {
 type coverPlan struct {
 	mounts   []config.Volume
 	env      map[string]string
+	entries  []gitenv.Entry // the git entries behind env, kept so one list can be built with signing
 	files    []StaticFile
 	notice   string
 	reserved bool // GIT_CONFIG_* are ours
@@ -114,17 +114,18 @@ func planCover(in *input, c cover) (coverPlan, error) {
 		config.Volume{Host: attrPath, Container: coverAttributes, ReadOnly: true},
 	)
 	p.files = append(p.files, StaticFile{Path: attrPath, Data: []byte(c.rel + " filter=" + coverFilter + "\n")})
-	env, err := gitConfigEnv(in.cfg.Environment, [][2]string{
+	entries := []gitenv.Entry{
 		{"core.attributesFile", coverAttributes},
 		{"filter." + coverFilter + ".clean", coverCleanCommand(containerWorkdir, path.Join(coverOriginalDir, path.Base(c.rel)))},
 		// required needs a smudge command too: without one git fails when it checks the file out (stash, switch).
 		{"filter." + coverFilter + ".smudge", "cat"},
 		{"filter." + coverFilter + ".required", "true"},
-	})
+	}
+	env, err := gitenv.Env(in.cfg.Environment, entries, nil)
 	if err != nil {
 		return coverPlan{}, err
 	}
-	p.env = env
+	p.env, p.entries = env, entries
 	p.reserved = true
 	p.notice += "; git in the container keeps recording the real file. If the host replaces the file (git pull does), the cover is gone until the next launch"
 	return p, nil
@@ -159,7 +160,8 @@ func (p coverPlan) apply(l *Launch) {
 		for k, v := range p.env {
 			l.Env[k] = v
 		}
-		l.Appended = append(l.Appended, gitConfigCount)
+		l.GitEntries = append(l.GitEntries, p.entries...)
+		l.Appended = append(l.Appended, gitenv.CountVar)
 		l.ReservedPrefixes = append(l.ReservedPrefixes, "GIT_CONFIG_")
 	}
 }
@@ -253,28 +255,6 @@ func gitHostEnv() []string {
 		env = append(env, "SYSTEMROOT="+root)
 	}
 	return env
-}
-
-// gitConfigEnv returns the GIT_CONFIG_COUNT, _KEY_n and _VALUE_n variables
-// that add entries after any the [environment] already has. A count that is
-// not a non-negative integer is an error.
-func gitConfigEnv(environment map[string]string, entries [][2]string) (map[string]string, error) {
-	n := 0
-	if v, ok := environment[gitConfigCount]; ok {
-		var err error
-		n, err = strconv.Atoi(strings.TrimSpace(v))
-		if err != nil || n < 0 {
-			return nil, fmt.Errorf("[environment] %s must be a non-negative integer: ccodolo adds git config entries after it", gitConfigCount)
-		}
-	}
-	env := make(map[string]string)
-	for _, e := range entries {
-		env["GIT_CONFIG_KEY_"+strconv.Itoa(n)] = e[0]
-		env["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] = e[1]
-		n++
-	}
-	env[gitConfigCount] = strconv.Itoa(n)
-	return env, nil
 }
 
 // writeStatic writes each static file that is missing or differs.

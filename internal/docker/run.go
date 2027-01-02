@@ -2,6 +2,7 @@ package docker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,11 +21,62 @@ import (
 // when the config does not set one.
 const defaultAppleMemory = "4g"
 
+// RunExtras is what a session with sidecars adds to the agent container's run
+// command. A nil *RunExtras adds nothing, and the argv is then what it was
+// before sidecars. It is a plain struct: the code that starts the sidecars
+// fills it in, and runArgs only reads it.
+type RunExtras struct {
+	// Network is the network the agent joins, with the sidecars.
+	Network string
+	// Env are NAME=value entries for -e. They are never secret: they go in
+	// argv, where ps shows them.
+	Env []string
+	// Secrets reach the container as a bare -e NAME each, with the value in
+	// the environment of the CLI, exactly as the user's [secrets] do.
+	Secrets []secrets.Var
+	// IP is the agent's fixed address on Network. Empty means the runtime picks one.
+	IP string
+	// DNS is the DNS server of the agent. Docker takes it with Network and not
+	// with JoinContainer.
+	DNS string
+	// JoinContainer, when it is not empty, puts the agent in that container's
+	// network (--network container:NAME). Network and DNS are then not used,
+	// because Docker refuses --dns, --publish and a network of its own in that
+	// mode.
+	JoinContainer string
+	// NoPublish leaves out the --publish flags of ports: a sidecar publishes
+	// them, because a container on an internal network cannot.
+	NoPublish bool
+	// Lock is set on Apple's runtime with [network] on: the container then starts
+	// as root with the route lock as its entrypoint (net_apple.go). Nil on Docker.
+	Lock *LockSpec
+	// Session is the id of the sidecar session, which the agent container is
+	// labelled with (ccodolo.session) so that the dashboard can find the session's
+	// log. Empty adds no label.
+	Session string
+	// After is called when the CLI has ended, on a platform where ccodolo
+	// stays alive to wait for it (Windows). On Unix the CLI replaces ccodolo,
+	// so it never runs, and the sidecars stop through their lifeline instead.
+	After func()
+}
+
 // Run launches a new container. secretVars are added to the environment
 // handed to the runtime CLI and reach the container through a bare
 // -e NAME each, so their values are never written to disk or put in argv.
 // The caller has already checked them with secrets.CheckConflicts.
 func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extraArgs []string, secretVars []secrets.Var) error {
+	return RunWith(rt, cfg, project, workdir, imageTag, extraArgs, secretVars, nil)
+}
+
+// RunWith is Run for a session with sidecars. extras is nil for none, and then
+// it is Run. Its secrets are handled as secretVars are, so they are never in
+// argv, a file or this process's environment. On Unix it does not return once
+// it has started the CLI, so the caller must have everything ready first. It
+// returns an error only when the CLI could not be started.
+func RunWith(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extraArgs []string, secretVars []secrets.Var, extras *RunExtras) error {
+	if extras != nil {
+		secretVars = append(slices.Clone(secretVars), extras.Secrets...)
+	}
 	a, err := agent.Parse(cfg.Agent)
 	if err != nil {
 		return err
@@ -41,7 +93,7 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 	containerWorkspace := WorkspacePath(project, workdir)
 	name := containerName(project, workdir, time.Now())
 
-	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, CPULimit(rt, cfg, os.Stderr), secrets.Names(secretVars), extraArgs)
+	args, err := runArgs(rt, cfg, meta, project, projectPath, workdir, name, containerWorkspace, imageTag, CPULimit(rt, cfg, os.Stderr), secrets.Names(secretVars), extraArgs, extras)
 	if err != nil {
 		return err
 	}
@@ -88,7 +140,11 @@ func Run(rt Runtime, cfg *config.Config, project, workdir, imageTag string, extr
 	}
 
 	setTerminalTitle(project)
-	return execCLI(rt, args, secretEnv(secretVars))
+	var after func()
+	if extras != nil {
+		after = extras.After
+	}
+	return execCLIAfter(rt, args, secretEnv(secretVars), after)
 }
 
 // secretEnv formats secret vars as NAME=value entries for the environment
@@ -171,7 +227,7 @@ func credentialMountWarnings(vols []config.Volume) []string {
 	for _, v := range vols {
 		if isCredentialPath(v.Host) || isCredentialPath(v.Container) {
 			warnings = append(warnings, fmt.Sprintf(
-				"Warning: %s is bind-mounted from Windows; Docker Desktop shares files as mode 0777, which OpenSSH and GnuPG reject. Use HTTPS with a credential helper for git instead.",
+				"Warning: %s is bind-mounted from Windows; Docker Desktop shares files as mode 0777, which OpenSSH and GnuPG reject. For git, turn on [git] (docs/git-keys.md) or use HTTPS with a credential helper instead.",
 				v.Container))
 		}
 	}
@@ -238,7 +294,24 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 	if err := checkMountPath(rt, projectPath); err != nil {
 		return fmt.Errorf("project directory: %w", err)
 	}
-	if _, err := gitGuardMounts(cfg, workdir, "/"); err != nil {
+	guard, err := gitGuardMounts(cfg, workdir, "/")
+	if err != nil {
+		return err
+	}
+	// The working directory is bound writable, and so is each guard mount's
+	// source, which can be elsewhere for a linked worktree. A launch from a
+	// parent of the project's sidecar directory would give the agent its log.
+	if sidecarsInUse(cfg, projectPath) {
+		if err := CheckSidecarMount(projectPath, workdir, "the working directory"); err != nil {
+			return err
+		}
+		for _, m := range guard {
+			if err := CheckSidecarMount(projectPath, m.src, "the git directory "+m.src); err != nil {
+				return err
+			}
+		}
+	}
+	if err := checkRuntimeSockets(rt, cfg, workdir); err != nil {
 		return err
 	}
 	for _, v := range cfg.Volumes {
@@ -251,6 +324,11 @@ func CheckMounts(rt Runtime, cfg *config.Config, workdir, projectPath string) er
 		}
 		if err := checkMountPath(rt, hostPath); err != nil {
 			return fmt.Errorf("volume host path %q: %w", v.Host, err)
+		}
+		if sidecarsInUse(cfg, projectPath) {
+			if err := CheckSidecarMount(projectPath, hostPath, fmt.Sprintf("volume host path %q", v.Host)); err != nil {
+				return err
+			}
 		}
 		if err := checkMountPath(rt, v.Container); err != nil {
 			return fmt.Errorf("volume container path %q: %w", v.Container, err)
@@ -328,7 +406,8 @@ func passthroughArgs(cfg *config.Config) []string {
 // nondeterministic input). It still consults the filesystem for agent extra
 // file/dir mounts and the host environment for passthrough vars. secretNames
 // are names only: runArgs never sees a secret value, so it cannot put one
-// in argv.
+// in argv. extras is nil for a launch with no sidecar, which is the argv that
+// every launch had before sidecars.
 func runArgs(
 	rt Runtime,
 	cfg *config.Config,
@@ -337,6 +416,7 @@ func runArgs(
 	cpus int,
 	secretNames []string,
 	extraArgs []string,
+	extras *RunExtras,
 ) ([]string, error) {
 	args := []string{"run", "--rm", "-it"}
 
@@ -354,21 +434,67 @@ func runArgs(
 	args = append(args, memoryArgs(rt, cfg)...)
 	args = append(args, cpuArgs(cpus)...)
 	args = append(args, hardeningArgs(rt)...)
+	lock := extras != nil && extras.Lock != nil
+	if lock {
+		// With [network] on Apple's runtime the container starts as root, with
+		// four capabilities and the route lock as its entrypoint, and the lock
+		// makes it coder. Nothing that could change what runs as root gets in.
+		if rt != RuntimeApple {
+			return nil, errors.New("the route lock is for Apple's runtime")
+		}
+		if extras.IP != "" || extras.JoinContainer != "" {
+			return nil, errors.New("there is no fixed address and no shared network on Apple's runtime: --ip and --network container: do not exist there")
+		}
+		if err := checkLockEnvironment(lockEnvironmentNames(cfg, secretNames, extras)); err != nil {
+			return nil, err
+		}
+		args = append(args, lockContainerArgs(extras.Lock.lowPorts())...)
+	}
 
 	ports, err := portArgs(cfg)
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, ports...)
+	if extras == nil || !extras.NoPublish {
+		args = append(args, ports...)
+	}
 
 	// Container name.
 	args = append(args, "--name", containerName)
 
 	// Labels identify the session to the dashboard (see sessions.go).
 	args = append(args, sessionLabelArgs(project, workdir, cfg.Agent, cfg.TmuxEnabled())...)
+	if lock {
+		// Every exec into this container goes through the lock's as-coder entry point, in
+		// the workspace: --exec and the dashboard read this label (ExecTarget).
+		args = append(args, "--label", LabelLock+"="+containerWorkspace)
+	}
+	if extras != nil && extras.Session != "" {
+		args = append(args, "--label", LabelSession+"="+extras.Session)
+	}
 
-	// Working directory.
-	args = append(args, "-w", containerWorkspace)
+	// A session with sidecars joins their network, or the holder's.
+	switch {
+	case extras != nil && extras.JoinContainer != "":
+		args = append(args, "--network", "container:"+extras.JoinContainer)
+	case extras != nil && extras.Network != "":
+		args = append(args, "--network", extras.Network)
+		if extras.IP != "" {
+			args = append(args, "--ip", extras.IP)
+		}
+		if extras.DNS != "" {
+			args = append(args, "--dns", extras.DNS)
+		}
+	}
+
+	// Working directory. The lock starts in /, because root without its other
+	// capabilities cannot open the project or the home directory, and it changes to
+	// the project as coder.
+	if lock {
+		args = append(args, "-w", "/")
+	} else {
+		args = append(args, "-w", containerWorkspace)
+	}
 
 	// Host paths go through filepath.Join so they are native on every
 	// platform; container paths are always Linux paths.
@@ -400,6 +526,11 @@ func runArgs(
 
 	// Config-defined environment variables.
 	args = append(args, environmentArgs(cfg)...)
+	if extras != nil {
+		for _, e := range extras.Env {
+			args = append(args, "-e", e)
+		}
+	}
 
 	// tmux = false: session.sh execs the agent directly, as before tmux.
 	if !cfg.TmuxEnabled() {
@@ -442,6 +573,14 @@ func runArgs(
 
 	// Image tag.
 	args = append(args, imageTag)
+
+	if lock {
+		// What the image's ENTRYPOINT would have run, which --entrypoint replaced:
+		// the startup runner, the agent and the user's own arguments.
+		command := append([]string{startupRunnerPath}, meta.Entrypoint...)
+		command = append(command, extraArgs...)
+		return append(args, extras.Lock.args(containerWorkspace, command)...), nil
+	}
 
 	// Extra args (passed after --).
 	args = append(args, extraArgs...)
@@ -576,7 +715,14 @@ func Exec(rt Runtime, project, workdir string) error {
 
 	fmt.Fprintf(os.Stderr, "Attaching to container: %s\n", match.ID)
 	setTerminalTitle(project)
-	return execCLI(rt, []string{"exec", "-it", match.ID, "/bin/zsh"}, nil)
+	target := ExecTarget{Runtime: rt}
+	if rt == RuntimeApple {
+		var err error
+		if target, err = appleExecTarget(match.ID); err != nil {
+			return err
+		}
+	}
+	return execCLI(rt, execArgs(target, []string{"-it"}, match.ID, "/bin/zsh"), nil)
 }
 
 // WorkspacePath is where Run mounts the working directory in the container.

@@ -1,0 +1,23 @@
+[
+  {
+    "id": "ccodolosc-git-a1b2c3d4",
+    "configuration": {
+      "id": "ccodolosc-git-a1b2c3d4",
+      "labels": {"ccodolo.role": "git-gateway", "ccodolo.session": "a1b2c3d4"},
+      "image": {"reference": "docker.io/skwashd/ccodolo-git-gateway:v1"}
+    },
+    "status": {
+      "state": "running",
+      "startedDate": "2026-12-27T11:59:58Z",
+      "networks": [
+        {
+          "network": "ccodolosc-net-a1b2c3d4",
+          "hostname": "ccodolosc-git-a1b2c3d4",
+          "ipv4Address": "192.168.64.3/24",
+          "ipv4Gateway": "192.168.64.1",
+          "macAddress": "02:42:ac:11:00:02"
+        }
+      ]
+    }
+  }
+]

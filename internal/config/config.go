@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/skwashd/ccodolo/internal/agent"
+	"github.com/skwashd/ccodolo/internal/fsutil"
 	"github.com/skwashd/ccodolo/internal/tool"
 )
 
@@ -57,6 +59,14 @@ type Config struct {
 	// same as an absent key: see Merge.
 	Secrets map[string]SecretRefs `toml:"secrets,omitempty"`
 
+	// Git is the [git] section. Nil when a file has none, so a config
+	// without it is saved, dumped and launched as it always was.
+	Git *GitConfig `toml:"git,omitempty"`
+
+	// Network is the [network] section. Nil when a file has none, so a config
+	// without it is saved, dumped and launched as it always was.
+	Network *NetworkConfig `toml:"network,omitempty"`
+
 	// EnvironmentOrigins records which config file each Environment key
 	// came from, so a secret that clashes with one can name the file.
 	// Populated by Merge; never serialised. Read it through
@@ -80,6 +90,15 @@ type Config struct {
 	// ConnectorOrigins runs parallel to AccountConnectors.Names. Populated by
 	// Merge; never serialised. Read it through ConnectorOrigin.
 	ConnectorOrigins []StepOrigin `toml:"-"`
+
+	// GitOrigins records the file each [git] value came from. Populated by
+	// Merge; never serialised. Read it through GitOrigin and GitHostOrigin.
+	GitOrigins *GitOrigins `toml:"-"`
+
+	// NetworkOrigins records the file each [network] value came from. Populated
+	// by Merge; never serialised. Read it through NetworkOrigin and the other
+	// Network accessors.
+	NetworkOrigins *NetworkOrigins `toml:"-"`
 }
 
 // SecretProviderNames returns every secrets provider name that may appear
@@ -130,6 +149,32 @@ func ValidEnvVarName(name string) bool {
 // both docker and Apple's container CLI: a number with a k, m, or g suffix
 // (optionally followed by b), e.g. "4g", "4gb", "512M".
 var memoryRegexp = regexp.MustCompile(`^[0-9]+[kKmMgG][bB]?$`)
+
+// ValidMemory reports whether s is a memory size in the form of memoryRegexp.
+// The memory key and [network] proxy_memory both use it.
+func ValidMemory(s string) bool {
+	_, ok := MemoryBytes(s)
+	return ok
+}
+
+// MemoryBytes returns the size that a memory value names, in bytes, with k, m and
+// g as powers of 1024 as Docker reads them. It is false for a value that
+// memoryRegexp refuses, or that does not fit.
+func MemoryBytes(s string) (int64, bool) {
+	if !memoryRegexp.MatchString(s) {
+		return 0, false
+	}
+	s = strings.TrimRight(s, "bB")
+	n, err := strconv.ParseInt(s[:len(s)-1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	shift := map[byte]int{'k': 10, 'm': 20, 'g': 30}[s[len(s)-1]|0x20]
+	if n > (1<<62)>>shift {
+		return 0, false
+	}
+	return n << shift, true
+}
 
 // Runtime values accepted by the top-level runtime key. An empty value
 // means RuntimeDocker.
@@ -380,6 +425,14 @@ func Load(projectPath string) (*Config, error) {
 		}
 	}
 
+	// Merge folds a host that one file lists twice, so each file is
+	// checked on its own first.
+	if err := ValidateGitFiles(global, project); err != nil {
+		return nil, err
+	}
+	if err := ValidateNetworkFiles(global, project); err != nil {
+		return nil, err
+	}
 	merged := Merge(global, project)
 	return merged, nil
 }
@@ -433,24 +486,20 @@ func loadFile(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// Save writes a config to the given path.
+// Save writes a config to the given path, through a temporary file in the same
+// directory and a rename, so that a reader sees the old file or the new one and a
+// failure part way leaves the old one. The file keeps its mode. A path that is a
+// symbolic link stays one, and the file it points to is the one replaced.
 func Save(cfg *Config, path string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
-	f, err := os.Create(path)
+	out, err := encode(cfg)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-
-	enc := toml.NewEncoder(f)
-	if err := enc.Encode(cfg); err != nil {
+	target, err := writeTarget(path)
+	if err != nil {
 		return err
 	}
-	return f.Close()
+	return fsutil.WriteFile(target, out, filePerm(target))
 }
 
 // Merge combines global and project configs according to the merge semantics:
@@ -469,6 +518,8 @@ func Save(cfg *Config, path string) error {
 // - passthrough_vars: union (deduplicated, preserves order; global entries first)
 // - secrets: per provider, global refs then project refs (a ref in both kept once; an empty project list turns the provider off)
 // - mcp, plugins, account_connectors, mcp_servers: see mergeLists and mergeServer in mcp.go
+// - git: see mergeGit in git.go
+// - network: see mergeNetwork in network.go
 //
 // Merge copies what it keeps from its inputs and changes neither.
 func Merge(global, project *Config) *Config {
@@ -629,6 +680,10 @@ func Merge(global, project *Config) *Config {
 
 	result.MCPServers, result.MCPServerOrigins = mergeServers(global.MCPServers, project.MCPServers)
 
+	result.Git, result.GitOrigins = mergeGit(global.Git, project.Git)
+
+	result.Network, result.NetworkOrigins = mergeNetwork(global, project)
+
 	return result
 }
 
@@ -646,7 +701,7 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("invalid runtime %q, must be one of: %v", cfg.Runtime, AllRuntimeNames())
 	}
 
-	if cfg.Memory != "" && !memoryRegexp.MatchString(cfg.Memory) {
+	if cfg.Memory != "" && !ValidMemory(cfg.Memory) {
 		return fmt.Errorf(`invalid memory %q: must be a number with a k, m, or g suffix, e.g. "4g"`, cfg.Memory)
 	}
 
@@ -712,6 +767,14 @@ func Validate(cfg *Config) error {
 			}
 			seenRefs[ref] = true
 		}
+	}
+
+	if err := validateGit(cfg.Git); err != nil {
+		return err
+	}
+
+	if err := validateNetwork(cfg.Network); err != nil {
+		return err
 	}
 
 	return validateMCP(cfg)

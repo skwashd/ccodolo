@@ -27,6 +27,8 @@ builds:
       - -X main.version={{.Version}}
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/skwashd/ccodolo/internal/sidecar.GitGatewayDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_GIT_GATEWAY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_GIT_GATEWAY_DIGEST }}{{ end }}
+      - -X github.com/skwashd/ccodolo/internal/sidecar.ProxyDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_PROXY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_PROXY_DIGEST }}{{ end }}
 
   # The same binary with the 1Password secrets provider compiled in (see
   # internal/secrets). It is a separate build because the SDK adds about
@@ -52,6 +54,8 @@ builds:
       - -X main.version={{.Version}}
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/skwashd/ccodolo/internal/sidecar.GitGatewayDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_GIT_GATEWAY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_GIT_GATEWAY_DIGEST }}{{ end }}
+      - -X github.com/skwashd/ccodolo/internal/sidecar.ProxyDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_PROXY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_PROXY_DIGEST }}{{ end }}
     overrides:
       # glibc 2.28 is the floor the binary is linked against, so it runs on
       # anything newer.
@@ -79,6 +83,8 @@ builds:
           - -X main.version={{.Version}}
           - -X main.commit={{.Commit}}
           - -X main.date={{.Date}}
+          - -X github.com/skwashd/ccodolo/internal/sidecar.GitGatewayDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_GIT_GATEWAY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_GIT_GATEWAY_DIGEST }}{{ end }}
+          - -X github.com/skwashd/ccodolo/internal/sidecar.ProxyDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_PROXY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_PROXY_DIGEST }}{{ end }}
       # On arm64, Go's runtime/cgo also links -framework CoreFoundation.
       # If that link fails, go build marks runtime/cgo as needing external
       # linking and -linkmode=internal is refused, so -F points at a stub
@@ -95,6 +101,8 @@ builds:
           - -X main.version={{.Version}}
           - -X main.commit={{.Commit}}
           - -X main.date={{.Date}}
+          - -X github.com/skwashd/ccodolo/internal/sidecar.GitGatewayDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_GIT_GATEWAY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_GIT_GATEWAY_DIGEST }}{{ end }}
+          - -X github.com/skwashd/ccodolo/internal/sidecar.ProxyDigest={{ if .IsSnapshot }}{{ envOrDefault "CCODOLO_PROXY_DIGEST" "" }}{{ else }}{{ .Env.CCODOLO_PROXY_DIGEST }}{{ end }}
       # The SDK loads the app's DLL with LoadLibrary: no cgo on Windows.
       - goos: windows
         goarch: amd64

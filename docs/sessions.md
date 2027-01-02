@@ -60,6 +60,8 @@ call itself takes 2 seconds, Apple runtime stats refresh every 2 seconds.
 | `b` | Run a command in the background. |
 | `t` | List background commands: view output (`enter`), attach (`a`), dismiss finished ones (`d`). |
 | `r` | Review the agent's scrollback. `/` searches, `n`/`N` step through matches. |
+| `[` / `]` | With `[network]` on: choose an older or newer one of the refusals shown under the table. |
+| `A` | With `[network]` on: allow the host of the chosen refusal, after a confirmation. It runs `ccodolo net allow`. |
 | `x` | Stop the session, or every marked session, after a confirmation. |
 | `space` | Mark a session. |
 | `c` | Remove stopped ccodolo containers. |
@@ -81,6 +83,36 @@ The dashboard keeps its load on the host low:
   `container ls` and one `container stats` per second.
 - Each container's tmux sessions are read when you select it.
 - Both streams pause while you are attached.
+
+### Network
+
+A session with `[network]` on has a few more lines under the table. They show how many requests its proxy
+refused, how many of those were a likely leak of a secret, and the last five refusals, newest last. The
+file is read when you select the session and every five seconds while it stays selected, and not for
+the other sessions:
+
+```text
+Network: 3 refused, 1 likely leak   proxy running
+  12:03:41  GET docs.example.com:443/x  refused  not_allowed
+> 12:04:02  GET api.other.com:443  refused  not_allowed  x4 more
+  12:04:09  LEAK POST evil.example.com:443  refused  secret_leak  (GH_TOKEN)
+  [ ] choose a refusal · A allow its host (a likely leak has no key that allows it)
+```
+
+- `[` and `]` move the `>` to an older or a newer refusal.
+- `A` asks, then runs `ccodolo net allow` for its host and every running session of the project: see
+  [Changing the Rules While a Session Runs](network.md#changing-the-rules-while-a-session-runs). It is the
+  same command, so the same refusals apply, and its answer is shown at the bottom.
+- A likely leak is in red, and no key allows it. It is a secret that went where it does not belong, and
+  allowing the host would not fix that.
+- Only a refusal that allowing the host would let through can be allowed. A host in `deny`, a port, an
+  address, a Git repository and the like are told so.
+- If the proxy of the session has stopped, the lines say so: the session has no web access, and a new
+  session is needed. The dashboard reads the proxy's state with the log, for the selected session only.
+- When the log reaches 50 MB it says so. Requests are decided as before.
+
+The keys `enter` and `a` still attach to the agent. `A` is a capital. A session started before this view
+existed, and a session on Apple's runtime (which has no `[network]` yet), has no lines.
 
 ### Limits
 

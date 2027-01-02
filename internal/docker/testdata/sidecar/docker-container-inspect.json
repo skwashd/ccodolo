@@ -1,0 +1,29 @@
+[
+  {
+    "Id": "9f1c2b0e7d3a4c5b8a6e1f0d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3",
+    "Name": "/ccodolosc-git-a1b2c3d4",
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Paused": false,
+      "Pid": 4321,
+      "ExitCode": 0,
+      "StartedAt": "2026-12-27T11:59:58.123456789Z"
+    },
+    "Config": {
+      "Image": "docker.io/skwashd/ccodolo-git-gateway:v1",
+      "Labels": {"ccodolo.role": "git-gateway", "ccodolo.session": "a1b2c3d4"}
+    },
+    "NetworkSettings": {
+      "Networks": {
+        "ccodolosc-net-a1b2c3d4": {
+          "NetworkID": "3b1d0e9f8a7c",
+          "IPAddress": "172.19.0.2",
+          "Gateway": "172.19.0.1",
+          "IPPrefixLen": 16,
+          "GlobalIPv6Address": ""
+        }
+      }
+    }
+  }
+]

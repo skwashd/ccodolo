@@ -19,6 +19,15 @@ import (
 // only. ccodolo's own environment is never modified, and LookPath runs
 // against it unchanged.
 func execCLI(r Runtime, args []string, extraEnv []string) error {
+	return execCLIAfter(r, args, extraEnv, nil)
+}
+
+// execCLIAfter is execCLI with a call for when the CLI has ended, whatever its
+// status: ccodolo stays alive here, so it can stop the sidecars of the session
+// itself. The lifeline stays the guarantee. It is what stops them when this
+// process is killed, for example when the console window is closed, and what
+// the sidecars rely on in every case.
+func execCLIAfter(r Runtime, args []string, extraEnv []string, after func()) error {
 	bin := r.Binary()
 	path, err := exec.LookPath(bin)
 	if err != nil {
@@ -50,7 +59,11 @@ func execCLI(r Runtime, args []string, extraEnv []string) error {
 	signal.Notify(sigs, os.Interrupt)
 	defer signal.Stop(sigs)
 
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if after != nil {
+		after()
+	}
+	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			// Mirror execve semantics: the container's exit status is ours.

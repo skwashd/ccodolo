@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "agent": "opencode",
+  "unknown": "judge",
+  "focus": "Triage and refine tickets.",
+  "allow": [
+    {
+      "host": "api.example.com",
+      "port": 8443,
+      "reasons": [
+        "allow"
+      ]
+    },
+    {
+      "host": "api.github.com",
+      "reasons": [
+        "@github"
+      ]
+    },
+    {
+      "host": "docs.example.com",
+      "reasons": [
+        "allow"
+      ]
+    },
+    {
+      "host": "example.org",
+      "wildcard": true,
+      "reasons": [
+        "allow"
+      ]
+    },
+    {
+      "host": "github.com",
+      "reasons": [
+        "@github"
+      ]
+    },
+    {
+      "host": "mcp.example.com",
+      "reasons": [
+        "mcp"
+      ]
+    },
+    {
+      "host": "registry.npmjs.org",
+      "reasons": [
+        "@npm"
+      ]
+    }
+  ],
+  "tcp": [
+    {
+      "host": "10.20.0.15",
+      "port": 5432,
+      "ip": true
+    },
+    {
+      "host": "primary.db.example.com",
+      "port": 5432
+    }
+  ],
+  "deny": [
+    {
+      "host": "codeload.github.com",
+      "reasons": [
+        "deny"
+      ]
+    },
+    {
+      "host": "private.example.org",
+      "reasons": [
+        "deny"
+      ]
+    }
+  ],
+  "credentials": [
+    {
+      "name": "GH_TOKEN",
+      "hosts": [
+        "api.github.com",
+        "github.com"
+      ]
+    }
+  ],
+  "judge": {
+    "url": "http://host.docker.internal:8000",
+    "threshold": 0.9
+  }
+}

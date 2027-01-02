@@ -1,0 +1,14 @@
+[
+  {"id": "default", "configuration": {"name": "default", "creationDate": "2026-12-01T00:00:00Z", "mode": "nat", "labels": {"com.apple.container.resource.role": "builtin"}, "plugin": "container-network-vmnet", "options": {}},
+   "status": {"ipv4Subnet": "192.168.64.0/24", "ipv4Gateway": "192.168.64.1"}},
+  {"id": "ccodolosc-net-aaaa0001", "configuration": {"name": "ccodolosc-net-aaaa0001", "creationDate": "2026-12-27T11:30:00Z", "mode": "nat", "labels": {"ccodolo.role": "network", "ccodolo.session": "aaaa0001"}, "plugin": "container-network-vmnet", "options": {}},
+   "status": {"ipv4Subnet": "192.168.65.0/24", "ipv4Gateway": "192.168.65.1"}},
+  {"id": "ccodolosc-net-bbbb0002", "configuration": {"name": "ccodolosc-net-bbbb0002", "creationDate": "2026-12-27T11:55:00Z", "mode": "nat", "labels": {"ccodolo.role": "network", "ccodolo.session": "bbbb0002"}, "plugin": "container-network-vmnet", "options": {}},
+   "status": {"ipv4Subnet": "192.168.66.0/24", "ipv4Gateway": "192.168.66.1"}},
+  {"id": "ccodolosc-net-cccc0003", "configuration": {"name": "ccodolosc-net-cccc0003", "creationDate": "2026-12-27T11:00:00Z", "mode": "nat", "labels": {"ccodolo.role": "network", "ccodolo.session": "cccc0003"}, "plugin": "container-network-vmnet", "options": {}},
+   "status": {"ipv4Subnet": "192.168.67.0/24", "ipv4Gateway": "192.168.67.1"}},
+  {"id": "myapp", "configuration": {"name": "myapp", "creationDate": "2026-12-27T09:00:00Z", "mode": "nat", "labels": {}, "plugin": "container-network-vmnet", "options": {}},
+   "status": {"ipv4Subnet": "192.168.68.0/24", "ipv4Gateway": "192.168.68.1"}},
+  {"id": "ccodolosc-net-eeee0005", "configuration": {"name": "ccodolosc-net-eeee0005", "creationDate": "2026-12-27T08:00:00Z", "mode": "nat", "labels": {}, "plugin": "container-network-vmnet", "options": {}},
+   "status": {"ipv4Subnet": "192.168.69.0/24", "ipv4Gateway": "192.168.69.1"}}
+]

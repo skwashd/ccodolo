@@ -196,8 +196,9 @@ func TestCoverStash(t *testing.T) {
 	}
 }
 
-// Switching to a branch where the covered file differs fails when the file
-// cannot be replaced, as with a read-only bind mount, and git says so.
+// Switching to a branch where the covered file differs never replaces the file
+// when it cannot be replaced, as with a read-only bind mount, and git says so.
+// Most versions of git refuse the switch. Some go ahead and leave the file.
 func TestCoverBranchSwitchThatChangesTheFileFails(t *testing.T) {
 	requireGit(t)
 	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
@@ -225,7 +226,21 @@ func TestCoverBranchSwitchThatChangesTheFileFails(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	out, err := s.git(t, "switch", "other")
 	if err == nil {
-		t.Fatalf("git switch succeeded:\n%s", out)
+		// Some versions of git run the filter before they decide that the file is
+		// modified, find it clean, and go ahead as they do after git add, below.
+		// Seen with the git of a Mac. The file must still be the cover, and git
+		// must still say that it could not replace it.
+		t.Logf("git switch went ahead: %s", strings.TrimSpace(out))
+		if !strings.Contains(out, "unable to unlink old") {
+			t.Fatalf("git switch succeeded without a word:\n%s", out)
+		}
+		if got := s.mustGit(t, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(got) != "other" {
+			t.Errorf("HEAD = %q", got)
+		}
+		if got := s.commitAll(t); got != originalMCP {
+			t.Errorf("the next commit recorded %q", got)
+		}
+		return
 	}
 	t.Logf("git switch: %s", strings.TrimSpace(out))
 	if got := s.mustGit(t, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(got) != "main" {

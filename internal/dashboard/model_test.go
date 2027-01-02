@@ -216,7 +216,7 @@ func TestBackgroundTask(t *testing.T) {
 	m, _ = press(t, m, keys...)
 	m, cmd := press(t, m, "enter")
 	msg := cmd()
-	want := append([]string{"docker"}, docker.TaskArgs("aaa", "task-20261101-120000", "make test", true)...)
+	want := append([]string{"docker"}, docker.TaskArgs(docker.ExecTarget{Runtime: docker.RuntimeDocker}, "aaa", "task-20261101-120000", "make test", true)...)
 	if !reflect.DeepEqual(run.calls, [][]string{want}) {
 		t.Errorf("calls = %q, want %q", run.calls, want)
 	}

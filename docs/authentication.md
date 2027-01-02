@@ -14,7 +14,15 @@ fetch them from a secrets manager with `[secrets]` (see
 
 Where an agent accepts a token, prefer it to a browser login. Pass it with
 `passthrough_vars` or `[secrets]`, which also lets projects share it (see
-[Secrets](secrets.md)).
+[Secrets](secrets.md)). With [`[network]`](network.md) on, a token from `[secrets]` is a replacement token in the container,
+and the proxy swaps the real one in only in a header, over HTTPS, at the hosts that you list in `allow` and, for an agent that has a list of its own hosts ([Agent Support](agent-support.md#under-network)), at those: see
+[the end of Secrets](secrets.md#share-an-agent-login-between-projects). A token in `passthrough_vars` is the real one, as before.
+
+**With `[network]` on, do not log in inside the container, where the agent takes a token.** Give the agent its key through `[secrets]`, from the table below. A login (Claude Code's `/login`, or any agent's browser or
+device login) stores a real token in the project directory. The proxy does not hold it, so it cannot swap it or pin it, and the agent can read it and send it. An agent that has only a browser login
+(the Kiro row says to use it for normal sessions) has no other way: its login token lives in the container and the proxy cannot hold it. If the project already
+holds a login from before, see [Turning It On in an Existing Project](network.md#turning-it-on-in-an-existing-project). The reasons are in
+[Do Not Log In Inside the Container](network.md#do-not-log-in-inside-the-container).
 
 | Agent | Variable | Notes |
 |-------|----------|-------|
@@ -56,7 +64,7 @@ are set.
 ## OpenAI Codex
 
 - **Config directory**: `.codex/`
-- **Setup**: Authenticate within the container on first run
+- **Setup**: Authenticate within the container on first run, with the browser link or a device code
 - **Requirements**: ChatGPT Plus, Pro, Team, Edu, or Enterprise account
 - **Documentation**: https://openai.com/codex
 

@@ -88,7 +88,7 @@ func prepareLookup(projectName, projectPath string, a agent.Agent, merged *confi
 	if err := project.EnsureDirs(projectPath, meta.ConfigDir, meta.LaunchDirs()...); err != nil {
 		return nil, fmt.Errorf("setting up project directories: %w", err)
 	}
-	imageTag, err := dockerBuild(rt, merged, projectName, projectPath, false)
+	imageTag, err := buildProjectImage(rt, merged, projectName, projectPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("building image: %w", err)
 	}

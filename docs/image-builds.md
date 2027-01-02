@@ -89,6 +89,61 @@ after tools are installed. Pick `root_steps` only when a downstream step,
 for example a network fetch, an apt source, or the trust store, depends on
 this setup. Otherwise, pick `custom_steps`.
 
+## Sidecar Images and the Helper
+
+A project that turns on `[git]` has a sidecar container beside the agent. The
+agent container also gets a small program, `ccodolo-agent`, which ccodolo takes
+out of the sidecar image when it builds the project image. A project with no
+sidecar section gets neither. Its Dockerfile and image tag do not change.
+
+With a sidecar section on, ccodolo does this before each build:
+
+1. It works out the image. With no `gateway_image`, that is the image of the
+   same release as ccodolo. A release of ccodolo checks the digest that it was
+   built with. A `gateway_image` with no tag or digest gets the release's tag and
+   the same check. A `gateway_image` with a tag or a digest is used as it
+   is, and ccodolo says that it cannot check its contents.
+2. It pulls the image only when it is not in the local store. A failed pull stops
+   the launch and names the reference. ccodolo never tries another registry.
+   Registry logins belong to the runtime (`docker login`, or
+   `container registry login`). ccodolo does not read or store them.
+3. It reads the image label `ccodolo.interface`. If this ccodolo does not support
+   that version, the launch stops.
+4. It copies `ccodolo-agent` out of the image with
+   `run --rm --entrypoint /ccodolo-agent <image> export`, which works on both
+   runtimes. The image is one that ccodolo cannot check, so the container gets
+   nothing it does not need: on Docker no network, no capabilities, no new
+   privileges, a read only file system and no pull, and on Apple's runtime no
+   capabilities. ccodolo keeps the copy in `~/.ccodolo/cache/sidecar/`, named by image ID.
+   Later launches start no container.
+5. It adds the program to the build context, so its contents are part of the image
+   tag, and the image installs it at `/usr/local/bin/ccodolo-agent`.
+
+A build of ccodolo with no digest, such as one installed with `go install`, uses
+the tag of its version and says once that it did not check the digest. A build
+from a checkout is a development build, even from a clean tag, and so is a
+snapshot. It uses `ccodolo-git-gateway:dev` from the local store, whatever
+`gateway_image` names, and never pulls. Make that image with `scripts/build-sidecars.sh [docker|container]`.
+
+At the top of `/usr/local/bin/ccodolo-startup`, before git hygiene and the tool
+hooks, the image runs `ccodolo-agent hold` when the environment variable
+`CCODOLO_LIFELINE` is set. It connects to each address in the variable, then
+replaces itself with the startup runner. It does not stay as a parent, so
+`session.sh` is still PID 1. The connections stay open until the container ends,
+and that tells a sidecar to stop. With no `CCODOLO_LIFELINE`, as in `--build-only`,
+the image runs as it does without a sidecar.
+
+Because `--build-only` builds the project image, it also needs the sidecar image
+when `[git]` is on.
+
+With `[git]` on, the image also gets `openssh-client` in its package list and a root
+owned file, `/etc/ssh/ssh_config.d/00-ccodolo.conf`. Debian's `/etc/ssh/ssh_config`
+includes that directory. The file sends every SSH connection through
+`ccodolo-agent connect`, trusts the gateway's host key for the session through
+`ccodolo-agent known-hosts`, and turns off identity files, agents and connection
+sharing. `ccodolo-ssh-sign` is linked too, as git's signing program. With no
+`[git]`, none of this is in the Dockerfile, and the image tag is what it was.
+
 ## Shell Support
 
 The container supports both **zsh** (default) and **bash**:

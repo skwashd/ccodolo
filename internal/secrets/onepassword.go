@@ -21,9 +21,11 @@ func init() {
 	Register("1password", onePassword{getenv: os.Getenv, connect: connectDesktopApp})
 }
 
-// environmentReader is the one SDK call the provider makes.
+// environmentReader is the two SDK calls the provider makes: one for
+// Fetch, and one for ResolveSecret.
 type environmentReader interface {
 	GetVariables(ctx context.Context, environmentID string) (onepassword.GetVariablesResponse, error)
+	Resolve(ctx context.Context, secretReference string) (string, error)
 }
 
 // onePassword reads a 1Password Environment through the 1Password desktop
@@ -55,6 +57,33 @@ func (p onePassword) Fetch(ctx context.Context, ref string) ([]Var, error) {
 		vars[i] = Var{Name: v.Name, Value: v.Value}
 	}
 	return vars, nil
+}
+
+// ResolveSecret returns the secret that an "op://vault/item/field" reference
+// names, such as the private key field of an SSH Key item. It uses the
+// desktop app in the way Fetch does, so the macOS library check still runs
+// before the client opens, and the account is OP_ACCOUNT, as for a Fetch ref
+// with no account part.
+//
+// The SDK returns a string, so the value cannot be cleared from memory. It
+// is never put in an error.
+func (p onePassword) ResolveSecret(ctx context.Context, ref string) (string, error) {
+	if !strings.HasPrefix(ref, "op://") {
+		return "", fmt.Errorf("1password reference %q is not an op:// reference", ref)
+	}
+	account := p.getenv(accountEnvVar)
+	if account == "" {
+		return "", fmt.Errorf("no 1password account for %s: set %s to your account name", ref, accountEnvVar)
+	}
+	client, err := p.connect(ctx, account)
+	if err != nil {
+		return "", explainError(err)
+	}
+	value, err := client.Resolve(ctx, ref)
+	if err != nil {
+		return "", explainError(err)
+	}
+	return value, nil
 }
 
 // parseRef splits "[<account>/]<env-id>" on the last slash: an Environment
@@ -95,6 +124,12 @@ func (d desktopClient) GetVariables(ctx context.Context, environmentID string) (
 	resp, err := d.client.Environments().GetVariables(ctx, environmentID)
 	runtime.KeepAlive(d.client)
 	return resp, err
+}
+
+func (d desktopClient) Resolve(ctx context.Context, secretReference string) (string, error) {
+	value, err := d.client.Secrets().Resolve(ctx, secretReference)
+	runtime.KeepAlive(d.client)
+	return value, err
 }
 
 // connectDesktopApp authenticates through the 1Password desktop app. The

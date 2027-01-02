@@ -29,11 +29,15 @@
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { shellModel } = require('./shell-model');
 const { spawn, spawnSync } = require('child_process');
 
 const [binDir, workDir] = process.argv.slice(2);
 const stdioServer = path.join(__dirname, 'mcp-stdio.js');
 const TIMEOUT_MS = 60000;
+// How long the fake model waits before it answers: time for the servers an
+// agent launches to start.
+const MODEL_DELAY_MS = 1000;
 const results = [];
 const planBin = process.argv[4];
 const VERIFY_TOKEN = 'verify-token-' + process.pid;
@@ -56,7 +60,11 @@ function fakeModel() {
       req.on('end', () => bodies.push(b));
       res.statusCode = 400;
       res.setHeader('content-type', 'application/json');
-      res.end('{"error":{"message":"fake","type":"invalid_request_error"}}');
+      // The agent exits as soon as this answer arrives. Answered at once, an
+      // agent on a fast machine exits before a stdio server it has just
+      // launched has written its marker, and a server that started looks like
+      // one that did not.
+      setTimeout(() => res.end('{"error":{"message":"fake","type":"invalid_request_error"}}'), MODEL_DELAY_MS);
     });
     s.bodies = bodies;
     s.listen(0, '127.0.0.1', () => resolve(s));
@@ -197,7 +205,10 @@ const agents = {
       write(path.join(c.repo, '.codex', 'config.toml'), c.codexRepoConfig);
       codexReset(c, true);
     },
-    cmd: ({ prompt }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
+    // The arguments after codex are the ones of its entrypoint in
+    // internal/agent/agent.go. snapshot: true leaves Codex's shell snapshot on,
+    // for the control of codexSnapshotChecks.
+    cmd: ({ prompt, snapshot }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...(snapshot ? [] : ['--disable', 'shell_snapshot']), '--no-daemon', ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
       OPENAI_API_KEY: 'x', VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: VERIFY_VALUE,
     }],
     baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted'],
@@ -1218,6 +1229,115 @@ async function agentChecks(name, c, a, model) {
   }
 }
 
+// The variables that git reads in the container, and that ccodolo's own
+// programs read: GIT_CONFIG_* carry the git settings of [git] and of a covered
+// repository file, and CCODOLO_GIT_* the way to the gateway. An agent that
+// drops variables whose names hold KEY, SECRET or TOKEN would drop
+// GIT_CONFIG_KEY_0, and git then stops on every command.
+const GIT_VARS = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'CCODOLO_GIT_GATEWAY', 'CCODOLO_GIT_SESSION', 'CCODOLO_GIT_HOST'];
+const GIT_VALUE = 'git-vars-value-' + process.pid;
+const GIT_COMMAND = "git config --get ccodolo.verify.setting; env | grep -E '^(GIT_CONFIG_|CCODOLO_GIT_)' | sed 's/=.*//'";
+
+// The fake model makes the agent run GIT_COMMAND, and the output comes back in
+// the next request. A tool call that never happens is NOT RUN: it says nothing
+// about the variables.
+async function gitVarsChecks(name, c, a, control = null) {
+  const label = `agents/${name}/git-vars${control ? '-control' : ''}`;
+  const sm = await shellModel(GIT_COMMAND);
+  try {
+    const dir = path.join(c.dir, 'gitvars');
+    fs.rmSync(dir, { recursive: true, force: true });
+    const g = { ...c, dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), modelUrl: `http://127.0.0.1:${sm.address().port}` };
+    fs.mkdirSync(g.repo, { recursive: true });
+    fs.mkdirSync(g.home, { recursive: true });
+    const env = { ...a.cmd(g, [])[2] };
+    if (name === 'codex') {
+      write(path.join(g.home, '.codex', 'config.toml'), [
+        'model = "gpt-5.1-codex"', 'model_provider = "fake"', '[model_providers.fake]', 'name = "fake"',
+        `base_url = "${g.modelUrl}/v1"`, 'request_max_retries = 0', 'stream_max_retries = 0', '',
+      ].join('\n') + (control ? control.toml : ''));
+    } else if (name === 'copilot') {
+      write(path.join(g.home, '.copilot', 'settings.json'), JSON.stringify({ trusted_folders: [g.repo], trustedFolders: [g.repo] }));
+    } else if (name === 'opencode') {
+      write(path.join(g.repo, 'opencode.json'), JSON.stringify({
+        provider: { fake: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${g.modelUrl}/v1`, apiKey: 'x' }, models: { x: {} } } },
+      }));
+    }
+    const [bin, args] = a.cmd({ ...g, prompt: 'run the command' }, []);
+    const vars = {
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'ccodolo.verify.setting', GIT_CONFIG_VALUE_0: GIT_VALUE,
+      CCODOLO_GIT_GATEWAY: '127.0.0.1:2222', CCODOLO_GIT_SESSION: 'session-' + process.pid, CCODOLO_GIT_HOST: 'ssh-ed25519 AAAA',
+    };
+    const { rc, out } = await launch(bin, args, { HOME: g.home, PATH: process.env.PATH, TERM: 'xterm', ...env, ...vars }, g.repo, name === 'opencode' ? 300000 : TIMEOUT_MS);
+    const tail = out.trim().split('\n').slice(-2).join(' | ').slice(0, 200);
+    if (!sm.called) {
+      report('NOT RUN', label, `the agent made no tool call to a shell tool, so what it passes on was not seen (rc=${rc}). Output: ${tail}`);
+      return;
+    }
+    const body = sm.requests.join('\n');
+    if (!body) {
+      report('NOT RUN', label, `the agent asked for ${sm.tool}, but the output never came back to the model (rc=${rc}). Output: ${tail}`);
+      return;
+    }
+    const missing = GIT_VARS.filter((v) => !body.includes(v));
+    const readByGit = body.includes(GIT_VALUE);
+    if (control) {
+      // A control: with the agent's own filter switched on, a variable is dropped. That is what shows the check can tell.
+      if (missing.length > 0) report('PASS', label, `${control.why}: [${missing.join(', ')}] did not reach the command, so the check can tell`);
+      else report('NOT RUN', label, `${control.why}, but nothing was dropped, so this agent version may not apply it to the command ${sm.tool}`);
+      return;
+    }
+    if (missing.length === 0 && readByGit) report('PASS', label, `the command ${sm.tool} ran saw all ${GIT_VARS.length} variables, and git read its setting from them`);
+    else report('FAIL', label, `the command ${sm.tool} ran lacks [${missing.join(', ')}]${readByGit ? '' : ' and git did not read its setting from GIT_CONFIG_*'}`);
+  } finally {
+    sm.close();
+  }
+}
+
+// Codex can write a snapshot of its shell environment, every exported variable
+// with its value, to shell_snapshots in its config directory, and delete it
+// when it exits. ccodolo starts Codex with the snapshot off. The directory is
+// watched while Codex runs, since a file that is deleted on exit is not there
+// to find afterwards. The control leaves the snapshot on: a Codex version that
+// writes none there makes the check prove nothing.
+async function codexSnapshotChecks(c, a) {
+  const dir = path.join(c.dir, 'snapshot');
+  for (const control of [true, false]) {
+    const label = `agents/codex/shell-snapshot${control ? '-control' : ''}`;
+    fs.rmSync(dir, { recursive: true, force: true });
+    const g = { ...c, dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo') };
+    fs.mkdirSync(g.repo, { recursive: true });
+    write(path.join(g.home, '.codex', 'config.toml'), c.codexConfig);
+    const [bin, args, env] = a.cmd({ ...g, snapshot: control }, []);
+    const snapshots = path.join(g.home, '.codex', 'shell_snapshots');
+    const seen = new Set();
+    let leaked = false;
+    const look = () => {
+      let names = [];
+      try { names = fs.readdirSync(snapshots); } catch { return; }
+      for (const n of names) {
+        seen.add(n);
+        try {
+          if (fs.readFileSync(path.join(snapshots, n)).includes(VERIFY_VALUE)) leaked = true;
+        } catch { /* deleted between the listing and the read */ }
+      }
+    };
+    const timer = setInterval(look, 20);
+    const { rc, out } = await launch(bin, args, { HOME: g.home, PATH: process.env.PATH, TERM: 'xterm', ...env }, g.repo);
+    clearInterval(timer);
+    look();
+    const tail = out.trim().split('\n').slice(-2).join(' | ').slice(0, 200);
+    if (control) {
+      if (leaked) report('PASS', label, 'with its shell snapshot left on, Codex wrote a credential value to shell_snapshots, so the check can tell');
+      else report('NOT RUN', label, `with its shell snapshot left on, ${seen.size ? 'the snapshot held no credential value' : 'Codex wrote no snapshot'}, so this Codex version may not write one (rc=${rc}). Output: ${tail}`);
+    } else if (seen.size === 0) {
+      report('PASS', label, 'Codex wrote no shell snapshot while it ran');
+    } else {
+      report('FAIL', label, `Codex wrote ${seen.size} shell snapshot(s)${leaked ? ', with a credential value' : ''}, though ccodolo turns the snapshot off. Output: ${tail}`);
+    }
+  }
+}
+
 async function main() {
   const model = await fakeModel();
   const { server: httpServer, state } = await dummyHttpServer();
@@ -1265,6 +1385,12 @@ async function main() {
       await agentChecks(name, ctx, a, model);
       if (refusalCases[name]) await refusalChecks(name, ctx, a);
       if (name === 'codex') await codexLookupChecks(ctx, path.join(binDir, bin));
+      await gitVarsChecks(name, ctx, a);
+      if (name === 'codex') {
+        // Codex can drop variables whose names hold KEY, SECRET or TOKEN: its own setting says so.
+        await gitVarsChecks(name, ctx, a, { toml: '\n[shell_environment_policy]\ninherit = "core"\n', why: 'with shell_environment_policy inherit = "core"' });
+      }
+      if (name === 'codex') await codexSnapshotChecks(ctx, a);
     } else {
       report('NOT RUN', `agents/${name}/with-ccodolo`, 'this agent is not implemented yet');
       report('NOT RUN', `agents/${name}/blocking-removed`, 'this agent is not implemented yet');

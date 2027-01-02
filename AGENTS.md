@@ -47,6 +47,7 @@ Each of these has a reason, and the linked page gives it.
 - Do not turn `execCLI` on Unix back into `exec.Command`. It uses execve on purpose. [Design](docs/DESIGN.md#handing-over-the-terminal)
 - Do not inspect a container path with `path/filepath`. Use `path`. Do not build a Docker bind mount with `-v`. [Design](docs/DESIGN.md#host-paths-and-container-paths)
 - Do not change the trap and background `wait` shape of `embedded/scripts/session.sh`, call tmux from the host without `-f /etc/ccodolo/tmux.conf`, or remove the fallback that finds containers from before the labels. [Design](docs/DESIGN.md#sessions)
+- Do not build an `exec` argv anywhere but `execArgs`, and do not change `appleNetworkVerified` without a person's run of `scripts/verify.sh apple`. [Network Controls](docs/development/network-controls.md#apples-runtime)
 - Do not put a secret's value in argv, a file, `os.Setenv` or an error message. Functions get names, never values. [Security](docs/SECURITY.md#rules-the-code-keeps)
 - Do not read the environment in `extensions.Plan`, and do not write a file from it. `Apply` writes. [Extensions](docs/development/extensions.md#plan-and-apply)
 - Do not remove the writable mount of `.git` on itself, or mount anything at a path in `.git` that does not exist. [Design](docs/DESIGN.md#the-git-mounts)

@@ -1,0 +1,13 @@
+[
+  {"Name": "ccodolosc-net-aaaa0001", "Id": "n1", "Created": "2026-12-27T11:30:00.000000000Z", "Driver": "bridge", "Scope": "local",
+   "Labels": {"ccodolo.role": "network", "ccodolo.session": "aaaa0001"}, "Containers": {}},
+  {"Name": "ccodolosc-net-bbbb0002", "Id": "n2", "Created": "2026-12-27T11:55:00.000000000Z", "Driver": "bridge", "Scope": "local",
+   "Labels": {"ccodolo.role": "network", "ccodolo.session": "bbbb0002"}, "Containers": {}},
+  {"Name": "ccodolosc-net-cccc0003", "Id": "n3", "Created": "2026-12-27T11:00:00.000000000Z", "Driver": "bridge", "Scope": "local",
+   "Labels": {"ccodolo.role": "network", "ccodolo.session": "cccc0003"},
+   "Containers": {"9f1c2b0e7d3a": {"Name": "ccodolosc-git-cccc0003", "IPv4Address": "172.20.0.2/16"}}},
+  {"Name": "myapp_default", "Id": "n4", "Created": "2026-12-27T09:00:00.000000000Z", "Driver": "bridge", "Scope": "local",
+   "Labels": {"com.docker.compose.network": "default"}, "Containers": {}},
+  {"Name": "ccodolosc-net-eeee0005", "Id": "n5", "Created": "2026-12-27T08:00:00.000000000Z", "Driver": "bridge", "Scope": "local",
+   "Labels": null, "Containers": {}}
+]

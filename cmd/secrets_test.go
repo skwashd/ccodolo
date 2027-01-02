@@ -103,6 +103,11 @@ func setupLaunch(t *testing.T, globalToml, projectToml string) (*launchRecorder,
 		rec.calls = append(rec.calls, "build")
 		return "ccodolo:test", nil
 	}
+	fakeSidecarRuntime(t)
+	dockerBuildWithHelper = func(docker.Runtime, *config.Config, string, string, bool, string, string) (string, error) {
+		rec.calls = append(rec.calls, "build")
+		return "ccodolo:test", nil
+	}
 	dockerRun = func(_ docker.Runtime, c *config.Config, _, _, _ string, a []string, vars []secrets.Var) error {
 		rec.calls = append(rec.calls, "run")
 		rec.runVars, rec.runArgs, rec.runCfg = vars, a, c

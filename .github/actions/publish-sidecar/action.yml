@@ -1,0 +1,106 @@
+name: Publish a sidecar image
+description: >-
+  Publishes one sidecar image for linux/amd64 and linux/arm64 under the version
+  tag, once, and attests it. If the tag is already on the registry it pushes
+  nothing and uses the digest that is there, so a second run of the same tag
+  works. It never moves a tag. The caller has checked out the repository,
+  logged in to Docker Hub, set up buildx and staged the contexts with
+  scripts/build-sidecars.sh. The caller's job needs id-token, attestations and
+  artifact-metadata write.
+
+inputs:
+  repository:
+    description: Docker Hub repository, for example skwashd/ccodolo-git-gateway.
+    required: true
+  version:
+    description: The release version, without a leading v. It is the image tag.
+    required: true
+  context:
+    description: The staged build context of the image.
+    required: true
+  dockerfile:
+    description: The Dockerfile of the image, from the repository root.
+    required: true
+
+outputs:
+  digest:
+    description: The sha256 digest of the multi platform index under the version tag.
+    value: ${{ steps.digest.outputs.digest }}
+
+runs:
+  using: composite
+  steps:
+    # A tag that exists is never pushed over. Only "not found" means it does
+    # not exist: any other answer, such as no login, stops the job.
+    - name: Look for the version tag
+      id: existing
+      shell: bash
+      env:
+        REPOSITORY: ${{ inputs.repository }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        status=0
+        digest=$(scripts/sidecar-release.sh lookup "docker.io/$REPOSITORY" "$VERSION") || status=$?
+        case "$status" in
+          0)
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "::notice::docker.io/$REPOSITORY:$VERSION is already on the registry as $digest. It is not pushed again."
+            ;;
+          3)
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            ;;
+          *)
+            exit 1
+            ;;
+        esac
+
+    # No provenance or SBOM attestation from BuildKit: they would be extra
+    # manifests in the index. The release attests the image below.
+    - name: Build and push
+      id: build
+      if: steps.existing.outputs.exists != 'true'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      env:
+        DOCKER_BUILD_SUMMARY: "false"
+        DOCKER_BUILD_RECORD_UPLOAD: "false"
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.dockerfile }}
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: docker.io/${{ inputs.repository }}:${{ inputs.version }}
+        provenance: false
+        sbom: false
+
+    # The digest output of build-push-action is the digest of the index that
+    # was pushed. The registry is asked again, so that the tag is known to
+    # point at it.
+    - name: Take the digest of the index
+      id: digest
+      shell: bash
+      env:
+        REPOSITORY: ${{ inputs.repository }}
+        VERSION: ${{ inputs.version }}
+        EXISTING: ${{ steps.existing.outputs.digest }}
+        PUSHED: ${{ steps.build.outputs.digest }}
+      run: |
+        digest=${EXISTING:-$PUSHED}
+        case "$digest" in
+          sha256:????????????????????????????????????????????????????????????????) ;;
+          *) echo "::error::no digest for docker.io/$REPOSITORY:$VERSION"; exit 1 ;;
+        esac
+        now=$(scripts/sidecar-release.sh lookup "docker.io/$REPOSITORY" "$VERSION")
+        if [ "$now" != "$digest" ]; then
+          echo "::error::docker.io/$REPOSITORY:$VERSION is $now on the registry, not $digest"
+          exit 1
+        fi
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+    # Always, also for a tag that was already there: an earlier run may have
+    # stopped before this step.
+    - name: Attest the image
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-name: index.docker.io/${{ inputs.repository }}
+        subject-digest: ${{ steps.digest.outputs.digest }}

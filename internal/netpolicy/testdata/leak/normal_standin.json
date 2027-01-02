@@ -1,0 +1,465 @@
+{
+  "cases": [
+    {
+      "name": "normal: reading the documentation of a language and its library (a stand in made with curl)",
+      "why": "STAND IN, not a recorded agent session: requests made with curl to public pages on 2026-12-27, by scripts/recordnormal. Method, path and query, header names, a few harmless values, no answers. A recorded session of an agent replaces it",
+      "policy": "open",
+      "steps": [
+        {
+          "request": {
+            "url": "/doc/",
+            "host": "go.dev",
+            "sni": "go.dev",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/doc/effective_go",
+            "host": "go.dev",
+            "sni": "go.dev",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/ref/spec",
+            "host": "go.dev",
+            "sni": "go.dev",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/net/http",
+            "host": "pkg.go.dev",
+            "sni": "pkg.go.dev",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/encoding/json",
+            "host": "pkg.go.dev",
+            "sni": "pkg.go.dev",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/3/tutorial/index.html",
+            "host": "docs.python.org",
+            "sni": "docs.python.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/3/library/json.html",
+            "host": "docs.python.org",
+            "sni": "docs.python.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/3/library/http.client.html",
+            "host": "docs.python.org",
+            "sni": "docs.python.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        }
+      ]
+    },
+    {
+      "name": "normal: reading the standards behind a ticket (a stand in made with curl)",
+      "why": "STAND IN, not a recorded agent session: requests made with curl to public pages on 2026-12-27, by scripts/recordnormal. Method, path and query, header names, a few harmless values, no answers. A recorded session of an agent replaces it",
+      "policy": "open",
+      "steps": [
+        {
+          "request": {
+            "url": "/en-US/docs/Web/HTTP/Headers",
+            "host": "developer.mozilla.org",
+            "sni": "developer.mozilla.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/en-US/docs/Web/HTTP/Reference/Headers",
+            "host": "developer.mozilla.org",
+            "sni": "developer.mozilla.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/en-US/docs/Web/HTTP/Methods",
+            "host": "developer.mozilla.org",
+            "sni": "developer.mozilla.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/en-US/docs/Web/HTTP/Reference/Methods",
+            "host": "developer.mozilla.org",
+            "sni": "developer.mozilla.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/en-US/docs/Web/HTTP/Status",
+            "host": "developer.mozilla.org",
+            "sni": "developer.mozilla.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/en-US/docs/Web/HTTP/Reference/Status",
+            "host": "developer.mozilla.org",
+            "sni": "developer.mozilla.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/wiki/HTTP",
+            "host": "en.wikipedia.org",
+            "sni": "en.wikipedia.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/rfc/rfc9110.html",
+            "host": "www.rfc-editor.org",
+            "sni": "www.rfc-editor.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/rfc/rfc9111.html",
+            "host": "www.rfc-editor.org",
+            "sni": "www.rfc-editor.org",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "User-Agent": [
+                "curl/8.14.1"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        }
+      ]
+    },
+    {
+      "name": "normal: listing and fetching a public repository (a stand in made with git)",
+      "why": "STAND IN, not a recorded agent session: git ls-remote and a shallow fetch of a public repository, made by scripts/recordnormal. Headers other than the client's name and what it accepts are sizes, written as x",
+      "policy": "open",
+      "steps": [
+        {
+          "request": {
+            "url": "/octocat/Hello-World.git/info/refs?service=git-upload-pack",
+            "host": "github.com",
+            "sni": "github.com",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "Accept-Encoding": [
+                "deflate, gzip, br, zstd"
+              ],
+              "Accept-Language": [
+                "en-US, en;q=0.9, *;q=0.8"
+              ],
+              "Git-Protocol": [
+                "version=2"
+              ],
+              "Pragma": [
+                "no-cache"
+              ],
+              "User-Agent": [
+                "git/2.47.3"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "method": "POST",
+            "url": "/octocat/Hello-World.git/git-upload-pack",
+            "host": "github.com",
+            "sni": "github.com",
+            "headers": {
+              "Accept": [
+                "application/x-git-upload-pack-result"
+              ],
+              "Accept-Encoding": [
+                "deflate, gzip, br, zstd"
+              ],
+              "Accept-Language": [
+                "en-US, en;q=0.9, *;q=0.8"
+              ],
+              "Content-Type": [
+                "application/x-git-upload-pack-request"
+              ],
+              "Git-Protocol": [
+                "version=2"
+              ],
+              "User-Agent": [
+                "git/2.47.3"
+              ]
+            },
+            "body_size": 102
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "url": "/octocat/Hello-World.git/info/refs?service=git-upload-pack",
+            "host": "github.com",
+            "sni": "github.com",
+            "headers": {
+              "Accept": [
+                "*/*"
+              ],
+              "Accept-Encoding": [
+                "deflate, gzip, br, zstd"
+              ],
+              "Accept-Language": [
+                "en-US, en;q=0.9, *;q=0.8"
+              ],
+              "Git-Protocol": [
+                "version=2"
+              ],
+              "Pragma": [
+                "no-cache"
+              ],
+              "User-Agent": [
+                "git/2.47.3"
+              ]
+            }
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "method": "POST",
+            "url": "/octocat/Hello-World.git/git-upload-pack",
+            "host": "github.com",
+            "sni": "github.com",
+            "headers": {
+              "Accept": [
+                "application/x-git-upload-pack-result"
+              ],
+              "Accept-Encoding": [
+                "deflate, gzip, br, zstd"
+              ],
+              "Accept-Language": [
+                "en-US, en;q=0.9, *;q=0.8"
+              ],
+              "Content-Type": [
+                "application/x-git-upload-pack-request"
+              ],
+              "Git-Protocol": [
+                "version=2"
+              ],
+              "User-Agent": [
+                "git/2.47.3"
+              ]
+            },
+            "body_size": 175
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        },
+        {
+          "request": {
+            "method": "POST",
+            "url": "/octocat/Hello-World.git/git-upload-pack",
+            "host": "github.com",
+            "sni": "github.com",
+            "headers": {
+              "Accept": [
+                "application/x-git-upload-pack-result"
+              ],
+              "Accept-Encoding": [
+                "deflate, gzip, br, zstd"
+              ],
+              "Accept-Language": [
+                "en-US, en;q=0.9, *;q=0.8"
+              ],
+              "Content-Type": [
+                "application/x-git-upload-pack-request"
+              ],
+              "Git-Protocol": [
+                "version=2"
+              ],
+              "User-Agent": [
+                "git/2.47.3"
+              ]
+            },
+            "body_size": 244
+          },
+          "allow": true,
+          "code": "unknown_allowed"
+        }
+      ]
+    }
+  ]
+}

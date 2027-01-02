@@ -158,6 +158,18 @@ func checkConflicts(vars []Var, cfg *config.Config, foldCase bool) ([]Var, error
 				v.Name, v.Source, cfg.EnvironmentOrigin(v.Name)))
 		}
 		if _, ok := passthrough[key(v.Name)]; ok {
+			if cfg.NetworkEnabled() {
+				// With [network] on the two ask for different things. Say which each asks for, and
+				// where each came from.
+				where := "the config"
+				if o := cfg.NetworkOrigins; o != nil {
+					if origin, ok := o.Passthrough[passthrough[key(v.Name)]]; ok {
+						where = string(origin) + " config"
+					}
+				}
+				problems = append(problems, fmt.Sprintf("secret %q from %s conflicts with passthrough_vars (%s): passthrough_vars puts the real value in the container, and with [network] on a secret gets a replacement token in the container and the real value stays with the proxy. The two cannot both be asked for. Remove %q from one of them", v.Name, v.Source, where, v.Name))
+				continue
+			}
 			problems = append(problems, fmt.Sprintf("secret %q from %s conflicts with passthrough_vars", v.Name, v.Source))
 		}
 		kept = append(kept, v)

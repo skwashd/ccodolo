@@ -87,6 +87,8 @@ and names the file.
 - `mcp`, `[mcp_servers]`: [MCP Servers](mcp-servers.md)
 - `plugins`: [Plugins](plugins.md)
 - `account_connectors`: [Account Connectors](account-connectors.md)
+- `[git]`: [Git Keys](git-keys.md)
+- `[network]`: [Network Controls](network.md)
 
 ## Merge Semantics (Global + Project)
 
@@ -114,6 +116,14 @@ and names the file.
 | Changing `command` or `url` | The project server starts afresh: nothing is inherited from the global entry, so a global credential is never sent to a different server. Restating the same `command` or `url` is not a change. |
 | A header or variable set in one field | Replaces the same name from any other global field of that server. For example, a project `env_headers` entry for `Authorization` replaces a global `bearer_token_env`, and a project `env` key replaces a global `env_vars` entry of the same name. |
 | `secrets` | Per provider key, global refs then project refs; a ref in both is fetched once. A project secret overrides a global secret of the same name. A project key with an empty list (`1password = []`) turns that provider off, including its global refs. |
+| `key`, `signing_key`, `name`, `email`, `sign`, `gateway_image`, `enabled` (in `[git]`) | Project overrides global. `enabled = false` in a project turns a global `[git]` off. See [Git Keys](git-keys.md). |
+| `hosts` (in `[git]`) | Union by host and port. For a host in both files, each field the project sets replaces the global one, and a field it leaves out keeps the global value. |
+| `push`, `fetch`, `public` (in a host) | The project value replaces the global one for that host. It is not a union, unlike `ports` and `mcp`. A repository that is still wanted has to be listed again. `push = []` means none. |
+| `unknown`, `focus`, `proxy_image`, `proxy_memory`, `max_connections`, `allow_runtime_socket`, `enabled` (in `[network]`) | Project overrides global. `enabled = false` in a project turns a global `[network]` off. See [Network Controls](network.md). |
+| `allow`, `tcp`, `deny` (in `[network]`) | Union, global entries first. `deny` always wins, whichever file it is in. |
+| `blocklists` (in `[network]`) | Union, global entries first. A project cannot remove a global list: the merge only adds, which is the safe side. |
+| `credentials` (in `[network]`) | By name. The project's hosts for a name replace the global ones. |
+| `url`, `threshold`, `key` (in `[network.judge]`) | Project overrides global, each on its own. |
 
 ## Passthrough Env Vars
 
@@ -172,6 +182,9 @@ dev servers listen on `localhost` by default and need a flag, for example
 Two containers cannot use the same host port. A second session of the same
 project fails to start with "port is already allocated". Ports are set when a
 container starts, so a change needs a new session.
+
+With [`[network]`](network.md#ports) on, the proxy sidecar publishes the ports instead, on the same address, and passes each to the same
+port of the agent. A container port that the proxy uses itself stops the launch.
 
 `ports` is a top level key. It must appear *before* any `[table]` header, or
 TOML scopes it inside that table.

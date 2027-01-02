@@ -7,8 +7,90 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # The images are pushed before GoReleaser runs, because GoReleaser stamps
+  # their digests into the binaries. If GoReleaser fails, run the tag again:
+  # this job finds the images that are already there and uses their digests.
+  # A version tag is never moved to a different digest. See
+  # docs/development/ci.md.
+  images:
+    name: Publish images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The only job with a Docker Hub credential, from this environment.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    outputs:
+      git-gateway-digest: ${{ steps.git-gateway.outputs.digest }}
+      proxy-digest: ${{ steps.proxy.outputs.digest }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A release tag is vX.Y.Z. ccodolo treats any other version, such as
+      # v1.2.3-rc1, as a development build that never pulls an image, so an
+      # image for it could not be used.
+      - name: Take the version from the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::$TAG is not vX.Y.Z. ccodolo pulls sidecar images only for such a version."
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # The same script that builds the development images makes the contexts.
+      # The programs are cross compiled here, so no step emulates a CPU.
+      - name: Stage the build contexts
+        run: scripts/build-sidecars.sh stage "$RUNNER_TEMP/sidecars" amd64 arm64
+
+      - name: Publish ccodolo-git-gateway
+        id: git-gateway
+        uses: $/.github/actions/publish-sidecar
+        with:
+          repository: skwashd/ccodolo-git-gateway
+          version: ${{ steps.version.outputs.version }}
+          context: ${{ runner.temp }}/sidecars/ccodolo-git-gateway
+          dockerfile: sidecar/git-gateway/Dockerfile
+
+      - name: Publish ccodolo-proxy
+        id: proxy
+        uses: $/.github/actions/publish-sidecar
+        with:
+          repository: skwashd/ccodolo-proxy
+          version: ${{ steps.version.outputs.version }}
+          context: ${{ runner.temp }}/sidecars/ccodolo-proxy
+          dockerfile: sidecar/proxy/Dockerfile
+
   releaser:
+    needs: images
 
     name: Release
 
@@ -44,12 +126,28 @@ jobs:
           version: 0.17.1
           use-cache: false
 
+      # .goreleaser.yml stamps these into every build. A release with no
+      # digest would pull an image it cannot check, so stop before the build.
+      - name: Check the image digests
+        env:
+          GIT_GATEWAY_DIGEST: ${{ needs.images.outputs.git-gateway-digest }}
+          PROXY_DIGEST: ${{ needs.images.outputs.proxy-digest }}
+        run: |
+          for pair in "ccodolo-git-gateway=$GIT_GATEWAY_DIGEST" "ccodolo-proxy=$PROXY_DIGEST"; do
+            case "${pair#*=}" in
+              sha256:????????????????????????????????????????????????????????????????) ;;
+              *) echo "::error::the images job gave no digest for ${pair%%=*}"; exit 1 ;;
+            esac
+          done
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "v2.15.2"
           args: release --clean
         env:
+          CCODOLO_GIT_GATEWAY_DIGEST: ${{ needs.images.outputs.git-gateway-digest }}
+          CCODOLO_PROXY_DIGEST: ${{ needs.images.outputs.proxy-digest }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
           MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
@@ -75,3 +173,42 @@ jobs:
     uses: $/.github/workflows/verify-macos-signing.yml
     with:
       tag: ${{ github.ref_name }}
+
+  # Runs the released binary of each build, and fails unless the image it names
+  # carries a digest that the registry gives for the version tag today. This
+  # is what catches a build that was made without the -X values. It needs no
+  # Docker Hub credential: the repositories are public.
+  verify-images:
+    name: Verify image digests (${{ matrix.build }})
+    needs: releaser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [ccodolo, ccodolo-1password]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the linux amd64 archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          BUILD: ${{ matrix.build }}
+        run: |
+          set -euo pipefail
+          archive="${BUILD}_${TAG#v}_linux_amd64.tar.gz"
+          gh release download "$TAG" --repo "$REPO" --dir dist \
+            --pattern "$archive" --pattern checksums.txt
+          (cd dist && grep " ${archive}\$" checksums.txt | sha256sum -c - && tar -xzf "$archive" ccodolo)
+
+      - name: Check the images that the binary names
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/sidecar-release.sh check dist/ccodolo "${TAG#v}"

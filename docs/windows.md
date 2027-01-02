@@ -30,9 +30,16 @@ They are listed below.
   files as mode 0777 and documents this as not configurable, so OpenSSH
   rejects any mounted private key and GnuPG rejects its home directory.
   ccodolo warns when a `[[volumes]]` entry mounts `.ssh` or `.gnupg`, or
-  anything inside either, from whichever side of the mount names it. Use
-  HTTPS remotes with a credential helper or a token instead. SSH agent
+  anything inside either, from whichever side of the mount names it. SSH agent
   forwarding from Docker Desktop is only available on macOS and Linux.
+- For git over SSH, do not mount a key. Turn on [`[git]`](git-keys.md): the key
+  stays in a gateway container and is never mounted, so the file modes do not
+  matter, and the agent can fetch, push and sign. This is new and has not been
+  run on Windows. HTTPS remotes with a credential helper or a token still work.
+  On Windows ccodolo stays alive until the container ends, so it also stops the
+  gateway and removes the session network then. If ccodolo is killed, for example
+  by closing the console window, the gateway stops by itself when the agent's
+  container ends.
 - Files shared from Windows may not be owned by the container user. The
   image sets git's `safe.directory` to `*` system wide (on every platform)
   so git does not refuse them with "dubious ownership".

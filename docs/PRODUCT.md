@@ -35,6 +35,9 @@ When the config asks for a limit the agent cannot enforce, ccodolo stops the
 launch and says why. Where it cannot stop, it prints a notice. It never stays
 quiet. A launch that silently ignores `plugins = []` is worse than no launch.
 
+A notice is short: what is in effect, and the page that explains it. The
+explanation is in the docs once, and is not printed again at every launch.
+
 ### The Repository Is Read, Never Edited
 
 ccodolo reads the agent config files in your repository. It does not change

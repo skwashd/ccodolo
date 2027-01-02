@@ -11,14 +11,14 @@ func TestInteractiveExecArgs(t *testing.T) {
 	t.Setenv("COLORTERM", "truecolor")
 	t.Setenv("WT_SESSION", "")
 
-	got := AttachArgs("abc", AgentSession)
+	got := AttachArgs(dockerTarget, "abc", AgentSession)
 	want := []string{"exec", "-it", "-e", "TERM=xterm-ghostty", "-e", "COLORTERM=truecolor", "abc",
 		"tmux", "-f", "/etc/ccodolo/tmux.conf", "attach-session", "-t", "agent"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AttachArgs = %q, want %q", got, want)
 	}
 
-	got = NewShellArgs("abc")
+	got = NewShellArgs(dockerTarget, "abc")
 	want = []string{"exec", "-it", "-e", "TERM=xterm-ghostty", "-e", "COLORTERM=truecolor", "abc",
 		"sh", "-c", newShellScript, "sh", "/etc/ccodolo/tmux.conf"}
 	if !reflect.DeepEqual(got, want) {
@@ -29,14 +29,14 @@ func TestInteractiveExecArgs(t *testing.T) {
 	t.Setenv("TERM", "")
 	t.Setenv("COLORTERM", "")
 	t.Setenv("WT_SESSION", "guid")
-	got = PlainShellArgs("abc")
+	got = PlainShellArgs(dockerTarget, "abc")
 	want = []string{"exec", "-it", "-e", "TERM=xterm-256color", "-e", "COLORTERM=truecolor", "abc", "/bin/zsh"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PlainShellArgs = %q, want %q", got, want)
 	}
 
 	t.Setenv("WT_SESSION", "")
-	got = PlainShellArgs("abc")
+	got = PlainShellArgs(dockerTarget, "abc")
 	want = []string{"exec", "-it", "abc", "/bin/zsh"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PlainShellArgs without TERM = %q, want %q", got, want)
@@ -51,14 +51,14 @@ func TestTaskArgs(t *testing.T) {
 		";", "pipe-pane", "-t", "tasks:task-1", pipe,
 	}
 
-	got := TaskArgs("abc", "task-1", "make test", false)
+	got := TaskArgs(dockerTarget, "abc", "task-1", "make test", false)
 	want := append([]string{"exec", "abc", "tmux", "-f", "/etc/ccodolo/tmux.conf",
 		"new-session", "-d", "-s", "tasks", "-n", "task-1", "make test"}, tail...)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("TaskArgs (new session) =\n %q\nwant\n %q", got, want)
 	}
 
-	got = TaskArgs("abc", "task-1", "make test", true)
+	got = TaskArgs(dockerTarget, "abc", "task-1", "make test", true)
 	want = append([]string{"exec", "abc", "tmux", "-f", "/etc/ccodolo/tmux.conf",
 		"new-window", "-d", "-t", "tasks:", "-n", "task-1", "make test"}, tail...)
 	if !reflect.DeepEqual(got, want) {
@@ -89,11 +89,11 @@ func TestSimpleActionArgs(t *testing.T) {
 		name      string
 		got, want []string
 	}{
-		{"list windows", ListWindowsArgs("abc"),
+		{"list windows", ListWindowsArgs(dockerTarget, "abc"),
 			[]string{"exec", "abc", "tmux", "list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@ccodolo_command}"}},
-		{"kill window", KillWindowArgs("abc", "tasks", "task-1"),
+		{"kill window", KillWindowArgs(dockerTarget, "abc", "tasks", "task-1"),
 			[]string{"exec", "abc", "tmux", "kill-window", "-t", "tasks:task-1"}},
-		{"capture", CaptureArgs("abc", "agent"),
+		{"capture", CaptureArgs(dockerTarget, "abc", "agent"),
 			[]string{"exec", "abc", "tmux", "capture-pane", "-p", "-e", "-J", "-S", "-", "-E", "-", "-t", "agent"}},
 		{"stop", StopArgs("a", "b"), []string{"stop", "a", "b"}},
 		{"docker rm", RuntimeDocker.RemoveArgs("a"), []string{"rm", "a"}},
@@ -112,3 +112,6 @@ func TestTaskLogPath(t *testing.T) {
 		t.Errorf("TaskLogPath = %q, want %q", got, want)
 	}
 }
+
+// dockerTarget is how Docker's execs are started: nothing is named.
+var dockerTarget = ExecTarget{Runtime: RuntimeDocker}
