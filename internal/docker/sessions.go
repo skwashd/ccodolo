@@ -158,7 +158,7 @@ func (l *Lister) listApple(ctx context.Context) ([]Session, error) {
 }
 
 func appleStarted(ctx context.Context, id string) time.Time {
-	out, err := exec.CommandContext(ctx, "container", "exec", id, "ps", "-o", "etimes=", "-p", "1").Output()
+	out, err := exec.CommandContext(ctx, "container", execArgs(agentExecUser(RuntimeApple), nil, id, "ps", "-o", "etimes=", "-p", "1")...).Output()
 	if err != nil {
 		return time.Time{}
 	}

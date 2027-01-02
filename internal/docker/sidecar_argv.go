@@ -176,7 +176,9 @@ func containerInspectArgs(rt Runtime, name string) []string {
 // loadExecArgs runs the sidecar's load command, which reads the settings from
 // standard input: nothing secret is in argv. -i keeps standard input open.
 func loadExecArgs(_ Runtime, name, binary string) []string {
-	return []string{"exec", "-i", name, binary, "load"}
+	// A sidecar is not the agent's container. It runs as its image's own user,
+	// which has no user called coder, so no user is named.
+	return execArgs("", []string{"-i"}, name, binary, "load")
 }
 
 // removeSidecarArgs returns the calls that stop a sidecar and remove it, in

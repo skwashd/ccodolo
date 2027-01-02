@@ -669,7 +669,7 @@ func Exec(rt Runtime, project, workdir string) error {
 
 	fmt.Fprintf(os.Stderr, "Attaching to container: %s\n", match.ID)
 	setTerminalTitle(project)
-	return execCLI(rt, []string{"exec", "-it", match.ID, "/bin/zsh"}, nil)
+	return execCLI(rt, execArgs(agentExecUser(rt), []string{"-it"}, match.ID, "/bin/zsh"), nil)
 }
 
 // WorkspacePath is where Run mounts the working directory in the container.
