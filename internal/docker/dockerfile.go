@@ -41,6 +41,9 @@ type RenderData struct {
 	// image does not change. HelperSource is the build context path of the file.
 	Helper       bool
 	HelperSource string
+	// SignLink also links the helper as ccodolo-ssh-sign, which git runs to
+	// sign. It is set only with Helper and [git] on.
+	SignLink bool
 }
 
 // resolveTools resolves the final, dependency-ordered, deterministically
@@ -183,6 +186,7 @@ func renderFrom(cfg *config.Config, meta agent.Meta, resolved []tool.ResolvedToo
 		StartupHookSteps: hookSteps,
 		Helper:           helper,
 		HelperSource:     HelperContextPath,
+		SignLink:         helper && cfg.GitEnabled(),
 	}
 
 	tmpl, err := template.New("Dockerfile").Parse(string(embedded.DockerfileTemplate))

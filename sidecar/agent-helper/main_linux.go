@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"runtime"
 	"syscall"
 	"time"
@@ -28,6 +29,9 @@ const retryEvery = 250 * time.Millisecond
 var held []*os.File
 
 func main() {
+	if path.Base(os.Args[0]) == signName {
+		os.Exit(runSign(os.Args[1:], os.Stderr))
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 

@@ -88,6 +88,10 @@ COPY --chmod=0755 scripts/git-hygiene.sh scripts/session.sh /etc/ccodolo/
 COPY --chmod=0644 scripts/tmux.conf /etc/ccodolo/tmux.conf
 {{- if .Helper }}
 COPY --chmod=0755 {{ .HelperSource }} /usr/local/bin/ccodolo-agent
+{{- if .SignLink }}
+# git runs this as gpg.ssh.program. The helper tells itself apart by its name.
+RUN ln -s ccodolo-agent /usr/local/bin/ccodolo-ssh-sign
+{{- end }}
 {{- end }}
 RUN printf '%s\n' \
     '#!/bin/sh' \
