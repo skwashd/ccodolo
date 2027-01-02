@@ -84,6 +84,13 @@ USER root
 {{ end }}
 
 # ── Startup runner & hooks ───────────────────────────
+{{- if .ProxyCA }}
+# The proxy's CA is public. update-ca-certificates needs root, and it cannot run
+# at launch: the agent container never runs as root on Docker.
+USER root
+COPY --chmod=0644 {{ .ProxyCA }} /usr/local/share/ca-certificates/ccodolo-proxy-ca.crt
+RUN update-ca-certificates
+{{- end }}
 # git hygiene runs with inherited stdout/stderr — its output is benign and
 # should be visible at launch. Tool hooks stay redirected to the log file
 # because they may echo secrets.

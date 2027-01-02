@@ -47,6 +47,11 @@ type RenderData struct {
 	// GitSSH adds openssh-client and the system SSH config that sends every
 	// connection to the git gateway. It is set with SignLink, and only then.
 	GitSSH bool
+
+	// ProxyCA is the build context path of the proxy's public CA certificate. It
+	// is set only for a launch with [network] on, and the image then adds it to
+	// the system store. Empty leaves the image as it was.
+	ProxyCA string
 }
 
 // resolveTools resolves the final, dependency-ordered, deterministically
@@ -79,13 +84,19 @@ func RenderDockerfile(cfg *config.Config) (string, error) {
 	return renderDockerfile(cfg, false)
 }
 
+// RenderDockerfileWithHelperAndCA is RenderDockerfileWithHelper for a launch with
+// [network] on: the image also trusts the proxy's CA, staged at CAContextPath.
+func RenderDockerfileWithHelperAndCA(cfg *config.Config) (string, error) {
+	return renderDockerfile(cfg, true, withProxyCA())
+}
+
 // RenderDockerfileWithHelper is RenderDockerfile for a launch with a sidecar
 // section on: the image also holds ccodolo-agent, staged at HelperContextPath.
 func RenderDockerfileWithHelper(cfg *config.Config) (string, error) {
 	return renderDockerfile(cfg, true)
 }
 
-func renderDockerfile(cfg *config.Config, helper bool) (string, error) {
+func renderDockerfile(cfg *config.Config, helper bool, opts ...renderOption) (string, error) {
 	a, err := agent.Parse(cfg.Agent)
 	if err != nil {
 		return "", err
@@ -100,13 +111,23 @@ func renderDockerfile(cfg *config.Config, helper bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return renderFrom(cfg, meta, resolved, helper)
+	return renderFrom(cfg, meta, resolved, helper, opts...)
 }
+
+// renderOption changes the data of a render. The default render has none.
+type renderOption func(*RenderData)
+
+func withProxyCA() renderOption { return func(d *RenderData) { d.ProxyCA = CAContextPath } }
+
+// CAContextPath is where the staged public certificate of the proxy's CA sits
+// in the build context. Like the helper, a staged file is hashed into the image
+// tag, so a new CA gives a new image.
+const CAContextPath = "ccodolo-sidecar/ccodolo-proxy-ca.crt"
 
 // renderFrom renders the Dockerfile for an agent and a resolved tool set. It is
 // the seam that lets a test pass stand ins, so a golden file pins the template
 // and not the versions in the catalog.
-func renderFrom(cfg *config.Config, meta agent.Meta, resolved []tool.ResolvedTool, helper bool) (string, error) {
+func renderFrom(cfg *config.Config, meta agent.Meta, resolved []tool.ResolvedTool, helper bool, opts ...renderOption) (string, error) {
 	var toolLines []string
 	for _, rt := range resolved {
 		if len(rt.DockerLines) > 0 {
@@ -191,6 +212,9 @@ func renderFrom(cfg *config.Config, meta agent.Meta, resolved []tool.ResolvedToo
 		HelperSource:     HelperContextPath,
 		SignLink:         helper && cfg.GitEnabled(),
 		GitSSH:           helper && cfg.GitEnabled(),
+	}
+	for _, o := range opts {
+		o(&data)
 	}
 
 	tmpl, err := template.New("Dockerfile").Parse(string(embedded.DockerfileTemplate))
