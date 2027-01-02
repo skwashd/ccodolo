@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/skwashd/ccodolo/internal/gitrules"
 )
 
 // GitConfig is the [git] section: the SSH key the agent uses without holding
@@ -55,7 +57,7 @@ type GitHost struct {
 }
 
 // DefaultGitPort is the SSH port of a [[git.hosts]] entry that sets none.
-const DefaultGitPort = 22
+const DefaultGitPort = gitrules.DefaultPort
 
 // GitEnabled reports whether the [git] section is on: it has a key, and has
 // not been turned off with enabled = false.
@@ -124,65 +126,38 @@ func (g *GitConfig) Access(host, repository string) (read, write, viaPublic bool
 	if !g.On() {
 		return false, false, false
 	}
-	var h *GitHost
-	for i := range g.Hosts {
-		if strings.EqualFold(g.Hosts[i].Address(), host) {
-			h = &g.Hosts[i]
-			break
-		}
-	}
-	if h == nil {
-		return false, false, false
-	}
-	known := KnownForge(h.Address())
-	repository = NormalizeRepository(known, repository)
-	if validateGitRepo(h.Host, "request", repository) != nil {
-		return false, false, false
-	}
-	listed := func(list []string) bool {
-		return slices.ContainsFunc(list, func(r string) bool { return NormalizeRepository(known, r) == repository })
-	}
-	if listed(h.Push) {
-		return true, true, false
-	}
-	if listed(h.Fetch) {
-		return true, false, false
-	}
-	if h.Public != nil && *h.Public {
-		return false, false, true
-	}
-	return false, false, false
+	return g.Rules().Access(host, repository)
 }
 
-// knownForges are the hosts whose SSH host keys ship with ccodolo. They are
-// the forges where repository names are not case sensitive.
-var knownForges = []string{"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
+// Rules returns the section as the rules the gateway applies. It is the one
+// way from the config to gitrules, so the host and the gateway agree. Host
+// keys and the key itself are not part of it.
+func (g *GitConfig) Rules() gitrules.Rules {
+	if g == nil {
+		return nil
+	}
+	rules := make(gitrules.Rules, 0, len(g.Hosts))
+	for _, h := range g.Hosts {
+		rules = append(rules, gitrules.Host{
+			Name:   h.Host,
+			Port:   h.Port,
+			Push:   slices.Clone(h.Push),
+			Fetch:  slices.Clone(h.Fetch),
+			Public: h.Public != nil && *h.Public,
+		})
+	}
+	return rules
+}
 
 // KnownForge reports whether address, in the form of GitHost.Address, is a
 // forge whose host key ships with ccodolo. A known forge on a port other than
 // 22 is not one: its address has a port, so it does not match.
-func KnownForge(address string) bool {
-	return slices.Contains(knownForges, strings.ToLower(address))
-}
+func KnownForge(address string) bool { return gitrules.KnownForge(address) }
 
-// NormalizeRepository is the one rule for comparing repository names, for
-// the gateway (SSH) and the decision service (HTTPS) alike. On a known forge
-// it drops one leading "/" and a trailing ".git" and folds ASCII case. On any
-// other host it drops only a trailing ".git" and compares exactly, because
-// "Team/App" can be a different repository from "team/app" on a self hosted
-// server.
+// NormalizeRepository is the one rule for comparing repository names: see
+// gitrules.NormalizeRepository.
 func NormalizeRepository(knownForge bool, repository string) string {
-	repository = strings.TrimSuffix(repository, ".git")
-	if !knownForge {
-		return repository
-	}
-	repository = strings.TrimPrefix(repository, "/")
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + 'a' - 'A'
-		}
-		return r
-	}, repository)
+	return gitrules.NormalizeRepository(knownForge, repository)
 }
 
 // mergeGit combines the two [git] sections. A single value comes from the
@@ -308,7 +283,6 @@ func (cfg *Config) GitHostOrigin(i int, key string) StepOrigin {
 
 var (
 	gitHostNameRegexp = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
-	gitSegmentRegexp  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	gitHostKeyRegexp  = regexp.MustCompile(`^[a-z0-9]+(?:[-@.][a-z0-9]+)* ([A-Za-z0-9+/]+={0,2})(?: \S.*)?$`)
 )
 
@@ -336,32 +310,8 @@ func validateGitKeyRef(field, s string) error {
 }
 
 func validateGitRepo(host, list, entry string) error {
-	bad := func(why string) error {
+	if why := gitrules.CheckRepository(entry); why != "" {
 		return fmt.Errorf(`invalid [[git.hosts]] %s %s entry %q: %s. Use "owner/repository", or "group/subgroup/repository" on GitLab`, host, list, entry, why)
-	}
-	switch {
-	case entry == "":
-		return bad("it is empty")
-	case strings.HasPrefix(entry, "/"):
-		return bad("it starts with /")
-	case strings.HasSuffix(entry, ".git"):
-		return bad("leave off the trailing .git")
-	case strings.ContainsAny(entry, "*?[]{}"):
-		return bad("wildcards are not supported, so list each repository")
-	}
-	parts := strings.Split(entry, "/")
-	if len(parts) < 2 {
-		return bad("it has no owner")
-	}
-	for _, p := range parts {
-		switch {
-		case p == "":
-			return bad("it has an empty part")
-		case p == "." || p == "..":
-			return bad(`"." and ".." are not allowed`)
-		case !gitSegmentRegexp.MatchString(p):
-			return bad("it has a character that a repository path does not")
-		}
 	}
 	return nil
 }
