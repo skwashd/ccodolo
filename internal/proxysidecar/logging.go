@@ -130,6 +130,11 @@ func (l *Log) Decision(o decisiond.Observation) {
 	if d.Allow {
 		line.Decision = logline.DecisionAllowed
 	}
+	if j := d.Judge; j != nil {
+		// Numbers, flags and a keyed hash: nothing of the request. See logline.Line.
+		line.Judged, line.JudgeScore, line.JudgeMS = j.Asked, j.Score, j.Milliseconds
+		line.HasQuery, line.HasBody, line.URLMAC = j.HasQuery, j.HasBody, j.MAC
+	}
 	line.BodyUnreadable = d.Unreadable
 	if d.NotFullyChecked || d.Unreadable {
 		line.Inspected = logline.InspectedPart

@@ -47,7 +47,7 @@ func TestAgentWarnings(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("want one message, got %q", got)
 		}
-		for _, want := range []string{"codex is untested", "its search steps were not run", "none is allowed"} {
+		for _, want := range []string{"codex is untested", "its search steps were not run", "none is allowed for it", "whatever unknown is"} {
 			if !strings.Contains(got[0], want) {
 				t.Errorf("%q lacks %q", got[0], want)
 			}

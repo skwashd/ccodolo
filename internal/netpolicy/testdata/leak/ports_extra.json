@@ -1,0 +1,25 @@
+{
+  "policies": {
+    "extra-allow": { "unknown": "allow", "allow": ["api.example.com:8443"] },
+    "extra-judge": { "unknown": "judge", "allow": ["api.example.com:8443"] }
+  },
+  "cases": [
+    { "name": "extra port: unknown allow refuses an unknown host on a port that an allow entry opens", "policy": "extra-allow",
+      "why": "the proxy listens on 8443 because allow names it for api.example.com. That is no reason to let another host use the port",
+      "request": { "url": "/", "host": "other.test:8443", "sni": "other.test" },
+      "allow": false, "code": "port", "hint": true },
+    { "name": "extra port: unknown judge refuses it the same way, and never asks", "policy": "extra-judge",
+      "why": "the port check comes before the budget and the judge, with the code that allow gives",
+      "request": { "url": "/", "host": "other.test:8443", "sni": "other.test" },
+      "allow": false, "code": "port", "hint": true },
+    { "name": "extra port: the host that allow names still passes with unknown allow", "policy": "extra-allow",
+      "request": { "url": "/", "host": "api.example.com:8443", "sni": "api.example.com" },
+      "allow": true, "code": "allowed" },
+    { "name": "extra port: the host that allow names still passes with unknown judge", "policy": "extra-judge",
+      "request": { "url": "/", "host": "api.example.com:8443", "sni": "api.example.com" },
+      "allow": true, "code": "allowed" },
+    { "name": "extra port: a plain http port 8080 is the same for judge", "policy": "extra-judge",
+      "request": { "url": "/", "host": "other.test:8080" },
+      "allow": false, "code": "port", "hint": true }
+  ]
+}

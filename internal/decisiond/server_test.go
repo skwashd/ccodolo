@@ -421,3 +421,130 @@ func TestBudgetSurvivesASwapAndAProbeTakesNothing(t *testing.T) {
 		t.Fatalf("a server with no budget in its config has none: %v", err)
 	}
 }
+
+// scoreAsker answers each question with a score, after a delay, and counts them.
+type scoreAsker struct {
+	score float64
+	fail  bool
+	wait  time.Duration
+	asked int
+	last  *netpolicy.Ask
+}
+
+func (a *scoreAsker) Ask(ctx context.Context, q *netpolicy.Ask) netpolicy.Verdict {
+	a.asked++
+	a.last = q
+	select {
+	case <-time.After(a.wait):
+	case <-ctx.Done():
+		return netpolicy.Verdict{Failed: true}
+	}
+	return netpolicy.Verdict{Asked: true, Failed: a.fail, Score: a.score, MAC: "0011223344556677"}
+}
+
+func judgePolicy(t *testing.T) *netpolicy.Policy {
+	return policy(t, netpolicy.Input{Unknown: "judge", Purpose: "Triage.", JudgeURL: "http://judge.test:8000", Allow: []string{"example.com"}})
+}
+
+// The service resolves a question with the judge it was given, applies the
+// threshold, and sends the refusal of a judge that said no with a reason that
+// says so. An earlier refusal never reaches the judge, and Review still runs on
+// an allowance of the judge.
+func TestJudgeInTheService(t *testing.T) {
+	a := &scoreAsker{score: 0.95}
+	var observed []Observation
+	var reviewed int
+	_, c := start(t, Config{
+		Policy: judgePolicy(t), Judge: a,
+		Review:  func(_ context.Context, d netpolicy.Decision) netpolicy.Decision { reviewed++; return d },
+		Observe: func(o Observation) { observed = append(observed, o) },
+	}, nil)
+	out := call(t, c, httpsReq("other.test", "GET", "/a?b=c", nil))
+	if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE || out.Annotations["ccodolo.code"] != "judge_allowed" {
+		t.Fatalf("got %v %v", out.GetAction(), out.Annotations)
+	}
+	if a.asked != 1 || a.last.URL != "https://other.test/a?b=c" || reviewed != 1 {
+		t.Errorf("asked %d, url %q, reviewed %d", a.asked, a.last.URL, reviewed)
+	}
+	if o := observed[0]; o.Decision.Judge == nil || !o.Decision.Judge.Asked || o.Decision.Judge.Score != 0.95 || !o.Decision.Judge.HasQuery || o.Decision.Judge.HasBody {
+		t.Errorf("observation = %+v", o.Decision.Judge)
+	}
+	// A host in allow is not asked about.
+	call(t, c, httpsReq("example.com", "GET", "/", nil))
+	if a.asked != 1 {
+		t.Errorf("the judge was asked about a host in allow")
+	}
+	// An earlier refusal (an address) is not asked about.
+	requireRefusal(t, call(t, c, httpsReq("10.0.0.1", "GET", "/", nil)), netpolicy.CodeIPAddress)
+	if a.asked != 1 {
+		t.Errorf("the judge was asked about an address")
+	}
+	// A body over what is shown is refused without asking.
+	requireRefusal(t, call(t, c, httpsReq("other.test", "POST", "/", make([]byte, netpolicy.JudgeBodyShown+1))), netpolicy.CodeJudgeTooLong)
+	if a.asked != 1 {
+		t.Errorf("the judge was asked about a long body")
+	}
+	// A review that refuses an allowance of the judge wins.
+	a2 := &scoreAsker{score: 1}
+	_, c2 := start(t, Config{Policy: judgePolicy(t), Judge: a2,
+		Review: func(_ context.Context, d netpolicy.Decision) netpolicy.Decision {
+			return netpolicy.Decision{Code: netpolicy.CodePrivateAddress, Host: d.Host}
+		}}, nil)
+	requireRefusal(t, call(t, c2, httpsReq("other.test", "GET", "/", nil)), netpolicy.CodePrivateAddress)
+}
+
+func TestJudgeRefusalsInTheService(t *testing.T) {
+	for name, tc := range map[string]struct {
+		judge netpolicy.Asker
+		code  netpolicy.Code
+		want  string
+	}{
+		"a low score":  {&scoreAsker{score: 0.2}, netpolicy.CodeJudgeRefused, "the judge of this project looked at that request"},
+		"a failure":    {&scoreAsker{fail: true}, netpolicy.CodeJudgeFailed, "did not answer"},
+		"no judge":     {nil, netpolicy.CodeJudgeUnavailable, "the judge was not asked"},
+		"just under":   {&scoreAsker{score: 0.8999}, netpolicy.CodeJudgeRefused, "refused it"},
+		"out of range": {&scoreAsker{score: 2}, netpolicy.CodeJudgeFailed, "did not answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, c := start(t, Config{Policy: judgePolicy(t), Judge: tc.judge, Project: "triage"}, nil)
+			out := call(t, c, httpsReq("other.test", "GET", "/", nil))
+			requireRefusal(t, out, tc.code)
+			body := string(out.GetResponse().GetBody())
+			if !strings.Contains(body, tc.want) || !strings.Contains(body, "ccodolo net allow --project triage other.test") {
+				t.Errorf("body = %q", body)
+			}
+		})
+	}
+	// Exactly the threshold is an allowance.
+	_, c := start(t, Config{Policy: judgePolicy(t), Judge: &scoreAsker{score: 0.9}}, nil)
+	if out := call(t, c, httpsReq("other.test", "GET", "/", nil)); out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE {
+		t.Errorf("exactly the threshold was refused")
+	}
+}
+
+// A judge that never answers is cut off by the answer limit, and a request that
+// waits for it is refused with the timeout code.
+func TestJudgeThatNeverAnswers(t *testing.T) {
+	a := &scoreAsker{score: 1, wait: time.Minute}
+	_, c := start(t, Config{Policy: judgePolicy(t), Judge: a, Timeout: 100 * time.Millisecond}, nil)
+	start := time.Now()
+	requireRefusal(t, call(t, c, httpsReq("other.test", "GET", "/", nil)), netpolicy.CodeTimeout)
+	if time.Since(start) > 3*time.Second {
+		t.Errorf("took %s", time.Since(start))
+	}
+}
+
+// The probe of Allows never asks the judge: it is not the agent's request.
+func TestAllowsNeverAsksTheJudge(t *testing.T) {
+	a := &scoreAsker{score: 1}
+	s, _ := start(t, Config{Policy: judgePolicy(t), Judge: a}, nil)
+	if s.Allows("other.test", 443) {
+		t.Error("an unknown host is allowed by the probe")
+	}
+	if !s.Allows("example.com", 443) {
+		t.Error("a host in allow is not")
+	}
+	if a.asked != 0 {
+		t.Errorf("the probe asked the judge %d times", a.asked)
+	}
+}

@@ -409,7 +409,13 @@ func (p *netProject) denyStillWins(e netpolicy.Entry) string {
 	nw.Allow = append(slices.Clone(nw.Allow), e.String())
 	c.Network = &nw
 	plan, err := planNetwork(&c)
-	if err != nil || ruleSurvives(&plan.policy, e) {
+	if err != nil {
+		// The entry makes a set of rules that a launch would refuse (a port that the proxy
+		// uses, say). That is not "nothing covers it", and it must not pass as one: the rules
+		// would be saved and every launch after would stop.
+		return fmt.Sprintf("with %s added, the rules could not be used: %v. Nothing was changed", e.String(), err)
+	}
+	if ruleSurvives(&plan.policy, e) {
 		return ""
 	}
 	for i, s := range p.merged.Network.Deny {

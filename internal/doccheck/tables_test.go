@@ -812,12 +812,14 @@ var mergeTable = []mergeRow{
 		p := config.Config{Network: &config.NetworkConfig{Credentials: map[string][]string{"A": {"c.example.com"}}}}
 		expect(t, "credentials", config.Merge(&g, &p).Network.Credentials, map[string][]string{"A": {"c.example.com"}, "B": {"b.example.com"}})
 	}},
-	{"`url`, `threshold` (in `[network.judge]`)", "Project overrides global, each on its own", func(t *testing.T) {
+	{"`url`, `threshold`, `key` (in `[network.judge]`)", "Project overrides global, each on its own", func(t *testing.T) {
 		thr := func(f float64) *float64 { return &f }
-		g := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{URL: "http://g", Threshold: thr(0.5)}}}
+		g := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{URL: "http://g", Key: "G_KEY", Threshold: thr(0.5)}}}
 		p := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{Threshold: thr(1)}}}
 		j := config.Merge(&g, &p).Network.Judge
-		expect(t, "judge", [2]any{j.URL, *j.Threshold}, [2]any{"http://g", 1.0})
+		expect(t, "judge", [3]any{j.URL, j.Key, *j.Threshold}, [3]any{"http://g", "G_KEY", 1.0})
+		p2 := config.Config{Network: &config.NetworkConfig{Judge: &config.NetworkJudge{Key: "P_KEY"}}}
+		expect(t, "key", config.Merge(&g, &p2).Network.Judge.Key, "P_KEY")
 	}},
 }
 

@@ -65,6 +65,11 @@ type Config struct {
 	// decision that it returns with Allow set is used only when the one it was
 	// given had Allow set.
 	Review func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision
+	// Judge asks the judge for a request that every check passed and no rule names,
+	// when unknown is "judge" (netpolicy.Resolve). Nil is no judge: such a request is
+	// refused with judge_unavailable. It is called inside the time limit with the
+	// context of the request, so it must return when that ends.
+	Judge netpolicy.Asker
 	// Observe is called after each decision, whatever its answer, for the log.
 	// It must not block.
 	Observe func(Observation)
@@ -84,6 +89,7 @@ type Server struct {
 	timeout      time.Duration
 	review       func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision
 	observe      func(Observation)
+	judge        netpolicy.Asker
 
 	// smu serialises the writers of state, so a swap of the policy and a swap of the
 	// lists cannot undo each other. A reader takes no lock.
@@ -108,6 +114,7 @@ func New(cfg Config) (*Server, error) {
 		timeout:      cfg.Timeout,
 		review:       cfg.Review,
 		observe:      cfg.Observe,
+		judge:        cfg.Judge,
 		decide:       netpolicy.Decide,
 	}
 	if s.timeout <= 0 {
@@ -279,6 +286,9 @@ func (s *Server) within(ctx context.Context, req netpolicy.Request) netpolicy.De
 			}
 		}()
 		d := s.decide(req, st)
+		// The judge is a network call, and Decide is pure, so Decide only builds the
+		// question and the answer is made here. A decision with no question is left as it is.
+		d = netpolicy.Resolve(ctx, d, s.judge)
 		if d.Allow && s.review != nil {
 			if r := s.review(ctx, d); !r.Allow {
 				d = r

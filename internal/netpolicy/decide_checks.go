@@ -196,14 +196,13 @@ func checkUnknown(c *Call) *Decision {
 		}
 		return &Decision{Code: CodePort, Hint: true}
 	case "judge":
+		// The same web ports as "allow", and refused the same way, before the budget is
+		// charged and before the judge is asked: another port needs an entry in allow that
+		// names it, whatever unknown is.
+		if c.Port != 443 && c.Port != 80 {
+			return &Decision{Code: CodePort, Hint: true}
+		}
 		return nil
 	}
 	return &Decision{Code: CodeNotAllowed, Hint: true}
-}
-
-// checkJudge is where task 18 asks the judge about a host that no rule names.
-// Until it exists, "judge" refuses every such host with its own code, and
-// never allows one.
-func checkJudge(*Call) *Decision {
-	return &Decision{Code: CodeJudgeUnavailable, Hint: true}
 }

@@ -72,6 +72,12 @@ The credential tests are in `iron_secrets_test.go`: the secrets transform on its
 
 A new iron-proxy that behaves differently fails these tests on purpose. `ironpin.ForwardsBodyRemainder` is what a bump has to set when a release sends the rest of a large body.
 
+### `judge`
+
+`scripts/verify.sh judge --url <endpoint> [--key-env NAME] [--thresholds 0.5,0.9]` runs the leak set (the cases named `judge leak:`) and the normal set (`normal_standin.json`, a stand in made with `curl` and `git`) through a judge that a person runs, at several thresholds, and prints how many leaks it allowed, how many normal requests it refused, and its middle and slowest answer times. It starts and downloads no model. Without `--url` it checks the measuring code against a fake judge that scores by a rule, and prints NOT RUN for the run against a real judge. **No real judge has been measured**, so the default threshold of 0.9 is a guess, and docs/network.md has an empty table for the result. To fill it: start a judge (Strands Decider, or another model behind the same API), run `scripts/verify.sh judge --url http://localhost:8000`, and copy the table into [The Judge](../network.md#measuring-it) with the model, its version and the hardware. A key goes in a variable and its name in `--key-env`.
+
+The container checks for the judge are `net_judge_checks` in `scripts/verify.sh container`: a fake judge on this machine (`scripts/verify/judgeserver`), the proxy started with `--add-host host.docker.internal=host-gateway` and the test question answered, a request allowed at the threshold and one refused under it, a body over 4 KB refused without asking, the agent unable to connect to the judge by name, by the address of the bridge or on its own loopback, and the key in no `inspect` output or log. They have not run: the machine they were written on has no Docker.
+
 ### `apple`
 
 `scripts/verify.sh apple` is for a person with a Mac that has Apple Silicon. It prints NOT RUN on any other machine, and **nobody has run it**. It needs macOS 26 or later, the `container` CLI at the oldest release that ccodolo accepts or later, `container system start`, Go, `ssh-keygen` and `perl`.
@@ -175,22 +181,24 @@ These need Docker servers that this was never run on, and have not been run by a
 
 Nobody has run a step with a real login, so every agent is untested under `[network]`. A person with Docker, a terminal and a login does this once for each agent, each runtime and each way of signing in that [Authentication](../authentication.md#agent-logins) lists. It cannot be done in CI, because a login is needed. Do not use or create a token for a test: log in as the user the agent is for.
 
-**First pass: record.** Replace `AGENT` with `antigravity`, `claude`, `codex`, `copilot`, `kiro` or `opencode`.
+**First pass: record, in rounds.** Replace `AGENT` with `antigravity`, `claude`, `codex`, `copilot`, `kiro` or `opencode`.
 
 ```bash
 scripts/verify.sh network-agents AGENT
 ```
 
-This starts a session of a project named `netrec-AGENT`, with `unknown = "allow"`, so nothing is refused. Run the four steps in the order the script prints:
+This starts a session of a project named `netrec-AGENT`, with `unknown = "allow"`. That does not record every host. A host that no rule names is still limited: by the budget (8 KB for each registered domain and 64 KB in all, see [Budgets for Unknown Hosts](../network.md#budgets-for-unknown-hosts)), by the refusal of streams and upgrades, by the limit on headers, by the bad site lists, and, for an agent that has a list, by its `Never` hosts. For an agent with no list, its model provider is such a host, so the first run reaches `budget_spent` within a few requests. A failure that the kit caused is not a result, and there is no switch that turns the budget off.
+
+So work in rounds. Run it and do the four steps in the order the script prints. Read the table: `REFUSED` and `CODES` say what was refused and why. `budget_spent` is a spent budget, `stream_uncounted` is a WebSocket, upgrade or tunnel to an unknown host, and `headers_excess` is more header bytes than a normal client sends. Add the hosts that are plainly the agent's own, its model provider and its login, with `--hosts=host1,host2`, and run again. Those hosts are in `allow` for that run only, and the table marks each "allowed for this recording", so it is not taken for a host that needed no rule. Repeat until one run completes all four steps with no refusal that matters. Only that run is a result. The four steps:
 
 1. Log in as a new user. Use a new project directory, so no saved login is there.
 2. Ask one question that reads a file and edits it, and check that the file changed.
 3. Ask for a web search. Note whether it ran in the container (a command, a fetch, a request that shows in the log from the container) or at the provider (no request for the page).
 4. Leave the session open past the life of the token, then ask again. Write down how long you waited. A token that lasts a day cannot be tested in a minute.
 
-When you leave the agent, the script reads the log and prints a table of host names, ports, counts and the reason codes seen, and two snippets. The table has no token, no path and no query value: the log holds none, and the program that prints it prints none.
+When you leave the agent, the script reads the log of that session only. It prints a table of host names, ports, counts and the reason codes seen, and two snippets. If the launch failed before a session started, it prints FAIL with the exit code and no table. The table leaves out what the sidecars log on their own account: the proxy's watchdog and launch proof requests, and the git gateway's own lines. The table has no token, no path and no query value: the log holds none, and the program that prints it prints none.
 
-**Second pass: deny.** Put the hosts that you decided are always needed (the model and the login) in `--hosts`. For an agent that has no list yet this is every host that the first pass showed for the model and the login, and nothing else.
+**Second pass: deny.** Put the hosts that you decided are always needed (the model and the login) in `--hosts`. For an agent that has no list yet this is the host or hosts that the last record round showed for the model and the login, and nothing else.
 
 ```bash
 scripts/verify.sh network-agents AGENT --deny --hosts=api.example.com,login.example.com
@@ -204,7 +212,7 @@ This runs with `unknown = "deny"`. Do the four steps again. Look for what stops 
 - Each step goes in `recorded` in `internal/agent/netresults.go`, one row for each step that you ran, with the runtime, the way of signing in, `Passed` or `Failed`, the version that `AGENT --version` prints, and the date. A search says `Where`: `container` or `provider`. A failure says in `Note` what stopped, and the host. Leave out a step that you did not run.
 - Run `go test ./internal/agent ./internal/doccheck`. The first checks each row. The second compares the table in `docs/agent-support.md` with the record, so update that table in the same commit.
 
-**The rule for a host.** Telemetry and update checks are refused unless the agent fails without them. A host that was seen is not a host that is needed. Do not add a host from memory, from the agent's docs or because it seems likely: it goes in a list only when a recording showed it.
+**The rule for a host.** Telemetry and update checks are refused unless the agent fails without them. A host that was seen is not a host that is needed, and a host that was refused is not a host that was seen to work. Do not add a host from memory, from the agent's docs or because it seems likely: it goes in a list only when a recording showed it.
 
 **What the script does without a login.** On a machine with no Docker server, or with no terminal, it prints the steps and NOT RUN with the reason. The table program (`scripts/verify/netagentlog`) is tested with a log that `logline.Writer` wrote, including joined repeat lines, a raw connection, a budget line and escape codes in a host name.
 
@@ -335,7 +343,7 @@ Then, for each candidate, try it from a container on the outside network, with
 3. **The Mac's address on the local network.** `ipconfig getifaddr en0`. It works only if the NAT lets a container reach its own
    host by that address, and it changes with the network.
 
-Write down which of them work, and from which of the proxy's two networks. A judge that listens on 127.0.0.1 only is the
+A launch with `unknown = "judge"` on Apple's runtime stays stopped (`errNetworkJudgeApple`), even when the stop for `[network]` is taken away, until one of these works and the check for it has run. Write down which of them work, and from which of the proxy's two networks. A judge that listens on 127.0.0.1 only is the
 case that needs candidate 2. The answer goes in [Network Controls and Git Keys](network-controls.md#apples-runtime) and in
 the user page for the judge.
 

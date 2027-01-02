@@ -168,6 +168,9 @@ func TestValidateNetwork(t *testing.T) {
 		"judge url bad port":    {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{URL: "http://x.example.com:99999"}}, "judge"},
 		"judge url user":        {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{URL: "http://user:pw@x.example.com"}}, "a user name, a password"},
 		"judge url ok":          {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{URL: "https://judge.example.com:8443/x"}}, ""},
+		"judge key name":        {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{Key: "JUDGE_API_KEY"}}, ""},
+		"judge key not a name":  {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{Key: "sk-live-abc123"}}, "NAME of a variable"},
+		"judge key with space":  {NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{Key: "A B"}}, "NAME of a variable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := Validate(&Config{Network: &tc.n})
@@ -721,5 +724,58 @@ func TestDumpJudgeURL(t *testing.T) {
 		if got := dumpJudgeURL(u); got != judgeURLHidden {
 			t.Errorf("dumpJudgeURL(%q) = %q", u, got)
 		}
+	}
+}
+
+// The judge's key is a name. A name that is also a variable that reaches the agent is a mistake that would
+// hand the key to it, and the error names the variable and the list, never a value.
+func TestJudgeKeyClashes(t *testing.T) {
+	judge := func() *NetworkConfig {
+		return &NetworkConfig{Unknown: "judge", Purpose: "x", Judge: &NetworkJudge{URL: "https://judge.example.com", Key: "JUDGE_API_KEY"}}
+	}
+	for name, tc := range map[string]struct {
+		cfg  Config
+		want string
+	}{
+		"passthrough": {Config{PassthroughVars: []string{"JUDGE_API_KEY"}}, "passthrough_vars"},
+		"environment": {Config{Environment: map[string]string{"JUDGE_API_KEY": "x"}}, "[environment]"},
+		"credentials": {Config{}, "[network.credentials]"},
+		"none":        {Config{PassthroughVars: []string{"OTHER"}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.cfg.Network = judge()
+			if tc.want == "[network.credentials]" {
+				tc.cfg.Network.Credentials = map[string][]string{"JUDGE_API_KEY": {"api.example.com"}}
+				tc.cfg.Network.Allow = []string{"api.example.com"}
+			}
+			err := ValidateMerged(&tc.cfg)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "JUDGE_API_KEY") {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+	// With unknown = "deny" the key is not used, so it clashes with nothing.
+	c := Config{PassthroughVars: []string{"JUDGE_API_KEY"}, Network: judge()}
+	c.Network.Unknown = "deny"
+	if err := ValidateMerged(&c); err != nil {
+		t.Errorf("a key that is not used: %v", err)
+	}
+}
+
+func TestJudgeKeyMergesAndIsDumped(t *testing.T) {
+	g := Config{Network: &NetworkConfig{Unknown: "deny", Judge: &NetworkJudge{URL: "https://j.example.com", Key: "G_KEY"}}}
+	p := Config{Network: &NetworkConfig{Judge: &NetworkJudge{Key: "P_KEY"}}}
+	m := Merge(&g, &p)
+	if m.Network.Judge.Key != "P_KEY" || m.NetworkOrigin("judge.key") != OriginProject {
+		t.Errorf("key = %q from %s", m.Network.Judge.Key, m.NetworkOrigin("judge.key"))
+	}
+	if m := Merge(&g, &Config{}); m.Network.Judge.Key != "G_KEY" || m.NetworkOrigin("judge.key") != OriginGlobal {
+		t.Errorf("key = %q from %s", m.Network.Judge.Key, m.NetworkOrigin("judge.key"))
 	}
 }

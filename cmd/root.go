@@ -512,6 +512,10 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if err := checkNetworkCredentialValues(cfg, secretVars, os.Getenv); err != nil {
 		return err
 	}
+	// The judge's key, the same way: a name with no value stops the launch.
+	if err := checkNetworkJudgeKey(cfg, secretVars, os.Getenv); err != nil {
+		return err
+	}
 
 	// Secrets and passthrough_vars are known now, so names can be compared:
 	// a clash with a variable ccodolo sets is an error, and a variable a

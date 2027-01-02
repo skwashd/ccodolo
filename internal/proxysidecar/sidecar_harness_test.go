@@ -32,6 +32,7 @@ type sidecar struct {
 	runErr chan error
 	reply  proxywire.LoadReply
 	loadEr error
+	judge  *fakeJudge
 }
 
 const insideIP = "127.0.0.2"
@@ -51,6 +52,13 @@ type sidecarOpts struct {
 	noLoad bool
 	// noIron is for a test that is refused before iron-proxy would start.
 	noIron bool
+	// judge is the judge for unknown = "judge". Nil makes one that scores every question 0.1.
+	judge *fakeJudge
+	// judgeURL, purpose and threshold are what the policy says about the judge. startSidecar fills the URL.
+	judgeURL, purpose string
+	threshold         float64
+	// judgeKey is the key in the load document.
+	judgeKey string
 }
 
 func newPolicy(t *testing.T, o sidecarOpts) netpolicy.Policy {
@@ -58,7 +66,7 @@ func newPolicy(t *testing.T, o sidecarOpts) netpolicy.Policy {
 	if o.unknown == "" {
 		o.unknown = "deny"
 	}
-	p, err := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: o.unknown, Allow: o.allow, TCP: o.tcp, Deny: o.deny, Credentials: o.credentials})
+	p, err := netpolicy.Build(netpolicy.Input{Agent: "claude", Unknown: o.unknown, Allow: o.allow, TCP: o.tcp, Deny: o.deny, Credentials: o.credentials, Purpose: o.purpose, JudgeURL: o.judgeURL, JudgeThreshold: o.threshold})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +80,16 @@ func startSidecar(t *testing.T, o sidecarOpts) *sidecar {
 		bin = ironBinary(t)
 	}
 	s := &sidecar{t: t, dir: shortDir(t), log: &lockedBuffer{}, runErr: make(chan error, 1)}
+	if o.unknown == "judge" {
+		if o.judge == nil {
+			o.judge = newFakeJudge(t, nil)
+		}
+		s.judge = o.judge
+		o.judgeURL = o.judge.srv.URL
+		if o.purpose == "" {
+			o.purpose = "Triage and refine tickets."
+		}
+	}
 	s.dns = startTestDNS(t, testNames)
 	ca, pool := mustTLSCA(t)
 	s.pool = pool
@@ -109,7 +127,7 @@ func startSidecar(t *testing.T, o sidecarOpts) *sidecar {
 	req := proxywire.LoadRequest{
 		Kind: proxywire.KindLoad, Version: proxywire.Version, Project: "triage", Policy: pj,
 		InsideIP: insideIP, OutsideIP: o.outside, Ports: o.published, CACert: string(ca.CertPEM), CAKey: string(ca.KeyPEM),
-		Secrets: o.secrets,
+		Secrets: o.secrets, JudgeKey: []byte(o.judgeKey),
 	}
 	if o.load != nil {
 		o.load(s, &req)
@@ -169,4 +187,16 @@ func (s *sidecar) holdLifeline(from string) net.Conn {
 	must(s.t, err)
 	s.t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+// policy is newPolicy with the judge that this sidecar was loaded with, for a reload.
+func (s *sidecar) policy(o sidecarOpts) netpolicy.Policy {
+	s.t.Helper()
+	if o.unknown == "judge" && s.judge != nil {
+		o.judgeURL = s.judge.srv.URL
+		if o.purpose == "" {
+			o.purpose = "Triage and refine tickets."
+		}
+	}
+	return newPolicy(s.t, o)
 }

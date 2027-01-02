@@ -80,6 +80,9 @@ type SidecarSpec struct {
 	Publish []string
 	// Entrypoint replaces the image's entrypoint.
 	Entrypoint string
+	// AddHosts are the values of --add-host, "name=host-gateway" for the host. Docker only. See
+	// sidecarRunArgs for where Docker documents it.
+	AddHosts []string
 
 	// Networks and CapAdd are for Apple's runtime, where a container cannot join
 	// a network after it starts and so is started on every network it needs,
@@ -127,7 +130,7 @@ func networkRemoveArgs(rt Runtime, name string) []string {
 // a Mac: see docs/development/testing.md.
 func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
 	if rt != RuntimeDocker {
-		if spec.IP != "" || spec.User != "" || spec.Memory != "" || len(spec.Sysctls) > 0 || spec.DNS != "" || spec.Entrypoint != "" {
+		if spec.IP != "" || spec.User != "" || spec.Memory != "" || len(spec.Sysctls) > 0 || spec.DNS != "" || spec.Entrypoint != "" || len(spec.AddHosts) > 0 {
 			return nil, fmt.Errorf("a %s sidecar with a user, memory limit, sysctl, DNS server, entrypoint or address is not supported on this runtime", spec.Role)
 		}
 	} else if len(spec.Networks) > 0 {
@@ -173,6 +176,18 @@ func sidecarRunArgs(rt Runtime, spec SidecarSpec) ([]string, error) {
 		}
 		if spec.DNS != "" {
 			args = append(args, "--dns", spec.DNS)
+		}
+		// --add-host name=host-gateway adds a line to the container's /etc/hosts for the host's
+		// internal address. host-gateway is the value that Docker documents for it, and
+		// host.docker.internal is the name that its documentation conventionally gives it
+		// ("It's conventional to use host.docker.internal as the hostname referring to host-gateway.")
+		// https://docs.docker.com/reference/cli/docker/container/run/#add-host
+		// Linux needs it. Docker Desktop resolves the name itself. It is for the proxy only, and
+		// only when the judge's URL names that host: the agent's container is on an isolated
+		// network and has no route to the host. The argument is the form of the documentation's
+		// example, name=value (the docs say a : separator is accepted too).
+		for _, h := range spec.AddHosts {
+			args = append(args, "--add-host", h)
 		}
 		for _, p := range spec.Publish {
 			args = append(args, "--publish", p)
@@ -246,3 +261,7 @@ func inspectNetworksArgs(ids []string) []string {
 func listContainersJSONArgs() []string {
 	return []string{"ls", "-a", "--format", "json"}
 }
+
+// HostGatewayAddHost is the value of --add-host that makes host.docker.internal the address of
+// the host, for the one container that has to reach a judge on the host. See sidecarRunArgs.
+const HostGatewayAddHost = "host.docker.internal=host-gateway"

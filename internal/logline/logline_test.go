@@ -424,7 +424,7 @@ func TestBudgetLineDescribesNumbersAndADomain(t *testing.T) {
 // be placed in joinIgnored or left in the key on purpose: the list below says
 // which, and the test fails for a field that is on neither list.
 func TestJoinKeyClassifiesEveryField(t *testing.T) {
-	inKey := []string{"Kind", "Inspected", "Action", "Host", "Port", "Method", "Path", "Decision", "Code", "Reason", "Rule", "Secret", "Entry", "Repository", "Key", "SignKind", "PayloadSHA256", "Subject", "Msg", "Level", "Error", "Status", "BodyUnreadable", "Counted", "Requests", "Rejected", "Lists"}
+	inKey := []string{"Kind", "Inspected", "Action", "Host", "Port", "Method", "Path", "Decision", "Code", "Reason", "Rule", "Secret", "Entry", "Repository", "Key", "SignKind", "PayloadSHA256", "Subject", "Msg", "Level", "Error", "Status", "BodyUnreadable", "Counted", "Requests", "Rejected", "Lists", "Judged", "JudgeScore", "HasQuery", "HasBody", "URLMAC"}
 	ty := reflect.TypeOf(Line{})
 	for i := range ty.NumField() {
 		name := ty.Field(i).Name
@@ -512,5 +512,31 @@ func TestDescribeSaysABodyWasNotRead(t *testing.T) {
 	l.BodyUnreadable = false
 	if got := l.Describe(); !strings.Contains(got, "(part)") {
 		t.Errorf("%s", got)
+	}
+}
+
+// The fields of a request that went to the judge are numbers, flags and a hash, and
+// reach the reader through Parse like any other.
+func TestJudgeFieldsRoundTrip(t *testing.T) {
+	in := Line{Kind: KindDecision, Action: ActionHTTP, Host: "example.com", Method: "GET", Decision: DecisionRefused, Code: "judge_refused",
+		Judged: true, JudgeScore: 0.12, JudgeMS: 41.5, HasQuery: true, URLMAC: "0123456789abcdef"}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, ok := Parse(b)
+	if !ok || out != in {
+		t.Fatalf("%+v, %v", out, ok)
+	}
+	if got := out.Describe(); !strings.Contains(got, "(judge 0.12)") {
+		t.Errorf("describe = %q", got)
+	}
+	if plain := (Line{Kind: KindDecision, Host: "a.test", Decision: DecisionAllowed}).Describe(); strings.Contains(plain, "judge") {
+		t.Errorf("a line with no judge says %q", plain)
+	}
+	hostile := Line{Kind: KindDecision, URLMAC: "ab\x1b[31m\ncd"}
+	hostile.Sanitize()
+	if strings.ContainsAny(hostile.URLMAC, "\x1b\n") {
+		t.Errorf("url_mac = %q", hostile.URLMAC)
 	}
 }

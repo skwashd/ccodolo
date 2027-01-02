@@ -2,7 +2,7 @@
 # Self-verification for CCoDoLo. See AGENTS.md ("scripts/verify.sh").
 #
 #   scripts/verify.sh quick      vet, tests and lint with and without secrets_1password, Windows build
-#   scripts/verify.sh usage: scripts/verify.sh quick|agents|container|proxy     real pinned agents against dummy MCP servers (no Docker, no credentials)
+#   scripts/verify.sh agents     real pinned agents against dummy MCP servers (no Docker, no credentials)
 #                                --allow-not-run=NAME[,NAME...] makes every other NOT RUN a FAIL (for CI)
 #   scripts/verify.sh container  build an image and run basic checks inside it, with and without a sidecar section,
 #                                and a git session against an sshd container (needs Docker; CCODOLO_VERIFY_SLOW=1 adds the pause check)
@@ -10,6 +10,8 @@
 #                                the recording kit for [network]: a session of one agent, the steps for a person, and
 #                                a table of the hosts it contacted. Needs Docker, a terminal and a login; prints NOT RUN without them
 #   scripts/verify.sh proxy      the tests that run the pinned iron-proxy as a process (downloads it, checks its checksum; no Docker)
+#   scripts/verify.sh judge      the leak set and the normal set through a judge you run, at several thresholds: --url ADDRESS
+#                                [--key-env NAME] [--thresholds 0.5,0.9]. It starts no model. Without --url the run against a real judge is NOT RUN
 #   scripts/verify.sh apple      [network] on Apple's runtime: the route lock, PID 1 and every exec as coder, the isolation probes,
 #                                tcp entries with one and both sidecars (needs a Mac with Apple Silicon and the container CLI;
 #                                prints NOT RUN on any other machine; nobody has run it)
@@ -28,6 +30,11 @@ set -u
 # A listed NAME also covers every NAME/... below it.
 strict=0
 allowed=""
+
+# The options of the judge mode.
+judge_url=""
+judge_key_env=""
+judge_thresholds=""
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/ccodolo-verify
@@ -703,6 +710,39 @@ mode_proxy() {
   fi
 }
 
+# mode_judge: how good a judge is, for unknown = "judge" (task 18). It runs the leak set and the
+# normal set through the endpoint given with --url, at several thresholds, and prints for each
+# how many requests of the leak set it allowed, how many of the normal set it refused, and the
+# middle and slowest answer times. It does not start or download a model: the judge is
+# something that a person runs. Without --url only the measuring code is checked, against a
+# fake judge that scores by a rule, and the run against a real judge is NOT RUN.
+#
+#   scripts/verify.sh judge --url http://localhost:8000 [--key-env NAME] [--thresholds 0.5,0.7,0.9,0.95]
+#
+# --key-env is the NAME of a variable that holds the judge's key, if it wants one. The leak set
+# here is the cases named "judge leak:" in internal/netpolicy/testdata/leak, and the normal set is
+# normal_standin.json, which is a stand in made with curl and git on one machine and not recorded
+# agent sessions. The numbers belong in docs/network.md with the model, its version and the hardware.
+mode_judge() {
+  cd "$ROOT" || exit 2
+  check "judge/the measuring mode, against a fake judge that scores by a rule" \
+    go test -count=1 -run '^TestMeasureAgainstAFakeJudge$' ./internal/netpolicy
+  if [ -z "$judge_url" ]; then
+    not_run "judge/the two sets were run against a real judge" "give --url <endpoint>. This script starts and downloads no model, and the default threshold of 0.9 is a guess until a person has run it"
+  else
+    local thresholds=${judge_thresholds:-0.5,0.7,0.8,0.9,0.95,0.99}
+    if CCODOLO_JUDGE_URL="$judge_url" CCODOLO_JUDGE_KEY_ENV="$judge_key_env" CCODOLO_JUDGE_THRESHOLDS="$thresholds" \
+      go test -count=1 -v -timeout 120m -run '^TestMeasureJudge$' ./internal/netpolicy >"$LOG" 2>&1; then
+      sed -n '/^JUDGE MEASUREMENT/,/^END JUDGE MEASUREMENT/p' "$LOG"
+      pass "judge/the two sets were run against $judge_url"
+    else
+      fail "judge/the two sets were run against $judge_url" "exit $?"
+      tail -n 30 "$LOG" | sed 's/^/        /'
+    fi
+  fi
+  not_run "judge/the numbers are in docs/network.md" "a person copies the table there, with the model, its version and the hardware"
+}
+
 # proxy_image_checks TMP SIMAGE: the development proxy image, run the way a launch
 # runs it: not root, all capabilities dropped, a read only root file system and a
 # tmpfs, on an internal network, with a held lifeline and an agent on the
@@ -1146,6 +1186,84 @@ net_lists_checks() {
   not_run "container/lists: the proxy fetches the lists again each day in a real container" "the refresh runs every 24 hours and cannot be shortened in a launch: the code is tested against the real iron-proxy with a short interval (scripts/verify.sh proxy)"
 }
 
+# net_judge_checks TMP NIMAGE: unknown = "judge" (task 18) in a real session, with a fake judge on
+# this machine (scripts/verify/judgeserver) that scores a URL ending in /ok at 0.97 and anything
+# else at 0.05. It is started the way a launch starts a judge on the host: the proxy has
+# --add-host host.docker.internal=host-gateway, and the launch test question has to be answered
+# or the sidecars do not start. The agent asks through the proxy: an unknown host is allowed or
+# refused by the score. The judge is on every address of this machine, and the agent, which is on
+# the isolated network, must not be able to connect to it, by name or by the address of the
+# bridge. No model is started: the judge is a rule.
+net_judge_checks() {
+  local tmp=$1 nimage=$2
+  local d=$tmp/net-judge agent=ccodolo-verify-net-judge-$$
+  if ! go build -o "$tmp/judgeserver" ./scripts/verify/judgeserver >"$LOG" 2>&1; then
+    fail "container/judge: build the fake judge" "go build failed"
+    return
+  fi
+  "$tmp/judgeserver" -listen 0.0.0.0:0 -port-file "$tmp/judge-port" >"$tmp/judge.log" 2>&1 &
+  local jpid=$! jport="" i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    jport=$(head -n1 "$tmp/judge-port" 2>/dev/null)
+    [ -n "$jport" ] && break
+    sleep 0.2
+  done
+  if [ -z "$jport" ]; then
+    fail "container/judge: the fake judge starts" "no port was written"
+    kill "$jpid" 2>/dev/null
+    return
+  fi
+  if ! JUDGE_KEY_FOR_VERIFY=verify-judge-key-0123456789 net_start "$d" -unknown judge -judge-url "http://host.docker.internal:$jport" -judge-key-env JUDGE_KEY_FOR_VERIFY -allow registry.npmjs.org; then
+    fail "container/judge: the sidecars start, and the proxy on the host's address answers the test question" "netsession start failed"
+    kill "$jpid" 2>/dev/null
+    return
+  fi
+  pass "container/judge: the sidecars start, and the proxy on the host's address answers the test question"
+  local net_in=$NETWORK_IN net_out=$NETWORK_OUT proxy=$PROXY
+  check "container/judge: the proxy has --add-host for the judge" \
+    bash -c "docker inspect -f '{{.HostConfig.ExtraHosts}}' $proxy | grep -Eq 'host\.docker\.internal.host-gateway'"
+  if ! net_agent "$agent" "$d" "$nimage"; then
+    fail "container/judge: the agent starts" "docker run failed"
+    docker rm -f "$proxy" >/dev/null 2>&1
+    docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+    kill "$jpid" 2>/dev/null
+    return
+  fi
+  sleep 6
+  NETAGENT=$agent
+  check "container/judge: the agent has no --add-host" \
+    bash -c "test \"\$(docker inspect -f '{{len .HostConfig.ExtraHosts}}' $agent)\" = 0"
+  net_must_work "judge: an unknown host that scores over the threshold is allowed" \
+    'c=$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://example.org/ok); test "$c" != 403 && test "$c" != 000'
+  net_must_work "judge: one that scores under it is refused, and the refusal says the judge refused" \
+    'curl -s -m 30 -D /tmp/h -o /tmp/b https://example.org/bad; tr -d "\r" </tmp/h | grep -i "^x-ccodolo-denied: judge_refused" && grep -q "the judge of this project" /tmp/b && grep -q "ccodolo net allow" /tmp/b'
+  net_must_work "judge: a body over 4 KB is refused without asking" \
+    'head -c 5000 /dev/zero | tr "\0" a >/tmp/big; curl -s -m 30 -D /tmp/h -o /dev/null --data-binary @/tmp/big https://example.org/ok; tr -d "\r" </tmp/h | grep -i "^x-ccodolo-denied: judge_too_long"'
+  # The agent must not connect to the judge: it has no route to the host, and the name is not
+  # the proxy's to answer. The proof is the same address from this machine.
+  local gw
+  gw=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$net_out" 2>/dev/null)
+  net_must_fail "judge: the agent cannot connect to the judge by the address of the host on the proxy's network" \
+    "curl -s -m 8 -o /dev/null http://$gw:$jport/v1/systemone" \
+    "curl -s -m 8 -o /dev/null -X POST -d '{}' http://$gw:$jport/v1/systemone"
+  net_must_fail "judge: the agent cannot connect to the judge as host.docker.internal" \
+    "curl -s -m 8 -o /dev/null http://host.docker.internal:$jport/v1/systemone" \
+    "curl -s -m 8 -o /dev/null -X POST -d '{}' http://127.0.0.1:$jport/v1/systemone"
+  net_must_fail "judge: the agent cannot connect to the judge on 127.0.0.1 of its own network" \
+    "curl -s -m 8 -o /dev/null http://127.0.0.1:$jport/v1/systemone" \
+    "curl -s -m 8 -o /dev/null -X POST -d '{}' http://127.0.0.1:$jport/v1/systemone"
+  check "container/judge: the key is in no container's environment, argv or log" \
+    bash -c "! docker inspect $proxy $agent | grep -q verify-judge-key-0123456789 && ! grep -rq verify-judge-key-0123456789 '$d/logs'"
+  check "container/judge: the log has the judged lines with a hash and no URL" \
+    bash -c "grep -q '\"judged\":true' '$d/logs/proxy.log' && grep -q '\"url_mac\":\"' '$d/logs/proxy.log' && ! grep -q 'example.org/ok' '$d/logs/proxy.log'"
+  docker kill "$agent" >/dev/null 2>&1
+  sleep 5
+  docker rm -f "$agent" >/dev/null 2>&1
+  docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+  kill "$jpid" 2>/dev/null
+  not_run "container/judge: a judge on Apple's runtime" "how a sidecar in a VM reaches a judge on the Mac is not settled, so the launch stops there (Judge Candidates in docs/development/testing.md)"
+}
+
 # net_allow_checks TMP HOME PROJECT AGENT: ccodolo net, against the session that
 # net_session_checks just started. The agent keeps running through all of it: the
 # point is that a refused host works after net allow, with no restart, and that a
@@ -1388,6 +1506,8 @@ net_session_checks() {
   net_budget_checks "$tmp" "$nimage"
   # --- the bad site and repository lists ---
   net_lists_checks "$tmp" "$nimage"
+  # --- unknown = "judge", with a fake judge on this machine ---
+  net_judge_checks "$tmp" "$nimage"
 
   # --- two sessions of one project at the same time ---
   local d3=$tmp/net3 d4=$tmp/net4 sub3 sub4 agent3=ccodolo-verify-net-agent3-$$ agent4=ccodolo-verify-net-agent4-$$ n3 o3 n4 o4
@@ -2076,17 +2196,30 @@ network_agents_steps() {
   printf '\nRecording %s behind the proxy, pass: %s\n' "$a" "$pass"
   if [ "$pass" = record ]; then
     cat <<'EOT'
-This pass runs with unknown = "allow", so nothing is refused and every host is recorded. Do these in order:
+This pass runs with unknown = "allow", and it does NOT record every host. Hosts that no rule names are limited:
+a budget (8 KB for each registered domain, 64 KB in all), no streams or upgrades, a limit on headers, the bad site
+lists, and the agent's own Never hosts, whatever unknown says. For an agent with no host list, its model provider is
+such a host, so the first run will hit budget_spent within a few requests. That is the kit's limit, not the agent's
+failure. Do not record a failure from a run that was refused. Work in rounds:
+  1. Run it. Do the steps below. Read the table: REFUSED and CODES say what was refused and why.
+       budget_spent      the host is unknown and its share is spent
+       stream_uncounted  a WebSocket, an upgrade or a tunnel to an unknown host
+       headers_excess    too many header bytes for an unknown host
+  2. Add the hosts that are plainly the agent's own (its model provider and its login) with --hosts=a,b. They are
+     in allow for that run only, and the table marks them "allowed for this recording". Run again.
+  3. Repeat until a run completes all four steps with no refusal that matters. Only that run is a result.
+Steps:
   1. Log in as a new user, with one of the ways in docs/authentication.md. Note which.
   2. Ask one question that reads a file and edits it. Check the file changed.
   3. Ask for a web search. Note whether it ran in the container (a command, a fetch) or at the provider.
   4. Leave the session open past the life of the token, then ask again. Note how long you waited.
-When you leave the agent, the table of hosts and the lines to paste are printed.
+When you leave the agent, the table of the hosts it contacted is printed, with the lines to paste.
 EOT
   else
     cat <<'EOT'
 This pass runs with unknown = "deny": every host that is not in allow or in the agent's own list is refused.
-Run the same four steps again: log in as a new user, read and edit a file, search the web, then wait past the token's life and ask again.
+--hosts puts the hosts you decided are always needed in allow. Run the same four steps again: log in as a new user, read
+and edit a file, search the web, then wait past the token's life and ask again.
 Look for what stops working: a login that does not finish, an answer that never comes, a search with no result, an error that names a host.
 A host is needed only if something stops working while it is refused. Telemetry and update checks stay refused unless the agent fails without them.
 When you leave the agent, the hosts that were refused are printed. If every step passed, nothing else goes in a list.
@@ -2109,6 +2242,12 @@ mode_network_agents() {
       ;;
   esac
   network_agents_steps "$a" "$net_pass"
+  # The trap is set before anything can stop the mode, and expands the names now:
+  # a local is gone when the shell exits. It removes $LOG too, which the trap at
+  # the top of the script would have.
+  local tmp
+  tmp=$(mktemp -d) || return
+  trap "rm -rf '$tmp' '$LOG'" EXIT
   local name="network-agents/$a"
   [ "$net_pass" = deny ] && name="$name/deny"
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
@@ -2120,9 +2259,7 @@ mode_network_agents() {
     return
   fi
   cd "$ROOT" || exit 2
-  local tmp project dir work allow="" h
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
+  local project dir work allow="" h before
   if ! go build -o "$tmp/ccodolo" . >"$LOG" 2>&1; then
     fail "$name/go build" "build failed"
     tail -n 20 "$LOG" | sed 's/^/        /'
@@ -2142,18 +2279,21 @@ mode_network_agents() {
       printf 'unknown = "allow"\n'
     else
       printf 'unknown = "deny"\n'
-      for h in ${net_hosts//,/ }; do allow="$allow\"$h\", "; done
-      [ -n "$allow" ] && printf 'allow = [%s]\n' "${allow%, }"
     fi
+    for h in ${net_hosts//,/ }; do allow="$allow\"$h\", "; done
+    [ -n "$allow" ] && printf 'allow = [%s]\n' "${allow%, }"
   } >"$dir/ccodolo.toml"
+  # The sessions that exist now: a launch that fails before it starts one must
+  # not show the table of an older session of this project.
+  before=$(ls -1 "$dir/sidecar/logs" 2>/dev/null | tr '\n' ',')
   printf '\nStarting the session. Config: %s/ccodolo.toml\n\n' "$dir"
   "$tmp/ccodolo" --project "$project" --workdir "$work" --create-new
   local rc=$?
   printf '\nThe session ended (exit %s). The hosts it contacted:\n\n' "$rc"
-  if go run ./scripts/verify/netagentlog -agent "$a" -pass "$net_pass" -logs "$dir/sidecar/logs"; then
-    not_run "$name/results" "the steps ran with a login by a person. Paste the lines above into internal/agent/netresults.go and agent.go yourself: nothing was recorded for you"
+  if go run ./scripts/verify/netagentlog -agent "$a" -pass "$net_pass" -logs "$dir/sidecar/logs" -before "$before" -allowed "$net_hosts"; then
+    not_run "$name/results" "a person decides the results: paste the lines above into internal/agent/netresults.go and agent.go yourself. A run with a refusal that matters is not a result: add the agent's own hosts with --hosts and run again"
   else
-    fail "$name/log" "no table: the session left no log"
+    fail "$name/log" "no table: the launch exited $rc and left no new session with a log"
   fi
 }
 
@@ -2162,8 +2302,28 @@ mode=${1:-}
 net_agent_name=""
 net_pass=record
 net_hosts=""
-for arg in "$@"; do
+while [ $# -gt 0 ]; do
+  arg=$1
+  shift
   case "$arg" in
+    --url=*) judge_url=${arg#--url=} ;;
+    --url)
+      [ $# -gt 0 ] || { echo "--url needs an address" >&2; exit 2; }
+      judge_url=$1
+      shift
+      ;;
+    --key-env=*) judge_key_env=${arg#--key-env=} ;;
+    --key-env)
+      [ $# -gt 0 ] || { echo "--key-env needs a variable name" >&2; exit 2; }
+      judge_key_env=$1
+      shift
+      ;;
+    --thresholds=*) judge_thresholds=${arg#--thresholds=} ;;
+    --thresholds)
+      [ $# -gt 0 ] || { echo "--thresholds needs a list" >&2; exit 2; }
+      judge_thresholds=$1
+      shift
+      ;;
     --allow-not-run=*)
       strict=1
       allowed=${arg#--allow-not-run=}
@@ -2182,10 +2342,6 @@ for arg in "$@"; do
         exit 2
       fi
       ;;
-    *)
-      echo "unknown argument: $arg" >&2
-      exit 2
-      ;;
   esac
 done
 
@@ -2196,8 +2352,9 @@ case "$mode" in
   proxy) mode_proxy ;;
   apple) mode_apple ;;
   network-agents) mode_network_agents ;;
+  judge) mode_judge ;;
   *)
-    echo "usage: scripts/verify.sh quick|agents|container|proxy|apple|network-agents AGENT [--deny] [--hosts=HOST,HOST]" >&2
+    echo "usage: scripts/verify.sh quick|agents|container|proxy|apple|judge --url URL|network-agents AGENT [--deny] [--hosts=HOST,HOST]" >&2
     exit 2
     ;;
 esac

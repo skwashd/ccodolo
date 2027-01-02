@@ -91,3 +91,48 @@ func TestCheckSecrets(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The judge's key is in base64 in the document, whether or not there are secrets, and
+// comes back through the proxy's strict parse as the same bytes. Without a key the
+// document has no judge_key, so a launch without a judge sends what it always sent.
+func TestJudgeKeyTravelsInTheLoadDocument(t *testing.T) {
+	key := []byte("judge \"key\"\n\x00\xff")
+	req := LoadRequest{Project: "p", Policy: json.RawMessage(`{}`), InsideIP: "10.0.0.2", CACert: "CERT", JudgeKey: key}
+	for name, encode := range map[string]func() ([]byte, error){
+		"without secrets": func() ([]byte, error) { return EncodeLoad(req, []byte("KEY")) },
+		"with secrets": func() ([]byte, error) {
+			return EncodeLoadSecrets(req, []byte("KEY"), []SecretValue{{Name: "NPM_TOKEN", Value: []byte("v")}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(doc, []byte("judge \\\"key")) || bytes.Contains(doc, []byte("judge")) && bytes.Contains(doc, []byte("key\\\"")) {
+				t.Error("the key is in the document in plain text")
+			}
+			var got LoadRequest
+			dec := json.NewDecoder(bytes.NewReader(doc))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got.JudgeKey, key) {
+				t.Errorf("key = %q", got.JudgeKey)
+			}
+		})
+	}
+	none := LoadRequest{Project: "p", Policy: json.RawMessage(`{}`), InsideIP: "10.0.0.2", CACert: "CERT"}
+	for _, encode := range []func() ([]byte, error){
+		func() ([]byte, error) { return EncodeLoad(none, []byte("KEY")) },
+		func() ([]byte, error) {
+			return EncodeLoadSecrets(none, []byte("KEY"), []SecretValue{{Name: "A", Value: []byte("v")}})
+		},
+	} {
+		doc, err := encode()
+		if err != nil || bytes.Contains(doc, []byte("judge_key")) {
+			t.Errorf("a document with no key has judge_key: %v %s", err, doc)
+		}
+	}
+}

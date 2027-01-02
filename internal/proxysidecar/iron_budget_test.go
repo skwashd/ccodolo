@@ -28,22 +28,28 @@ func TestSidecar_BudgetRefusalAndReload(t *testing.T) {
 	s.mustLoad()
 	s.holdLifeline("")
 	p := strconv.Itoa(up.port)
-	c := s.client("https:"+p, false)
-	url := func(host string, pad int) string { return "https://" + host + ":" + p + "/" + strings.Repeat("a", pad) }
+	// An unknown host is reached on 443, the front that has no port in its name: unknown = "judge"
+	// refuses another port for a host that no rule names, as unknown = "allow" does. Only the
+	// phase after `net allow other.test:P` uses the port of the test server.
+	viaPort := false
 	status := func(host string, pad int) (int, string, string) {
 		t.Helper()
-		resp, body, err := get(t, c, url(host, pad), "b")
+		c, target := s.client("https", false), "https://"+host+"/"+strings.Repeat("a", pad)
+		if viaPort {
+			c, target = s.client("https:"+p, false), "https://"+host+":"+p+"/"+strings.Repeat("a", pad)
+		}
+		resp, body, err := get(t, c, target, "b")
 		if err != nil {
 			t.Fatalf("%s: %v", host, err)
 		}
 		return resp.StatusCode, resp.Header.Get(netpolicy.DeniedHeader), body
 	}
 
-	// A small request is paid for and goes on, to the judge, which does not exist yet.
-	if st, code, _ := status("other.test", 10); st != 403 || code != "judge_unavailable" {
+	// A small request is paid for and goes on, to the judge, which says no. A URL over what the judge is shown is refused without asking, and has paid.
+	if st, code, _ := status("other.test", 10); st != 403 || code != "judge_refused" {
 		t.Fatalf("a small request: %d %q", st, code)
 	}
-	if st, code, _ := status("other.test", 7000); st != 403 || code != "judge_unavailable" {
+	if st, code, _ := status("other.test", 7000); st != 403 || code != "judge_too_long" {
 		t.Fatalf("7000 bytes: %d %q", st, code)
 	}
 	// The next does not fit, and the agent is told why and what to do.
@@ -51,7 +57,7 @@ func TestSidecar_BudgetRefusalAndReload(t *testing.T) {
 	if st != netpolicy.RefusalStatus || code != "budget_spent" {
 		t.Fatalf("a request over the budget: %d %q", st, code)
 	}
-	for _, want := range []string{"used up", "ccodolo net allow --project triage other.test:" + p} {
+	for _, want := range []string{"used up", "ccodolo net allow --project triage other.test"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the refusal %q lacks %q", body, want)
 		}
@@ -60,12 +66,12 @@ func TestSidecar_BudgetRefusalAndReload(t *testing.T) {
 		t.Error("the refusal repeats the request")
 	}
 	// Another domain has a budget of its own.
-	if _, code, _ := status("pub.test", 2000); code != "judge_unavailable" {
+	if _, code, _ := status("pub.test", 2000); code != "judge_refused" {
 		t.Fatalf("another domain: %q", code)
 	}
 
 	// A reload that changes nothing about other.test keeps what it knows.
-	if _, err := s.reload(newPolicy(t, sidecarOpts{unknown: "judge", allow: []string{"up.test:" + p}, deny: []string{"zzz.example.com"}})); err != nil {
+	if _, err := s.reload(s.policy(sidecarOpts{unknown: "judge", allow: []string{"up.test:" + p}, deny: []string{"zzz.example.com"}})); err != nil {
 		t.Fatal(err)
 	}
 	if _, code, _ := status("other.test", 2000); code != "budget_spent" {
@@ -75,19 +81,21 @@ func TestSidecar_BudgetRefusalAndReload(t *testing.T) {
 	// `net allow other.test:P` is a reload with the host in allow. From then on
 	// it is never counted, and the request reaches the server.
 	before := up.count()
-	if _, err := s.reload(newPolicy(t, sidecarOpts{unknown: "judge", allow: []string{"up.test:" + p, "other.test:" + p}, deny: []string{"zzz.example.com"}})); err != nil {
+	if _, err := s.reload(s.policy(sidecarOpts{unknown: "judge", allow: []string{"up.test:" + p, "other.test:" + p}, deny: []string{"zzz.example.com"}})); err != nil {
 		t.Fatal(err)
 	}
+	viaPort = true
 	if st, _, _ := status("other.test", 5000); st != 200 || up.count() != before+1 {
 		t.Fatalf("after net allow: status %d, %d requests reached the server", st, up.count()-before)
 	}
 
 	// The host starts again with a whole budget if it is taken out of allow:
 	// the change names it, and the budget forgets it.
-	if _, err := s.reload(newPolicy(t, sidecarOpts{unknown: "judge", allow: []string{"up.test:" + p}, deny: []string{"zzz.example.com"}})); err != nil {
+	if _, err := s.reload(s.policy(sidecarOpts{unknown: "judge", allow: []string{"up.test:" + p}, deny: []string{"zzz.example.com"}})); err != nil {
 		t.Fatal(err)
 	}
-	if _, code, _ := status("other.test", 2000); code != "judge_unavailable" {
+	viaPort = false
+	if _, code, _ := status("other.test", 2000); code != "judge_refused" {
 		t.Fatalf("after the host left allow: %q", code)
 	}
 
@@ -149,7 +157,11 @@ func TestSidecar_StreamsToUnknownHostsAreRefused(t *testing.T) {
 	p := strconv.Itoa(up.port)
 	raw := func(host, request string) *http.Response {
 		t.Helper()
-		conn, err := tls.Dial("tcp", s.p.Addr("https:"+p).String(), &tls.Config{ServerName: host, RootCAs: s.pool, NextProtos: []string{"http/1.1"}})
+		front := "https"
+		if host == "up.test" {
+			front = "https:" + p
+		}
+		conn, err := tls.Dial("tcp", s.p.Addr(front).String(), &tls.Config{ServerName: host, RootCAs: s.pool, NextProtos: []string{"http/1.1"}})
 		must(t, err)
 		t.Cleanup(func() { _ = conn.Close() })
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
@@ -159,7 +171,11 @@ func TestSidecar_StreamsToUnknownHostsAreRefused(t *testing.T) {
 		return resp
 	}
 	upgrade := func(host string) string {
-		return fmt.Sprintf("GET /ws HTTP/1.1\r\nHost: %s:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", host, p)
+		hp := host
+		if host == "up.test" {
+			hp += ":" + p
+		}
+		return fmt.Sprintf("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", hp)
 	}
 	// A host in allow still gets its WebSocket.
 	if resp := raw("up.test", upgrade("up.test")); resp.StatusCode != 101 {
@@ -171,20 +187,20 @@ func TestSidecar_StreamsToUnknownHostsAreRefused(t *testing.T) {
 		t.Fatalf("a WebSocket to an unknown host: %d %q", resp.StatusCode, resp.Header.Get(netpolicy.DeniedHeader))
 	}
 	body, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"cannot be counted", "ccodolo net allow --project triage other.test:" + p} {
+	for _, want := range []string{"cannot be counted", "ccodolo net allow --project triage other.test"} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("the refusal %q lacks %q", body, want)
 		}
 	}
 	hits := up.count()
 	// A CONNECT to an unknown host is not a tunnel that anything inside is decided for.
-	resp = raw("other.test", fmt.Sprintf("CONNECT other.test:%s HTTP/1.1\r\nHost: other.test:%s\r\n\r\n", p, p))
+	resp = raw("other.test", "CONNECT other.test:443 HTTP/1.1\r\nHost: other.test:443\r\n\r\n")
 	if resp.StatusCode != 403 || resp.Header.Get(netpolicy.DeniedHeader) != "stream_uncounted" {
 		t.Fatalf("a CONNECT to an unknown host: %d %q", resp.StatusCode, resp.Header.Get(netpolicy.DeniedHeader))
 	}
 	// A body in chunks with no length is read by iron-proxy and counted at what it was.
 	chunk := strings.Repeat("x", 9000)
-	resp = raw("other.test", fmt.Sprintf("POST /c HTTP/1.1\r\nHost: other.test:%s\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n%x\r\n%s\r\n0\r\n\r\n", p, len(chunk), chunk))
+	resp = raw("other.test", fmt.Sprintf("POST /c HTTP/1.1\r\nHost: other.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n%x\r\n%s\r\n0\r\n\r\n", len(chunk), chunk))
 	if resp.StatusCode != 403 || resp.Header.Get(netpolicy.DeniedHeader) != "budget_spent" {
 		t.Fatalf("a chunked body of 9000 bytes: %d %q", resp.StatusCode, resp.Header.Get(netpolicy.DeniedHeader))
 	}

@@ -11,7 +11,10 @@
 //	    -runtime docker|apple   the default is docker. With apple, AGENT_NET holds the flags of an
 //	                       agent that starts through the route lock, and LOCK_ARGS the arguments
 //	                       of the lock up to its "--", for scripts/verify.sh apple
-//	    -unknown deny|allow
+//	    -unknown deny|judge|allow
+//	    -judge-url URL -purpose TEXT -judge-key-env NAME   with -unknown judge: the judge, as [network.judge] url, the
+//	                       purpose, and the variable that holds the key (read from the environment, and sent to the
+//	                       proxy only). A judge on host.docker.internal gives the proxy --add-host, as a launch does.
 //	    -allow a,b         entries of allow
 //	    -tcp a:1,b:2       entries of tcp
 //	    -ports 3000,8081:8080
@@ -50,6 +53,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/docker"
 	"github.com/skwashd/ccodolo/internal/gitkey"
 	"github.com/skwashd/ccodolo/internal/gitwire"
+	"github.com/skwashd/ccodolo/internal/judge"
 	"github.com/skwashd/ccodolo/internal/netca"
 	"github.com/skwashd/ccodolo/internal/netcred"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
@@ -99,6 +103,9 @@ func start(args []string) error {
 	hostKey := fs.String("hostkey", "", "forge host key")
 	listHost := fs.String("list-host", "", "hosts on the bad site list")
 	listURL := fs.String("list-url", "", "URL keys on the bad site list")
+	judgeURL := fs.String("judge-url", "", "the judge's URL, with -unknown judge")
+	purpose := fs.String("purpose", "Triage and refine tickets.", "the purpose, with -unknown judge")
+	judgeKeyEnv := fs.String("judge-key-env", "", "the variable that holds the judge's key")
 	var creds credFlags
 	fs.Var(&creds, "cred", "NAME=host+host, a credential: the value is read from the variable NAME")
 	if err := fs.Parse(args); err != nil {
@@ -111,6 +118,9 @@ func start(args []string) error {
 	}
 
 	in := netpolicy.Input{Agent: "claude", Unknown: *unknown, Allow: split(*allow), TCP: split(*tcp), Credentials: creds.m}
+	if *unknown == "judge" {
+		in.JudgeURL, in.Purpose = *judgeURL, *purpose
+	}
 	policy, err := netpolicy.Build(in)
 	if err != nil {
 		return err
@@ -200,13 +210,27 @@ func start(args []string) error {
 		ref = &blocklist.Ref{File: file, Version: l.Version, Sources: sources}
 	}
 
+	var judgeKey []byte
+	if *unknown == "judge" && *judgeKeyEnv != "" {
+		judgeKey = []byte(os.Getenv(*judgeKeyEnv))
+		defer clear(judgeKey)
+	}
 	spec := docker.NetSessionSpec{
 		ID: id, ProxyImage: *image, LogDir: logDir, CacheDir: cacheDir, TCPIPs: tcpIPs, Layout: layout, Ports: portMaps,
 		LoadProxy: func(inside, outside string) ([]byte, error) {
 			return proxywire.EncodeLoadSecrets(proxywire.LoadRequest{
-				Project: "verify", Policy: policyJSON, InsideIP: inside, OutsideIP: outside, Ports: published, CACert: string(ca.CertPEM), Lists: ref,
+				Project: "verify", Policy: policyJSON, InsideIP: inside, OutsideIP: outside, Ports: published, CACert: string(ca.CertPEM), Lists: ref, JudgeKey: judgeKey,
 			}, ca.KeyPEM, wire)
 		},
+	}
+	if *unknown == "judge" {
+		reach, err := judge.CheckURL(ctx, *judgeURL, judge.SystemResolver)
+		if err != nil {
+			return err
+		}
+		if reach.HostGateway {
+			spec.ProxyAddHosts = []string{docker.HostGatewayAddHost}
+		}
 	}
 	if *gwImage != "" {
 		key, err := gitkey.Load(ctx, *keyFile, nil)

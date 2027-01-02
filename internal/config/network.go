@@ -64,6 +64,11 @@ type NetworkJudge struct {
 	URL string `toml:"url,omitempty"`
 	// Threshold is over 0 and up to 1. Nil means DefaultJudgeThreshold.
 	Threshold *float64 `toml:"threshold,omitempty"`
+	// Key is the NAME of a variable that holds the judge's key, in [secrets] or in the
+	// environment of the shell that runs ccodolo. It is a name and never a value. The key goes
+	// to the proxy sidecar only, which sends it to the judge as a bearer token, and the agent
+	// never gets it. Empty means the judge needs no key.
+	Key string `toml:"key,omitempty"`
 }
 
 // DefaultJudgeThreshold is the threshold of a judge that sets none.
@@ -336,6 +341,7 @@ func mergeNetwork(global, project *Config) (*NetworkConfig, *NetworkOrigins) {
 			pj = &NetworkJudge{}
 		}
 		str("judge.url", &m.Judge.URL, gj.URL, pj.URL)
+		str("judge.key", &m.Judge.Key, gj.Key, pj.Key)
 		switch {
 		case pj.Threshold != nil:
 			v := *pj.Threshold
@@ -437,6 +443,9 @@ func validateNetwork(n *NetworkConfig) error {
 		if t := j.Threshold; t != nil && !(*t > 0 && *t <= 1) {
 			return fmt.Errorf("invalid [network.judge] threshold %v: it must be over 0 and up to 1", *t)
 		}
+		if j.Key != "" && !envVarNameRegexp.MatchString(j.Key) {
+			return fmt.Errorf("invalid [network.judge] key: it is the NAME of a variable, such as JUDGE_API_KEY, and must match [A-Za-z_][A-Za-z0-9_]*. The value is not shown, in case it is a pasted key. Put the key in [secrets], and only its name here")
+		}
 	}
 	return nil
 }
@@ -452,7 +461,7 @@ func validateJudgeURL(raw string) error {
 		return fmt.Errorf("%s", shape)
 	}
 	if u.User != nil || strings.ContainsAny(raw, "?#") {
-		return fmt.Errorf("invalid [network.judge] url: it has a user name, a password, a query or a fragment, and a key can be in any of them. A URL is a place, and nothing secret goes in it. A key for the judge will come from [secrets], by name, in a later release. The value is not shown")
+		return fmt.Errorf("invalid [network.judge] url: it has a user name, a password, a query or a fragment, and a key can be in any of them. A URL is a place, and nothing secret goes in it. A key for the judge goes in [secrets] or the environment, and its name in [network.judge] key. The value is not shown")
 	}
 	if p := u.Port(); p != "" {
 		if _, err := netpolicy.ParsePort(p); err != nil {
@@ -644,6 +653,9 @@ func validateNetworkMerged(cfg *Config) error {
 	if err := validateCredentialClashes(cfg); err != nil {
 		return err
 	}
+	if err := validateJudgeKeyClash(cfg); err != nil {
+		return err
+	}
 	// Build runs whether or not there is a credential, so that what it
 	// refuses does not depend on one. What it only warns about, an mcp url
 	// that gives no host, does not stop anything.
@@ -765,4 +777,28 @@ func (o *NetworkOrigins) removed() map[string][]string {
 		return nil
 	}
 	return o.RemovedCredentials
+}
+
+// validateJudgeKeyClash refuses a judge key whose name is also a variable that reaches the
+// agent: passthrough_vars and [environment] put the real value in the container, and a name
+// in [network.credentials] is a credential with its own placeholder. The judge's key goes
+// to the proxy only, so a name that does both is a mistake that would hand it to the agent.
+func validateJudgeKeyClash(cfg *Config) error {
+	n := cfg.Network
+	if n == nil || n.Judge == nil || n.Judge.Key == "" || n.Unknown != "judge" {
+		return nil
+	}
+	name := n.Judge.Key
+	var other string
+	switch {
+	case slices.Contains(cfg.PassthroughVars, name):
+		other = "passthrough_vars"
+	case hasKey(cfg.Environment, name):
+		other = "[environment]"
+	case slices.Contains(n.CredentialNames(), name):
+		other = "[network.credentials]"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%s is the key of [network.judge] and is also in %s. The judge's key goes to the proxy sidecar only, and the agent must not get it. Use another variable for one of them", name, other)
 }

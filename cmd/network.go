@@ -22,9 +22,12 @@ import (
 // host that the swap cannot cover stops the launch where it is found (see
 // startNetwork and proxywire.CheckSecrets).
 var (
-	// errNetworkJudge stops a launch with unknown = "judge".
-	errNetworkJudge = errors.New(`unknown = "judge" is not ready in this version of ccodolo: nothing asks the judge yet, so every unknown host would be refused and the agent would not be limited the way you asked. ` +
-		`Use unknown = "deny" or "allow", or set enabled = false in [network]. --build-only, --exec and ` + "`ccodolo dump` still work")
+	// errNetworkJudgeApple stops a launch with unknown = "judge" on Apple's runtime. On Docker the
+	// judge works. How a sidecar in a VM on a Mac reaches a judge that runs on the Mac is not settled:
+	// see "Judge Candidates" in docs/development/testing.md. A limit that has not been seen to hold
+	// is a faked one, so this stays when appleNetworkVerified goes to true, until a person has run it.
+	errNetworkJudgeApple = errors.New(`unknown = "judge" is not ready on Apple's runtime in this version of ccodolo: how the proxy sidecar, which runs in a VM, reaches a judge on the Mac has not been settled or tested, and without it every unknown host would be refused. ` +
+		`Use runtime = "docker", or unknown = "deny" or "allow", or set enabled = false in [network]. --build-only, --exec and ` + "`ccodolo dump` still work")
 )
 
 // appleNetworkVerified is the stop for runtime = "apple" with [network] on. The
@@ -60,8 +63,8 @@ func checkNetworkReady(cfg *config.Config, rt docker.Runtime) error {
 		return fmt.Errorf("[network] is not ready on %s in this version of ccodolo: it works on Docker only, so the agent would not be limited. "+
 			`Use runtime = "docker", or set enabled = false in [network]. --build-only, --exec and `+"`ccodolo dump` still work", runtimeLabel(rt))
 	}
-	if cfg.Network.Unknown == "judge" {
-		return errNetworkJudge
+	if cfg.Network.Unknown == "judge" && rt == docker.RuntimeApple {
+		return errNetworkJudgeApple
 	}
 	return checkNetworkAgent(cfg, rt)
 }
@@ -134,7 +137,7 @@ func agentWarnings(a agent.Agent, runtime string, hosts agent.NetworkHosts, v ag
 	msg := fmt.Sprintf("%s is untested with [network] on %s: its %s steps were not run.", a, runtime, agent.StepNames(v.NotRun))
 	switch {
 	case !hosts.Observed:
-		msg += " No hosts are known for it, so none is allowed and it probably cannot reach its provider: add them to allow."
+		msg += " No hosts are known for it, so none is allowed for it. Put its provider's hosts in allow, whatever unknown is: with unknown = \"allow\" a host that no rule names is still limited by a small budget."
 	case hosts.Spike:
 		msg += " Its hosts come from one session of the spike, not from these steps."
 	}

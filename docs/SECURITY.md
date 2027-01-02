@@ -79,6 +79,10 @@ What it does not protect:
 - **A runtime socket.** A volume that mounts the Docker socket gives the agent a container with no limits. `[network]`
   refuses one that it knows, unless `allow_runtime_socket = true`, and a socket under a name it does not know is not found.
 - **A `tcp` entry is not inspected.** Only the listed host and port can be reached, and nothing sent there is read.
+- **A wrong judge will allow some leaks.** With `unknown = "judge"`, a model that you run decides whether each request to an unknown host fits the purpose. It guesses, the agent writes the
+  request and can write text meant to persuade it, and no judge has been measured yet. ccodolo builds the question so that the agent's text cannot start a line of its own, caps every part, and refuses
+  without asking what is longer than the judge is shown, and the judge can only allow what every earlier check passed. It cannot undo a refusal. A remote judge sees the URLs and bodies that it is
+  asked about. The judge's own key goes to the proxy sidecar only, never to the agent. See [The Judge](network.md#the-judge).
 - **A host in `allow` can receive anything.** The limit is where, not what. A host that no rule names, with `unknown = "judge"` or `"allow"`,
   has a budget on the text the agent writes (see [Budgets for Unknown Hosts](network.md#budgets-for-unknown-hosts)). The budget is a ceiling and not a detector, its
   sizes are provisional, and it never applies to a host in `allow` or `tcp`.
@@ -260,6 +264,12 @@ security bug, not a style issue.
 - **The CA key and the proxy's settings travel on standard input.** The key goes to the proxy on the standard input of
   `exec -i <proxy> ccodolo-proxy load`, in a document built from byte slices that are cleared afterwards, and is in no
   argument, file, environment or error. A test records every runtime call and looks for it.
+- **The judge's key travels the same way, and the question is built from the agent's text with care.** The key is named in
+  `[network.judge] key`, is read from `[secrets]` or the shell, is taken out of what the agent receives, and goes to the proxy in the load
+  document. It is sent only in the `Authorization` header to the judge, and is in no argument, file, log or error. The question goes through
+  `netpolicy.BuildJudgeState` and nothing else: every line break, control character and backslash of the agent's text is an escape, every part has a cap, a
+  longer request is refused and never cut, and the judge is asked only about a request that every earlier check passed. A test builds the question from text that claims to be the
+  purpose, text that claims the request has ended and text that copies the marker.
 - **A session never starts without its sidecar.** A failure after the session
   network exists, and Ctrl+C, stop the gateway and remove the network. The sidecar
   also stops when the agent container's connection to it closes. The agent never

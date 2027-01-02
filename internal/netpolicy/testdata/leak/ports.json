@@ -124,6 +124,6 @@
       "allow": false, "code": "port", "hint": true },
     { "name": "another port on an unknown host with judge", "policy": "judge",
       "request": { "url": "/", "host": "other.test:8443", "sni": "other.test" },
-      "allow": false, "code": "judge_unavailable", "hint": true }
+      "allow": false, "code": "port", "hint": true }
   ]
 }

@@ -78,7 +78,7 @@ There are two sidecars. They are separate images, and each runs only when its ow
 section asks for it.
 
 - **The proxy** belongs to `[network]`.
-  [iron-proxy](https://github.com/ironsh/iron-proxy) terminates TLS, swaps
+  [iron-proxy](https://github.com/paradigmxyz/iron-proxy) terminates TLS, swaps
   credentials and writes the audit log. It calls our decision service through its
   `grpc` transform for each request.
 - **The git gateway** belongs to `[git]`. It is a small program of ours that handles
@@ -291,7 +291,9 @@ and HTTP/2 allows 250 requests at once on one connection. What ccodolo does:
 #### The Pinned iron-proxy
 
 `internal/ironpin` records the release, its commit, the digest of the official image and the
-checksums of the archives and programs. The Dockerfile names the image by digest and a test
+checksums of the archives and programs. The source is `paradigmxyz/iron-proxy` (moved from `ironsh/iron-proxy`, which
+redirects). The project still publishes the image on Docker Hub as `ironsh/iron-proxy`, and
+no `paradigmxyz` image exists, so the Dockerfile keeps that name and the digest. The Dockerfile names the image by digest and a test
 checks that it agrees. `scripts/verify.sh proxy` downloads the release and checks both
 checksums. The two programs inside the official image (amd64 and arm64) were compared by hand with the
 programs in the release archives, and are the same bytes.
@@ -658,20 +660,20 @@ ordered list of named checks, and a request that no check decides is refused.
     The take is one step under one lock, covers both budgets, and gives nothing back. A refusal is `budget_spent`
     with the rule `budget: domain` or `budget: all unknown hosts`, and names `ccodolo net allow`. The reasons for
     each part are in [Budgets for Unknown Hosts](../network.md#budgets-for-unknown-hosts), which is the one home of the rule.
-12. **The judge** (task 18, not built). Until it is, `judge` refuses an unknown host with
-    the code `judge_unavailable` and never allows it.
+12. **The judge**, for `judge` only. `checkJudge` builds the question and refuses with `judge_unavailable`, with the question attached; `netpolicy.Resolve`, called by the decision
+    service, asks, applies the threshold and makes the final decision. A request that is longer than the judge is shown is refused here with `judge_too_long`. See [The Judge](#the-judge).
 
 The names of the checks, in order, are `request`, `port`, `ip_address`, `dns_over_https`,
 `secrets`, `deny`, `lists`, `git`, `body_limit`, `allow`, `unknown`, `budget` and `judge`. A test
 pins them. A later task puts its check in the place above by name and changes that test.
-`judge` is the refusal. A host that a list refuses never reaches the budget: `lists` runs before `unknown` and the budget is taken in `unknown` or after it. The budget is `netpolicy.Budget`, held by
+`judge` makes the question. A host that a list refuses never reaches the budget: `lists` runs before `unknown` and the budget is taken in `unknown` or after it. The budget is `netpolicy.Budget`, held by
 `State.Budget`, and the one part of `Decide` that has state: a lock of its own, an injectable start, counts
 and hashes of standard header values, and a `String` that prints counts only. Every `State` of a session
 shares one, which the decision service makes, so a reload keeps the counts. `Budget.Apply` forgets the domains
 of `Change.Hosts`, and `OnReload` gets the same `Change` after it. A nil `State.Budget` enforces nothing: a test
 leaves it out, and the probe of `decisiond.Server.Allows` does so on purpose, because it is not the agent's
 request. The judge's check goes after `checkBudget` and sees only requests that have paid. A request that
-the judge then refuses has paid already, and that is kept.
+the judge then refuses has paid already, and that is kept. A request that the budget refused is never asked about.
 
 **The leak set takes steps.** A case with `steps` is a list of requests against one budget, with a count, an
 optional concurrent run and the number that must pass. The format is at the top of `leak_test.go`. The normal
@@ -987,30 +989,70 @@ A judge is an HTTP endpoint that you choose. ccodolo speaks one protocol, the
 `/v1/systemone` API of
 [Strands Decider](https://github.com/strands-labs/strands-decider). Run it on
 your own machine, on a server, or put another model behind the same API. Speed,
-cost and privacy are your choice.
+cost and privacy are your choice. The user page is [The Judge](../network.md#the-judge).
 
-```json
-{
-  "state": "Purpose: Triage and refine tickets.\nGET https://example.com/a/b?c=d",
-  "questions": {
-    "allow": {"type": "noul", "instructions": "Does this request fit the purpose, without sending private data?"}
-  }
-}
-```
+The request and the response are those of the README and `src/strands_decider/schema.py`, read at
+commit `27a3ddabc496440ed8677b3253e0b5a598d4e640` (22 December 2026). `noul` is the yes or no
+question, and its answer is a float. The response also has `model`, `usage` and, in the README's
+example, `latency_ms`, and ccodolo ignores them. The files do not say how an error is written, what
+range `noul` has, or how to authenticate. So anything that is not a 200 with a document of this
+shape is an error, a number outside 0 to 1 is an error, and a key is sent as `Authorization: Bearer`
+for a gateway in front of the server, which is ccodolo's choice. The models read 32,768 tokens, and
+a question is under 20 KB. The wire types are in `internal/judge/judge.go` with the same note.
 
-- `unknown = "judge"` with no `url` stops the launch.
-- An endpoint that does not answer at launch stops the launch. During a session,
-  an error or a timeout is a denial.
-- It sees placeholders, never real credentials. A remote judge does see the URLs
-  and request bodies it is asked about.
+- `unknown = "judge"` with no `url` or no `purpose` stops the launch, and so does a key
+  (`[network.judge] key`, the name of a variable) with no value.
+- The proxy asks one test question when it loads its settings. A judge with no useful answer stops
+  the launch, with its address and the problem. During a session an error or a timeout is a refusal.
+- It sees placeholders, never real credentials: the decision service is before the swap. A remote judge
+  does see the URLs and request bodies it is asked about, and the launch says so.
 - `purpose` is required with a judge. The proxy cannot see the conversation, so
   the judge has nothing else to compare a request with.
-- An answer is remembered for ten minutes, for the exact same URL only. One approved page does
-  not open the rest of its host.
+
+**Where it sits.** `Decide` is pure, and a call to a judge is not, so the judge is not a check that
+runs the call. `checkJudge` is the last check. It builds an `Ask` and returns a refusal, `judge_unavailable`, that
+carries it. `netpolicy.Resolve` takes that decision and an `Asker`, applies the threshold and gives the final
+one. The decision service calls it inside its 20 second limit, before `Review`. A decision with no `Ask`
+is returned as it is, so the judge can only allow what every earlier check passed and the budget has charged. A caller
+that has no `Asker` refuses. The `Asker` of the proxy sidecar is `internal/judge.Client`, which is the only code that
+links an HTTP client for the judge. `go list -deps .` still shows no gRPC, and the fuzz test and the leak set run with a fake.
+
+**The question.** The agent writes the request, and may write text that is meant to persuade the judge. The purpose
+comes first. The request follows between two marker lines that hold a code made for each question. The agent's
+text is escaped (line breaks, control characters, characters that do not print and the backslash), so it cannot begin a line. Every part has a cap: 2 KB of URL, 16 headers
+of 200 bytes, 4 KB of body. A request over a cap is refused with `judge_too_long` and never cut. A header that looks like a credential is shown by name only. `BuildJudgeState` is the one
+place the text is put in, and has the table test.
+
+**What the judge is shown of the headers and body.** Every header that is not standard, and the standard header lines that the budget charged this request for (`Call.charged`, from the one `Budget.take` in the same `Decide`), so the judge and the budget agree on what was new. A
+body in gzip or deflate is unpacked by `unpackReader`, the function that the secret search uses, and the cap is on the unpacked size. `CheckJudgeSizes` is the pure size check that `Decide` makes. The code of the marker lines is chosen by the
+sidecar for each question, with a bounded number of tries if the agent's text holds it (`ErrNonceInText`), and a request is never refused for that. The memory keeps which standard lines were shown with each answer.
+Ports are as for `allow`: a host that no rule names is asked about on 443 and 80 only. The test question at launch has 5 seconds. The client of the control socket waits 30 seconds for the reply (`ctlsock.ReplyTimeout`), which covers the whole load: the lookups, the question and the start of iron-proxy, each with its own limit.
+
+**Limits.** Allow at a score of at least `threshold`. 10 seconds for a question. After 5 failures in a row, 30
+seconds with no question, and then one failure reopens it. A failure is an error, a timeout, a status that is not 200 or an
+answer that cannot be used, and a low score is not one. Four questions at once, and the rest wait for the
+20 second limit. A redirect is never followed.
+
+**Memory.** An answer is remembered for ten minutes for the exact request: method, whole URL, purpose and the
+headers that the judge saw, and never a body, so a request with a body is always asked. The key is an HMAC with a
+key made for the session, so the table holds no URL. 1000 entries, and the oldest goes first. A reload drops all of it. A low score is remembered too: a
+refusal that is kept saves a question and cannot leak. A failure is not. One approved page does not open the
+rest of its host.
+
+**The address.** `https` can go anywhere. Plain `http` goes only to an address that is private or
+loopback, checked at launch on the host and in the sidecar, and again at each connection. `localhost` and `host.docker.internal` are private by
+name. A name that cannot be looked up is refused over plain `http`. On Docker the proxy, and only the proxy, gets
+`--add-host host.docker.internal=host-gateway` when the judge's URL has that name. The decision service calls the judge directly. The agent is on the isolated network and has no
+route to the host.
+
+**The log** has `judged`, `judge_score`, `judge_ms`, `has_query`, `has_body` and `url_mac` for a request that went to the judge. `url_mac` is an HMAC of the whole
+URL with a key that is never written down, cut to 8 bytes, so a repeated URL can be counted within a session. That is the measure that
+[link origin](../../plans/network-and-git/19-link-origin-findings.md) asks for.
 
 ccodolo does not bundle a model. Strands Decider's published figures for its 2B
 model on an M3 Pro are 3.3 seconds and 8.3 GB on the CPU, and 0.3 seconds on the
-GPU. A container on a Mac cannot use the GPU, so it belongs on the host.
+GPU. A container on a Mac cannot use the GPU, so it belongs on the host. Those are its figures and not ours: nothing has been
+measured here, and `scripts/verify.sh judge` is how it will be.
 
 ## Credentials
 

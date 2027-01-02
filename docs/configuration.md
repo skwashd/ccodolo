@@ -123,7 +123,7 @@ and names the file.
 | `allow`, `tcp`, `deny` (in `[network]`) | Union, global entries first. `deny` always wins, whichever file it is in. |
 | `blocklists` (in `[network]`) | Union, global entries first. A project cannot remove a global list: the merge only adds, which is the safe side. |
 | `credentials` (in `[network]`) | By name. The project's hosts for a name replace the global ones. |
-| `url`, `threshold` (in `[network.judge]`) | Project overrides global, each on its own. |
+| `url`, `threshold`, `key` (in `[network.judge]`) | Project overrides global, each on its own. |
 
 ## Passthrough Env Vars
 

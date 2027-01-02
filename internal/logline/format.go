@@ -34,6 +34,9 @@ func (l Line) Describe() string {
 		if l.Secret != "" {
 			b.WriteString("  (" + l.Secret + ")")
 		}
+		if l.Judged || l.JudgeScore > 0 {
+			fmt.Fprintf(&b, "  (judge %.2f)", l.JudgeScore)
+		}
 		switch {
 		case l.BodyUnreadable:
 			b.WriteString("  (body in a coding that is not read)")

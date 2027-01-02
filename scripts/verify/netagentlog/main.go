@@ -2,15 +2,18 @@
 // scripts/verify.sh network-agents prints. It is the part of the recording kit
 // that runs without Docker.
 //
-//	netagentlog -agent NAME [-pass record|deny] -logs DIR
+//	netagentlog -agent NAME [-pass record|deny] -logs DIR [-before ID,ID] [-allowed HOST,HOST]
 //
 // DIR is a session's directory of log files, or a project's logs directory, in
-// which case the newest session is read. The output has host names, ports and
+// which case the newest session is read, leaving out the ids of -before: a
+// launch that failed before a session started then finds none, and says so.
+// -allowed are the hosts that the recording put in allow, which the table marks. The output has host names, ports and
 // counts only: the log holds no token, no query value and no path for a host
 // that is not in allow, and this program prints none of those fields anyway.
 //
-// "record" is the first pass, with unknown = "allow": every host the agent
-// contacted, and a snippet to paste. "deny" is the second pass, with every
+// "record" is the first pass, with unknown = "allow": the hosts the agent
+// contacted, and a snippet to paste. It is not complete: the budget and the
+// other limits of unknown = "allow" still refuse hosts, and the table says which. "deny" is the second pass, with every
 // undecided host refused: the hosts that were refused, which a person checks
 // against what stopped working. Nothing here decides that a host is needed.
 package main
@@ -28,7 +31,9 @@ import (
 	"time"
 
 	"github.com/skwashd/ccodolo/internal/agent"
+	"github.com/skwashd/ccodolo/internal/gitwire"
 	"github.com/skwashd/ccodolo/internal/logline"
+	"github.com/skwashd/ccodolo/internal/proxysidecar"
 )
 
 func main() {
@@ -43,6 +48,8 @@ func run(args []string, out io.Writer) error {
 	name := fs.String("agent", "", "the agent that ran")
 	pass := fs.String("pass", "record", `"record" (unknown = "allow") or "deny" (unknown = "deny")`)
 	dir := fs.String("logs", "", "a session's log directory, or a logs directory")
+	before := fs.String("before", "", "session ids to leave out, comma separated: the sessions that existed before the launch")
+	allowedFlag := fs.String("allowed", "", "hosts that this recording put in allow, comma separated")
 	now := fs.String("date", "", "the date for the snippet, YYYY-MM-DD (default today)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -57,7 +64,7 @@ func run(args []string, out io.Writer) error {
 	if *dir == "" {
 		return fmt.Errorf("-logs is required")
 	}
-	sess, err := findSession(*dir)
+	sess, err := findSession(*dir, splitList(*before))
 	if err != nil {
 		return err
 	}
@@ -73,7 +80,7 @@ func run(args []string, out io.Writer) error {
 	if date == "" {
 		date = time.Now().Format("2006-01-02")
 	}
-	rows := Summarize(lines, meta.Network)
+	rows := Summarize(lines, meta.Network, splitList(*allowedFlag))
 	pf(out, "Session %s, agent %s, pass %s\n\n", sess.ID, a, *pass)
 	if *pass == "deny" {
 		RenderDeny(out, rows)
@@ -83,7 +90,19 @@ func run(args []string, out io.Writer) error {
 	return nil
 }
 
-func findSession(dir string) (logline.Session, error) {
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.ToLower(strings.TrimSpace(p)); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// findSession is the session in dir, or the newest in a logs directory that is
+// not in skip.
+func findSession(dir string, skip []string) (logline.Session, error) {
 	base := filepath.Base(filepath.Clean(dir))
 	if logline.ValidSession(base) {
 		return logline.Session{ID: base, Dir: dir}, nil
@@ -92,11 +111,17 @@ func findSession(dir string) (logline.Session, error) {
 	if err != nil {
 		return logline.Session{}, err
 	}
-	if len(ss) == 0 {
-		return logline.Session{}, fmt.Errorf("no session has a log in %s", dir)
+	for _, s := range ss {
+		if !slices.Contains(skip, s.ID) {
+			return s, nil
+		}
 	}
-	return ss[0], nil
+	return logline.Session{}, fmt.Errorf("no new session has a log in %s: the launch did not start one", dir)
 }
+
+// AllowedClass marks a host that was in allow for this recording only, so that
+// it is not taken for a host that needed no rule.
+const AllowedClass = "allowed for this recording"
 
 // Row is one host and port.
 type Row struct {
@@ -106,8 +131,8 @@ type Row struct {
 	Refused  int
 	Codes    []string
 	// Class is the list of the agent's hosts that already holds the host:
-	// "always", "connectors", "undecided" or "never". Empty is a host that no
-	// list has.
+	// "always", "connectors", "undecided" or "never". It is AllowedClass for a
+	// host that the recording put in allow. Empty is a host that no list has.
 	Class string
 	// TCP is a raw connection of the user's tcp list, not an agent host.
 	TCP bool
@@ -116,7 +141,12 @@ type Row struct {
 // Summarize groups the requests of a log by host and port. A joined line counts
 // for all the requests it stands for. A line of the budget, and every line that
 // is not a request, is left out.
-func Summarize(lines []logline.Line, hosts agent.NetworkHosts) []Row {
+//
+// It leaves out what the sidecars log on their own account: the watchdog's
+// request and the launch proof's, both for proxysidecar.ProbeHost, and the git
+// gateway's name for a signature. It counts only web and raw connections, not
+// the gateway's fetch, push and sign lines, whose hosts are not for allow.
+func Summarize(lines []logline.Line, hosts agent.NetworkHosts, allowed []string) []Row {
 	type key struct {
 		host string
 		port int
@@ -127,14 +157,17 @@ func Summarize(lines []logline.Line, hosts agent.NetworkHosts) []Row {
 		if l.Kind != logline.KindDecision && l.Kind != logline.KindTCP {
 			continue
 		}
+		if l.Action != "" && l.Action != logline.ActionHTTP && l.Action != logline.ActionTCP {
+			continue
+		}
 		host := safe(strings.ToLower(l.Host))
-		if host == "" {
+		if host == "" || ownHost(host) {
 			continue
 		}
 		k := key{host, l.Port}
 		r := rows[k]
 		if r == nil {
-			r = &Row{Host: host, Port: l.Port, Class: classOf(hosts, host), TCP: l.Kind == logline.KindTCP}
+			r = &Row{Host: host, Port: l.Port, Class: classOf(hosts, host, allowed), TCP: l.Kind == logline.KindTCP}
 			rows[k] = r
 			codes[k] = map[string]bool{}
 		}
@@ -183,7 +216,12 @@ func safe(s string) string {
 	return b.String()
 }
 
-func classOf(h agent.NetworkHosts, host string) string {
+// ownHost is a name that the sidecars use for their own requests.
+func ownHost(host string) bool {
+	return host == proxysidecar.ProbeHost || host == gitwire.SignHost
+}
+
+func classOf(h agent.NetworkHosts, host string, allowed []string) string {
 	for _, c := range []struct {
 		name  string
 		hosts []string
@@ -191,6 +229,9 @@ func classOf(h agent.NetworkHosts, host string) string {
 		if slices.Contains(c.hosts, host) {
 			return c.name
 		}
+	}
+	if slices.Contains(allowed, host) {
+		return AllowedClass
 	}
 	return ""
 }
@@ -214,6 +255,38 @@ func table(out io.Writer, rows []Row) {
 	}
 }
 
+// codeNotes say what a refusal of unknown = "allow" means, for the codes that
+// a recording is likely to hit. A code that is not here has its own words in
+// docs/network.md.
+var codeNotes = map[string]string{
+	"budget_spent":     "the budget for hosts that no rule names is spent (8 KB for each registered domain, 64 KB in all). The host is probably the agent's own: pass it with --hosts and run again",
+	"stream_uncounted": "a WebSocket, an upgrade or a tunnel to a host that no rule names cannot be counted, so it is refused. Pass the host with --hosts if it is the agent's own",
+	"headers_excess":   "more header lines or bytes than a normal client sends, to a host that no rule names. Pass the host with --hosts if it is the agent's own",
+	"listed_site":      "the host is on a list of bad sites, which applies whatever unknown is",
+	"denied":           "a rule in deny, which applies whatever unknown is",
+	"never":            "a host that the agent's list says is never allowed",
+	"port":             "a port that is never allowed",
+}
+
+// explain prints one line for each refusal code in rows that has a note, under heading.
+func explain(out io.Writer, rows []Row, heading string) {
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.Refused == 0 {
+			continue
+		}
+		for _, c := range r.Codes {
+			if n, ok := codeNotes[c]; ok && !seen[c] {
+				if len(seen) == 0 {
+					pln(out, "\n"+heading)
+				}
+				seen[c] = true
+				pf(out, "  %s: %s\n", c, n)
+			}
+		}
+	}
+}
+
 // RenderRecord prints the table of the first pass and the snippet to paste.
 func RenderRecord(out io.Writer, a agent.Agent, rows []Row, date string) {
 	if len(rows) == 0 {
@@ -221,12 +294,20 @@ func RenderRecord(out io.Writer, a agent.Agent, rows []Row, date string) {
 		return
 	}
 	table(out, rows)
+	explain(out, rows, "Why hosts were refused, even with unknown = \"allow\":")
+	refusedAny := false
+	for _, r := range rows {
+		refusedAny = refusedAny || r.Refused > 0
+	}
+	if refusedAny {
+		pln(out, "\nThis run is not a complete record: something was refused. Pass the hosts that are plainly the agent's own (its provider) with --hosts and run again, until a run completes the four steps with no refusal that matters.")
+	}
 	// One entry for each host, with its requests on every port. A raw
 	// connection of the user's tcp list is not an agent host.
 	var fresh []Row
 	at := map[string]int{}
 	for _, r := range rows {
-		if r.Class != "" || r.TCP {
+		if (r.Class != "" && r.Class != AllowedClass) || r.TCP {
 			continue
 		}
 		if i, ok := at[r.Host]; ok {
@@ -246,7 +327,11 @@ func RenderRecord(out io.Writer, a agent.Agent, rows []Row, date string) {
 		pln(out, "    // every host seen is in a list already")
 	}
 	for _, r := range fresh {
-		pf(out, "    %q, // %d %s\n", r.Host, r.Requests, plural(r.Requests, "request", "requests"))
+		note := ""
+		if r.Class == AllowedClass {
+			note = ", " + AllowedClass
+		}
+		pf(out, "    %q, // %d %s%s\n", r.Host, r.Requests, plural(r.Requests, "request", "requests"), note)
 	}
 	pf(out, "\nPaste into the recorded table of internal/agent/netresults.go, one row for each step you ran,\n")
 	pf(out, "with the runtime and the way of signing in, the version from `%s --version`, and Passed or Failed.\n", a)
@@ -258,7 +343,7 @@ func RenderRecord(out io.Writer, a agent.Agent, rows []Row, date string) {
 			extra = ` Where: "WHERE",`
 		}
 		// WAY, PASSED_OR_FAILED, VERSION and WHERE are not valid: the test of the table fails until each is set.
-		pf(out, "    {Agent: agent.%s, Runtime: agent.RuntimeDocker, SignIn: \"WAY\", Step: agent.Step%s, Status: \"PASSED_OR_FAILED\", Version: \"VERSION\", Date: \"%s\",%s},\n",
+		pf(out, "    {Agent: %s, Runtime: RuntimeDocker, SignIn: \"WAY\", Step: Step%s, Status: \"PASSED_OR_FAILED\", Version: \"VERSION\", Date: \"%s\",%s},\n",
 			constName(a), strings.ToUpper(string(s)[:1])+string(s)[1:], date, extra)
 	}
 }
@@ -276,6 +361,7 @@ func RenderDeny(out io.Writer, rows []Row) {
 		return
 	}
 	table(out, refused)
+	explain(out, refused, "Why hosts were refused by something other than unknown = \"deny\":")
 	pln(out, "\nThese hosts were refused. A host is needed only if something stopped working while it was refused:")
 	pln(out, "a step that failed, a login that did not finish, a search with no result. If every step passed, the host stays in Undecided or Never.")
 	pln(out, "If a step failed, note the host in the Note of the Failed row, move the host to Always, and run the steps again.")

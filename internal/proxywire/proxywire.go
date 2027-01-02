@@ -5,6 +5,7 @@
 package proxywire
 
 import (
+	"encoding/base64"
 	"encoding/json"
 
 	"github.com/skwashd/ccodolo/internal/blocklist"
@@ -85,6 +86,11 @@ type LoadRequest struct {
 	// Lists names the bad site and repository lists, as a file in the cache directory
 	// that the proxy mounts. Nil is none.
 	Lists *blocklist.Ref `json:"lists,omitempty"`
+	// JudgeKey is the key for the judge, from [secrets] or the environment of the host by the
+	// name in [network.judge] key. It is a real value: like the CA key it is never written to a
+	// file, argv or the environment, and goes only on the standard input of "load". The proxy
+	// sends it to the judge and nowhere else. Nil is no key. In base64 on the wire.
+	JudgeKey []byte `json:"judge_key,omitempty"`
 	// Secrets are the secrets of the session: the values of the credentials, and
 	// the values that the user passed in. They are the only part of this document
 	// besides CAKey that is secret. See SecretValue.
@@ -230,13 +236,16 @@ func EncodeLoad(req LoadRequest, caKey []byte) ([]byte, error) {
 		CACert    string          `json:"ca_cert"`
 		CAKey     json.RawMessage `json:"ca_key"`
 		Lists     *blocklist.Ref  `json:"lists,omitempty"`
+		JudgeKey  json.RawMessage `json:"judge_key,omitempty"`
 	}{
 		Kind: KindLoad, Version: Version, Project: req.Project, Policy: req.Policy,
 		InsideIP: req.InsideIP, OutsideIP: req.OutsideIP, Ports: req.Ports,
 		CACert: req.CACert, CAKey: quoteBytes(caKey), Lists: req.Lists,
+		JudgeKey: encodeJudgeKey(req.JudgeKey),
 	}
 	out, err := json.Marshal(wire)
 	clear(wire.CAKey)
+	clear(wire.JudgeKey)
 	return out, err
 }
 
@@ -260,4 +269,15 @@ func quoteBytes(b []byte) json.RawMessage {
 		}
 	}
 	return append(out, '"')
+}
+
+// encodeJudgeKey is the key as a JSON string of base64, built by appending to a byte
+// slice so that nothing of it is in a string. Nil for no key.
+func encodeJudgeKey(key []byte) json.RawMessage {
+	if len(key) == 0 {
+		return nil
+	}
+	b := append(make([]byte, 0, base64.StdEncoding.EncodedLen(len(key))+2), '"')
+	b = base64.StdEncoding.AppendEncode(b, key)
+	return append(b, '"')
 }

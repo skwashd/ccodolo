@@ -1,6 +1,7 @@
 package netpolicy
 
 import (
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
@@ -90,7 +91,7 @@ func (f fuzzPolicy) couldBeAllowed(req Request, limit int) bool {
 			listed = true
 		}
 	}
-	if !listed && (f.unknown != "allow" || (port != 443 && port != 80)) {
+	if !listed && (f.unknown != "allow" && f.unknown != "judge" || (port != 443 && port != 80)) {
 		return false
 	}
 	if !listed && len(req.Body) >= limit {
@@ -158,6 +159,9 @@ func FuzzDecide(f *testing.F) {
 		if d.Code == CodeInternal {
 			t.Fatalf("Decide panicked for %+v", req)
 		}
+		// The worst judge, which says yes to anything it is asked about. It must not
+		// widen what the oracle says: only a request that no rule names reaches it.
+		d = Resolve(context.Background(), d, &fakeAsker{v: Verdict{Asked: true, Score: 1}})
 		msg := d.Message("p")
 		if d.Allow {
 			if msg != "" || d.Host == "" {

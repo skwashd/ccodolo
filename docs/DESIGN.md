@@ -191,8 +191,10 @@ both. A new field of text goes through `Line.Sanitize`, and a test sets every te
 - **`allow` and `deny` write the file, then reload.** The file is the truth. They write by rename and stop if
   it changed since it was read. They build the policy for each session's own agent (`ccodolo-proxy status`
   says which), because a session started with `--agent` has other hosts.
-- **`OnReload`** is the hook for the judge's memory: it gets `netpolicy.Change` with the hosts that
-  changed. The budget is told first, by `Budget.Apply`, with the same `Change`.
+- **`OnReload`** gets `netpolicy.Change` with the hosts that changed. The budget is told first, by `Budget.Apply`, with the same `Change`. The judge's memory is not told with it: the proxy drops it on every reload itself, before `OnReload`.
+- **The judge is not a check that reads the network.** `Decide` is pure, so the last check, `checkJudge`, only builds an `Ask` and returns a refusal (`judge_unavailable`) that carries it. The decision service passes it
+  through `netpolicy.Resolve` with an `Asker`, which is the judge client in the proxy sidecar, and the result goes to `Review` like any other allowance. A caller with no judge refuses, so forgetting to wire it fails closed. `Decide` and the leak set run with
+  a fake `Asker` and no network.
 
 ## Configuration
 

@@ -81,6 +81,7 @@ const (
 	CodeAllowed         Code = "allowed"          // a rule in allow, an agent host or an MCP host
 	CodeUnknownAllowed  Code = "unknown_allowed"  // no rule, and unknown is "allow"
 	CodeConnectDeferred Code = "connect_deferred" // a CONNECT that is decided on the request inside
+	CodeJudgeAllowed    Code = "judge_allowed"    // no rule, unknown is "judge", and the judge's score was at or over the threshold
 )
 
 // Codes of a refusal.
@@ -102,7 +103,10 @@ const (
 	CodeBodyUnreadable   Code = "body_unreadable"   // a body in a coding that cannot be read, to a host not in allow
 	CodeLookupFailed     Code = "lookup_failed"     // a name that the proxy could not look up, when it had to
 	CodeNotAllowed       Code = "not_allowed"       // no rule, and unknown does not allow it
-	CodeJudgeUnavailable Code = "judge_unavailable" // no rule, unknown is "judge", and there is no judge yet
+	CodeJudgeUnavailable Code = "judge_unavailable" // no rule, unknown is "judge", and nobody asked the judge: what Decide gives, and Resolve when it has no judge
+	CodeJudgeRefused     Code = "judge_refused"     // the judge's score was under the threshold
+	CodeJudgeFailed      Code = "judge_failed"      // the judge gave an error, no answer in time, or an answer that could not be used, or it was not asked after failures
+	CodeJudgeTooLong     Code = "judge_too_long"    // a request that is longer than the judge is shown, so it is refused without asking
 	CodeBudget           Code = "budget_spent"      // a host that no rule names has had its share of what the agent may send to such hosts
 	CodeStream           Code = "stream_uncounted"  // a protocol upgrade or an undecoded tunnel to a host that no rule names: what follows the first request cannot be counted
 	CodeHeaders          Code = "headers_excess"    // more header lines or header bytes than any normal client sends, to a host that no rule names
@@ -117,7 +121,7 @@ const (
 // Codes lists every code, for tests and docs.
 func Codes() []Code {
 	return []Code{
-		CodeAllowed, CodeUnknownAllowed, CodeConnectDeferred,
+		CodeAllowed, CodeUnknownAllowed, CodeConnectDeferred, CodeJudgeAllowed, CodeJudgeRefused, CodeJudgeFailed, CodeJudgeTooLong,
 		CodeBadRequest, CodeHostMismatch, CodePort, CodePlainHTTP, CodeIPAddress,
 		CodeDNSOverHTTPS, CodeDenied, CodeListedSite, CodeListedRepository, CodeGitRepository, CodeGitRequest,
 		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision, CodeBudget, CodeStream, CodeHeaders,
@@ -158,6 +162,13 @@ type Decision struct {
 	// Hint is true when adding Host to allow would make the request pass. Only
 	// then does the refusal mention `ccodolo net allow`.
 	Hint bool
+	// Ask is set by the last check, for a request that the judge has to be asked
+	// about. The decision is a refusal (judge_unavailable) until Resolve gives the
+	// final one. Nothing else reads it.
+	Ask *Ask
+	// Judge is set once the judge's part is done, for the log. It is nil for a
+	// request that never went to the judge.
+	Judge *JudgeInfo
 }
 
 func refuse(code Code) *Decision { return &Decision{Code: code} }
@@ -189,6 +200,10 @@ type Call struct {
 	busy bool
 	// Truncated is true when the body may have been cut.
 	Truncated bool
+	// charged is the lines of standard headers that the budget charged this request for, and
+	// chargedKnown is true when a budget ran. Without one every standard header counts as new.
+	charged      []NamedValue
+	chargedKnown bool
 }
 
 // Check is one step of the order. Run returns nil when the check has nothing

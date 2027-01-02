@@ -54,6 +54,11 @@ type NetSessionSpec struct {
 	// proxy's address on the two networks. It holds the CA's private key, so
 	// StartNetwork clears what it returns once it has been sent.
 	LoadProxy func(insideIP, outsideIP string) ([]byte, error)
+	// ProxyAddHosts are the --add-host values of the proxy: "host.docker.internal=host-gateway"
+	// when the judge's URL names that host, so the proxy's own call reaches the host on Linux.
+	// It is the proxy's only. The agent has an isolated network and no route to the host, and
+	// the holder and the container that adds addresses are given nothing.
+	ProxyAddHosts []string
 	// GitDoc is the document that the gateway's "load" reads, with the key. The
 	// caller makes it and clears it after StartNetwork returns. Nil when [git]
 	// is off.
@@ -213,7 +218,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		User:    "65532:65532",
 		Memory:  proxyMemory,
 		Sysctls: []string{unprivilegedPortSysctl},
-		Publish: publishArgs(spec.Ports),
+		Publish: publishArgs(spec.Ports), AddHosts: spec.ProxyAddHosts,
 	}
 	proxySpec.addLists(spec.CacheDir)
 	if err := b.StartSidecar(ctx, proxySpec); err != nil {

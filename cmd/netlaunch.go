@@ -112,6 +112,8 @@ type netLaunch struct {
 	credInfo netcred.LaunchInfo
 	// lists is the bad site and repository lists, or nil.
 	lists *blockLaunch
+	// judge is set when unknown = "judge", for the launch lines.
+	judge *judgeLaunchInfo
 }
 
 // netPlan is what the launch works out from the config before it builds or starts
@@ -173,12 +175,18 @@ func planNetwork(cfg *config.Config) (*netPlan, error) {
 	return p, nil
 }
 
-// checkNetworkLoad is planNetwork for the early checks of a launch.
+// checkNetworkLoad is planNetwork, and the check of the judge's address, for the early checks of
+// a launch. The address check can look a name up, so it is here and in startNetwork, which only a
+// launch runs, and not in planNetwork: `ccodolo net allow`, `net deny` and `net log` build
+// policies with planNetwork, and building a policy must not touch the network.
 func checkNetworkLoad(cfg *config.Config) error {
 	if !cfg.NetworkEnabled() {
 		return nil
 	}
-	_, err := planNetwork(cfg)
+	if _, err := planNetwork(cfg); err != nil {
+		return err
+	}
+	_, err := checkJudgeAddress(context.Background(), cfg)
 	return err
 }
 
@@ -209,6 +217,16 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		return nil, err
 	}
 	policy, ports := plan.policy, plan.ports
+	reach, err := checkJudgeAddress(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// The judge's key goes to the proxy only, in the load document. The agent never gets it,
+	// even when [secrets] holds it, so it is taken out of the secrets that the rest of the
+	// launch sees.
+	judgeKey, vars := takeJudgeKey(cfg, vars, os.Getenv)
+	defer clear(judgeKey)
 
 	// The real values of [network.credentials], and the values that were passed in.
 	// They go to the proxy in its load document and nowhere else, and the agent
@@ -297,6 +315,11 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		ID: id, Project: project, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir, CacheDir: lists.cacheDirOrEmpty(),
 		TCPIPs: tcpIPs, Layout: layout, Ports: ports,
 	}
+	if reach.HostGateway {
+		// The judge is on the host, as host.docker.internal. Only the proxy is given the name,
+		// and only here: the agent is on an isolated network with no route to the host.
+		spec.ProxyAddHosts = []string{docker.HostGatewayAddHost}
+	}
 	var info gitLaunchInfo
 	var keys gitKeys
 	if cfg.GitEnabled() {
@@ -313,7 +336,7 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	spec.LoadProxy = func(inside, outside string) ([]byte, error) {
 		return proxywire.EncodeLoadSecrets(proxywire.LoadRequest{
 			Project: project, Policy: policyJSON, InsideIP: inside, OutsideIP: outside,
-			Ports: pubPorts, CACert: string(ca.CertPEM), Lists: lists.listsRef(),
+			Ports: pubPorts, CACert: string(ca.CertPEM), Lists: lists.listsRef(), JudgeKey: judgeKey,
 		}, ca.KeyPEM, secretWire)
 	}
 
@@ -328,6 +351,9 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		return nil, err
 	}
 	nl := &netLaunch{session: s, token: token, policy: policy, lists: lists}
+	if judgeOn(cfg) {
+		nl.judge = &judgeLaunchInfo{URL: cfg.Network.Judge.URL, Threshold: cfg.Network.JudgeThreshold(), Remote: reach.Remote}
+	}
 	nl.certEnv, nl.warnings = certVars(cfg)
 	nl.agentVars = bundle.AgentVars(vars)
 	nl.credInfo = netcred.LaunchInfo{
@@ -406,7 +432,7 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 
 	for _, line := range networkLaunchLines(networkLaunchInfo{
 		Unknown: nl.policy.Unknown, Allowed: len(nl.policy.Allow), TCP: tcpEntryStrings(&nl.policy), GitOn: nl.git != nil,
-		Apple: rt == docker.RuntimeApple,
+		Apple: rt == docker.RuntimeApple, Judge: nl.judge,
 	}) {
 		fmt.Fprintln(os.Stderr, line)
 	}
@@ -480,6 +506,8 @@ type networkLaunchInfo struct {
 	// Apple is true on Apple's runtime, where a route lock inside the agent's own
 	// VM does what Docker's isolated network does.
 	Apple bool
+	// Judge is set when unknown is "judge".
+	Judge *judgeLaunchInfo
 }
 
 func tcpEntryStrings(p *netpolicy.Policy) []string {
@@ -510,6 +538,11 @@ func networkLaunchLines(info networkLaunchInfo) []string {
 	switch info.Unknown {
 	case "allow":
 		lines = append(lines, `unknown = "allow": a host that nothing names is allowed. That is nearly everything on the web, so only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name. The only limit on how much text the agent can send to such a host is a budget: "+budgetLine+". It counts the path, query, body, headers that are not standard, and the host name. A WebSocket or other stream, a tunnel, and a flood of headers are refused outright, because they cannot be counted. A host in allow has no budget and may stream.")
+	case "judge":
+		lines = append(lines, hosts+".")
+		if info.Judge != nil {
+			lines = append(lines, judgeLaunchLines(*info.Judge, budgetLine)...)
+		}
 	default:
 		lines = append(lines, "Unknown hosts are refused. "+hosts+".")
 	}

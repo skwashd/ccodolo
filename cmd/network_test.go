@@ -100,6 +100,7 @@ GH_TOKEN = ["api.github.com"]
 [network.judge]
 url = "http://host.docker.internal:8000"
 threshold = 0.8
+key = "JUDGE_API_KEY"
 `)
 	var out bytes.Buffer
 	if err := dumpConfig(&out, "demo"); err != nil {
@@ -118,6 +119,7 @@ threshold = 0.8
 		`GH_TOKEN = ["api.github.com"]  # project (overrides global: ["github.com"])`,
 		"[network.judge]\n",
 		`threshold = 0.8  # project`,
+		`key = "JUDGE_API_KEY"  # project`,
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dump is missing %q:\n%s", want, out.String())

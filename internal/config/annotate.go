@@ -624,6 +624,8 @@ func writeNetwork(b *strings.Builder, global, project, merged *Config) {
 		}
 		b.WriteString("\n[network.judge]\n")
 		str("url", "judge.url", dumpJudgeURL(j.URL), dumpJudgeURL(gj.URL))
+		// A name and never a value, so it is safe to print.
+		str("key", "judge.key", j.Key, gj.Key)
 		if j.Threshold != nil {
 			origin := merged.NetworkOrigin("judge.threshold")
 			prev := ""

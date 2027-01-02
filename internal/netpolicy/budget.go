@@ -130,8 +130,17 @@ func hashValue(v string) [sha256.Size224]byte { return sha256.Sum224([]byte(v)) 
 // not changed, and the scope says which limit it broke. A request that costs
 // nothing always fits.
 func (b *Budget) Take(key string, ch Charge) (ok bool, scope string) {
+	ok, scope, _ = b.take(key, ch)
+	return ok, scope
+}
+
+// take is Take, and it also returns the lines of standard headers that this request paid
+// for: a value that is new or changed for the key, and every line after the first of a name. The
+// judge is shown exactly those (checkJudge), so the two cannot disagree about what a request
+// sent. Nothing is returned for a request that did not fit.
+func (b *Budget) take(key string, ch Charge) (ok bool, scope string, charged []NamedValue) {
 	if b == nil {
-		return true, ""
+		return true, "", ch.Std
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -148,11 +157,13 @@ func (b *Budget) Take(key string, ch Charge) (ok bool, scope string) {
 		h := hashValue(v.Value)
 		if _, again := next.std[v.Name]; again {
 			cost = satAdd(cost, max(len(v.Value), 1))
+			charged = append(charged, v)
 			continue
 		}
 		next.std[v.Name] = h
 		if p == nil || p.std[v.Name] != h || !hasName(p.std, v.Name) {
 			cost = satAdd(cost, max(len(v.Value), 1))
+			charged = append(charged, v)
 		}
 	}
 	if p != nil {
@@ -180,7 +191,7 @@ func (b *Budget) Take(key string, ch Charge) (ok bool, scope string) {
 		if u != nil {
 			u.refused++
 		}
-		return false, scope
+		return false, scope, nil
 	}
 	if cost > 0 || p != nil {
 		// An entry is made only for a request that was paid for, so a flood of
@@ -189,7 +200,7 @@ func (b *Budget) Take(key string, ch Charge) (ok bool, scope string) {
 		b.prev[key] = next
 	}
 	if cost == 0 {
-		return true, ""
+		return true, "", charged
 	}
 	if u == nil {
 		u = &budgetUse{requests: 1}
@@ -197,7 +208,7 @@ func (b *Budget) Take(key string, ch Charge) (ok bool, scope string) {
 	}
 	u.bytes += cost
 	b.total += cost
-	return true, ""
+	return true, "", charged
 }
 
 func hasName(m map[string][sha256.Size224]byte, name string) bool {
@@ -564,8 +575,10 @@ func checkBudget(c *Call) *Decision {
 		return nil
 	}
 	key, ch := budgetCharge(c)
-	if ok, scope := b.Take(key, ch); !ok {
+	ok, scope, charged := b.take(key, ch)
+	if !ok {
 		return &Decision{Code: CodeBudget, Rule: scope, Hint: true}
 	}
+	c.charged, c.chargedKnown = charged, true
 	return nil
 }

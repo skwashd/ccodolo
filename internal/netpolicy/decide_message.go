@@ -43,7 +43,13 @@ func (d Decision) Message(project string) string {
 	case CodeNotAllowed:
 		fmt.Fprintf(&sb, "%s is not allowed for this project.%s", name, noRoute)
 	case CodeJudgeUnavailable:
-		fmt.Fprintf(&sb, "%s is not allowed for this project, and there is no judge to ask yet.%s", name, noRoute)
+		fmt.Fprintf(&sb, "%s is not allowed for this project, and the judge was not asked.%s", name, noRoute)
+	case CodeJudgeRefused:
+		fmt.Fprintf(&sb, "the judge of this project looked at that request to %s and refused it: it does not fit the purpose of the project, or it may carry private data. Ask the user to add %s to allow if it should pass.%s", name, name, noRoute)
+	case CodeJudgeFailed:
+		fmt.Fprintf(&sb, "the judge of this project did not answer for that request to %s, so it was refused. It may pass if you try again later.%s", name, noRoute)
+	case CodeJudgeTooLong:
+		fmt.Fprintf(&sb, "that request to %s is longer than the judge of this project is shown (a body over %d KB, or a long URL or header), so it was refused without asking.%s", name, JudgeBodyShown>>10, noRoute)
 	case CodeBudget:
 		what := "what the agent may send to hosts that are not in allow, in all of them together"
 		if d.Rule == ScopeDomain {

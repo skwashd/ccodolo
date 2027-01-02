@@ -623,6 +623,9 @@ func TestNetworkOffLaunchesAsBefore(t *testing.T) {
 }
 
 // --- the stops that remain ---
+//
+// unknown = "judge" is ready on Docker (task 18). Its tests are in netjudge_test.go. On Apple's
+// runtime it stays stopped: see TestAppleNetworkStopIsOneVariable.
 
 func TestNetworkNotReadyFor(t *testing.T) {
 	mk := func(network string) *config.Config {
@@ -637,7 +640,7 @@ func TestNetworkNotReadyFor(t *testing.T) {
 		"docker, allow":      {mk("allow"), docker.RuntimeDocker, ""},
 		"apple, deny":        {mk("deny"), docker.RuntimeApple, `Apple's runtime (runtime = "apple")`},
 		"apple, allow":       {mk("allow"), docker.RuntimeApple, "works on Docker only"},
-		"docker, judge":      {mk("judge"), docker.RuntimeDocker, `unknown = "judge" is not ready`},
+		"docker, judge":      {mk("judge"), docker.RuntimeDocker, ""},
 		"off":                {&config.Config{Agent: "claude"}, docker.RuntimeApple, ""},
 		"only a proxy_image": {&config.Config{Agent: "claude", Network: &config.NetworkConfig{ProxyImage: "x"}}, docker.RuntimeApple, ""},
 	} {
@@ -659,23 +662,6 @@ func TestNetworkNotReadyFor(t *testing.T) {
 	// [network.credentials] does not stop a launch. The proxy swaps the placeholder.
 	if err := checkNetworkReady(cfg, docker.RuntimeDocker); err != nil {
 		t.Errorf("credentials: err = %v", err)
-	}
-}
-
-func TestNetworkStopsThatRemainHappenBeforeTheBuild(t *testing.T) {
-	for name, tc := range map[string]struct{ project, want string }{
-		"judge": {"\n[network]\nunknown = \"judge\"\npurpose = \"x\"\n[network.judge]\nurl = \"http://host.docker.internal:8000\"\n", "judge"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := setupNet(t, "", projectClaude+tc.project)
-			err := f.launch()
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v", err)
-			}
-			if len(f.rec.calls) != 0 {
-				t.Errorf("calls = %v: the stop must come before the build", f.rec.calls)
-			}
-		})
 	}
 }
 

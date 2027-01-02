@@ -165,10 +165,10 @@ func (w *Writer) clean(l *Line) {
 //	Time, Count, Repeat   are the line's own time and count
 //	Session, Policy       are the same for every line of a session, or change
 //	                      with a reload, which does not make a refusal another
-//	BytesSent, BytesReceived, MS   are measures of one request, not what it was
+//	BytesSent, BytesReceived, MS, JudgeMS   are measures of one request, not what it was
 var joinIgnored = map[string]bool{
 	"Time": true, "Count": true, "Repeat": true, "Session": true, "Policy": true,
-	"BytesSent": true, "BytesReceived": true, "MS": true,
+	"BytesSent": true, "BytesReceived": true, "MS": true, "JudgeMS": true,
 }
 
 // joinKey is what makes two refusals the same: every field of the line that is

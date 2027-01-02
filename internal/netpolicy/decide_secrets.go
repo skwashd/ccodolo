@@ -212,18 +212,11 @@ func (s *SecretSet) searchBody(c *Call, into map[int32]bool) {
 	if len(body) == 0 {
 		return
 	}
-	var codings []string
-	for _, v := range c.Header["content-encoding"] {
-		for _, p := range strings.Split(v, ",") {
-			if p = strings.ToLower(strings.TrimSpace(p)); p != "" && p != "identity" {
-				codings = append(codings, p)
-			}
-		}
-	}
+	codings := bodyCodings(c)
 	switch {
 	case len(codings) == 0:
 		s.scanBytes(body, into)
-	case len(codings) == 1 && (codings[0] == "gzip" || codings[0] == "x-gzip" || codings[0] == "deflate"):
+	case len(codings) == 1 && isUnpackable(codings[0]):
 		s.unpackAndScan(c, body, codings[0], into)
 	default:
 		// A coding that is not read here (brotli, zstd, a name that is not known, or
@@ -232,6 +225,39 @@ func (s *SecretSet) searchBody(c *Call, into map[int32]bool) {
 		s.scanBytes(body, into)
 		c.Unreadable = true
 	}
+}
+
+// bodyCodings are the content codings of the request, in lower case, without
+// "identity". The secret search and the judge read them the same way.
+func bodyCodings(c *Call) []string {
+	var codings []string
+	for _, v := range c.Header["content-encoding"] {
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.ToLower(strings.TrimSpace(p)); p != "" && p != "identity" {
+				codings = append(codings, p)
+			}
+		}
+	}
+	return codings
+}
+
+// isUnpackable is true for the codings that unpackReader reads.
+func isUnpackable(coding string) bool {
+	return coding == "gzip" || coding == "x-gzip" || coding == "deflate"
+}
+
+// unpackReader opens a gzip or deflate body for reading. It is the one place that
+// chooses the decoder, for the secret search and for the judge, so that both read
+// what the server will.
+func unpackReader(body []byte, coding string) (io.Reader, error) {
+	if coding == "deflate" {
+		// "deflate" is a zlib stream, and some senders write a bare one.
+		if r, err := zlib.NewReader(bytes.NewReader(body)); err == nil {
+			return r, nil
+		}
+		return flate.NewReader(bytes.NewReader(body)), nil
+	}
+	return gzip.NewReader(bytes.NewReader(body))
 }
 
 // unpackAndScan unpacks a gzip or deflate body a chunk at a time, and searches
@@ -244,16 +270,7 @@ func (s *SecretSet) unpackAndScan(c *Call, body []byte, coding string, into map[
 		return
 	}
 	defer s.releaseUnpack()
-	var r io.Reader
-	var err error
-	if coding == "deflate" {
-		// "deflate" is a zlib stream, and some senders write a bare one.
-		if r, err = zlib.NewReader(bytes.NewReader(body)); err != nil {
-			r, err = flate.NewReader(bytes.NewReader(body)), nil
-		}
-	} else {
-		r, err = gzip.NewReader(bytes.NewReader(body))
-	}
+	r, err := unpackReader(body, coding)
 	if err != nil {
 		s.scanBytes(body, into)
 		c.Unreadable = true

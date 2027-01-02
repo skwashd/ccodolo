@@ -104,6 +104,20 @@ type Line struct {
 	// list made. The proxy and the git gateway write the same version for the same copy.
 	Lists string `json:"lists,omitempty"`
 
+	// Fields of a request that went to the judge (unknown = "judge"), and only of one that did:
+	// Judged is true when the judge was asked over the network, and false for an answer from
+	// its memory. JudgeScore is the number it gave, and is left out when it is 0 or there was
+	// none. JudgeMS is how long the question took. HasQuery and HasBody say whether the
+	// request had a query and a body, and URLMAC is a keyed hash of the whole URL, cut to 8
+	// bytes: the key is made for the session and never written, so a line says only that two
+	// requests of one session had the same URL. None of them holds a part of the request.
+	Judged     bool    `json:"judged,omitempty"`
+	JudgeScore float64 `json:"judge_score,omitempty"`
+	JudgeMS    float64 `json:"judge_ms,omitempty"`
+	HasQuery   bool    `json:"has_query,omitempty"`
+	HasBody    bool    `json:"has_body,omitempty"`
+	URLMAC     string  `json:"url_mac,omitempty"`
+
 	// Fields of the git gateway.
 	Repository    string `json:"repository,omitempty"`
 	Key           string `json:"key,omitempty"`
@@ -171,6 +185,7 @@ func (l *Line) Sanitize() {
 	c(&l.Rule, maxText)
 	c(&l.Secret, maxWord)
 	c(&l.Lists, maxWord)
+	c(&l.URLMAC, maxWord)
 	c(&l.Repository, maxText)
 	c(&l.Key, maxWord)
 	c(&l.SignKind, maxWord)

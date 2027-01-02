@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -34,6 +35,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/ctlsock"
 	"github.com/skwashd/ccodolo/internal/decisiond"
 	"github.com/skwashd/ccodolo/internal/ironpin"
+	"github.com/skwashd/ccodolo/internal/judge"
 	"github.com/skwashd/ccodolo/internal/lifeline"
 	"github.com/skwashd/ccodolo/internal/netca"
 	"github.com/skwashd/ccodolo/internal/netpolicy"
@@ -106,6 +108,15 @@ type Options struct {
 	// ListsFetcher is for a test, which needs one that trusts its own server. Nil is
 	// the one that ccodolo uses.
 	ListsFetcher *blocklist.Fetcher
+	// JudgeHTTP is the client that asks the judge. It is for a test, which needs one that
+	// trusts its own server. Nil makes the one that ccodolo uses: no redirect, no proxy, and
+	// for plain http only a private or loopback address.
+	JudgeHTTP *http.Client
+	// JudgeResolver looks up the judge's name, to refuse plain http to a public address. Nil
+	// uses the system.
+	JudgeResolver judge.Resolver
+	// JudgeProbeWait is how long the test question at launch may take. Zero means DefaultProbeWait, 5 seconds.
+	JudgeProbeWait time.Duration
 }
 
 // Proxy is one session's proxy sidecar. Make it with New, then give it its
@@ -126,6 +137,7 @@ type Proxy struct {
 	cfg     loadedState
 	srv     *decisiond.Server
 	guard   *Guard
+	judge   *judge.Client
 
 	budgetLog budgetLogger
 	lists     listsState
@@ -159,6 +171,9 @@ type loadedState struct {
 	// change them: the swap in iron-proxy and the set of the decision service
 	// were made from them.
 	credentials []netpolicy.Credential
+	// judgeURL is the judge that the session was loaded with, or empty. A reload may not change it:
+	// the client and its key were made at load.
+	judgeURL string
 }
 
 // New returns a proxy that listens on nothing until Load.
@@ -389,6 +404,12 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	// The real values are in plan and in the set, and nowhere else from here.
 	defer proxywire.Clear(req.Secrets)
 	defer plan.wipe()
+	// The judge's key is a real value too. It is in the settings document and in the client, and
+	// nowhere else.
+	judgeClient, err := p.startJudge(&pol, req.JudgeKey)
+	if err != nil {
+		return nil, err
+	}
 
 	https := proxywire.ExtraHTTPSPorts(&pol)
 	// The refusals that the host knows too are one function, which the launch calls
@@ -442,7 +463,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	guard := NewGuard(private, lookup)
 	srv, err := decisiond.New(decisiond.Config{
 		Policy: &pol, Project: req.Project, Timeout: p.o.DecisionTimeout, Secrets: plan.set,
-		Lists:  listSet,
+		Lists: listSet, Judge: asker(judgeClient),
 		Review: Review(guard, ironpin.ForwardsBodyRemainder), Observe: p.log.Decision,
 	})
 	if err != nil {
@@ -454,6 +475,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	}
 	p.mu.Lock()
 	p.srv, p.guard = srv, guard
+	p.judge = judgeClient
 	p.mu.Unlock()
 	p.track(dl)
 	go func() { _ = srv.Serve(dl) }()
@@ -473,7 +495,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	}
 	p.mu.Lock()
 	p.digest, p.agent = pol.Digest(), pol.Agent
-	p.cfg = loadedState{ok: true, tcp: entries, https: https, carved: carved, project: req.Project, carvedList: private.Addresses, credentials: pol.Credentials}
+	p.cfg = loadedState{ok: true, tcp: entries, https: https, carved: carved, project: req.Project, carvedList: private.Addresses, credentials: pol.Credentials, judgeURL: judgeURLOf(&pol, judgeClient)}
 	p.mu.Unlock()
 
 	if err := p.listen(inside.String(), req, https, entries); err != nil {
@@ -746,6 +768,9 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	if !slices.Equal(proxywire.TCPEntries(&pol), state.tcp) {
 		return nil, errors.New("a change to tcp needs a new session")
 	}
+	if err := checkJudgeReload(&pol, state.judgeURL); err != nil {
+		return nil, err
+	}
 	for _, port := range proxywire.ExtraHTTPSPorts(&pol) {
 		if !slices.Contains(state.https, port) {
 			return nil, fmt.Errorf("port %d has no listener, and a new port in allow needs a new session", port)
@@ -809,6 +834,12 @@ func (p *Proxy) Reload(doc []byte) (any, error) {
 	// A host that was added to allow, or changed, starts again with its own
 	// budget if it is ever unknown again. What was sent stays in the total.
 	srv.Budget().Apply(change)
+	// What the judge answered was for the policy of before. It is dropped on every reload,
+	// whatever changed, because a rule can make an answer wrong in ways that the memory
+	// cannot see (a host that is now in deny, a new purpose, a new threshold).
+	if p.judge != nil {
+		p.judge.Reset()
+	}
 	if p.o.OnReload != nil {
 		p.o.OnReload(change)
 	}

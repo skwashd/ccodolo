@@ -2,6 +2,7 @@ package docker
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,6 +137,7 @@ func TestSidecarSpecFieldsAreRefusedOnApple(t *testing.T) {
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", DNS: "1.2.3.4"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", IP: "1.2.3.4"},
 		{Role: RoleHolder, ID: "a", Image: "i", Network: "n", Entrypoint: "/x"},
+		{Role: RoleProxy, ID: "a", Image: "i", Network: "n", AddHosts: []string{HostGatewayAddHost}},
 	} {
 		if _, err := sidecarRunArgs(RuntimeApple, spec); err == nil {
 			t.Errorf("Apple accepted %+v", spec)
@@ -147,5 +149,31 @@ func TestSidecarSpecFieldsAreRefusedOnApple(t *testing.T) {
 func TestHelperEntrypointIsTheImagesHelper(t *testing.T) {
 	if helperEntrypoint != sidecar.HelperPath {
 		t.Errorf("helperEntrypoint = %q, sidecar.HelperPath = %q", helperEntrypoint, sidecar.HelperPath)
+	}
+}
+
+// --add-host is on the proxy's argv when the spec asks for it, and on no other
+// sidecar's: the holder and the agent are never given a route to the host.
+func TestProxyAddHostIsOnlyWhenAsked(t *testing.T) {
+	plain, err := sidecarRunArgs(RuntimeDocker, SidecarSpec{Role: RoleProxy, ID: "a", Image: "i", Network: "n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(plain, "--add-host") {
+		t.Errorf("a proxy with no judge on the host has --add-host: %v", plain)
+	}
+	with, err := sidecarRunArgs(RuntimeDocker, SidecarSpec{Role: RoleProxy, ID: "a", Image: "i", Network: "n", AddHosts: []string{HostGatewayAddHost}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(with, "--add-host")
+	if i < 0 || with[i+1] != "host.docker.internal=host-gateway" {
+		t.Errorf("argv = %v", with)
+	}
+	if i > slices.Index(with, "i") {
+		t.Error("--add-host is after the image, where it would be an argument of the program")
+	}
+	if got := holderRunSpec("a", "i", "n", "10.0.0.3", "10.0.0.2", "10.0.0.2:7001", nil); len(got.AddHosts) != 0 {
+		t.Errorf("the holder has add hosts: %v", got.AddHosts)
 	}
 }
