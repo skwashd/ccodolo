@@ -125,7 +125,10 @@ var registry = map[Agent]Meta{
 		Name:       Codex,
 		ConfigDir:  ".codex",
 		InstallCmd: `RUN npm install -g @openai/codex@v0.180.0 && "$(npm prefix -g)/bin/codex" --version`,
-		Entrypoint: []string{"codex", "--dangerously-bypass-approvals-and-sandbox"},
+		// --disable shell_snapshot: with it on, Codex writes every exported
+		// variable, secrets and their values included, to a file in its
+		// config directory for the length of the session.
+		Entrypoint: []string{"codex", "--dangerously-bypass-approvals-and-sandbox", "--disable", "shell_snapshot"},
 		DependsOn:  []string{"nodejs"},
 	},
 	Copilot: {

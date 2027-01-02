@@ -205,7 +205,10 @@ const agents = {
       write(path.join(c.repo, '.codex', 'config.toml'), c.codexRepoConfig);
       codexReset(c, true);
     },
-    cmd: ({ prompt }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
+    // The arguments after codex are the ones of its entrypoint in
+    // internal/agent/agent.go. snapshot: true leaves Codex's shell snapshot on,
+    // for the control of codexSnapshotChecks.
+    cmd: ({ prompt, snapshot }, extra) => ['codex', ['--dangerously-bypass-approvals-and-sandbox', ...(snapshot ? [] : ['--disable', 'shell_snapshot']), ...extra, 'exec', '--skip-git-repo-check', prompt || 'hi'], {
       OPENAI_API_KEY: 'x', VERIFY_TOKEN: VERIFY_TOKEN, VERIFY_VAR: VERIFY_VALUE,
     }],
     baseline: ['stdio', 'http', 'repo', 'repo-http', 'repo-dotted'],
@@ -1291,6 +1294,50 @@ async function gitVarsChecks(name, c, a, control = null) {
   }
 }
 
+// Codex can write a snapshot of its shell environment, every exported variable
+// with its value, to shell_snapshots in its config directory, and delete it
+// when it exits. ccodolo starts Codex with the snapshot off. The directory is
+// watched while Codex runs, since a file that is deleted on exit is not there
+// to find afterwards. The control leaves the snapshot on: a Codex version that
+// writes none there makes the check prove nothing.
+async function codexSnapshotChecks(c, a) {
+  const dir = path.join(c.dir, 'snapshot');
+  for (const control of [true, false]) {
+    const label = `agents/codex/shell-snapshot${control ? '-control' : ''}`;
+    fs.rmSync(dir, { recursive: true, force: true });
+    const g = { ...c, dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo') };
+    fs.mkdirSync(g.repo, { recursive: true });
+    write(path.join(g.home, '.codex', 'config.toml'), c.codexConfig);
+    const [bin, args, env] = a.cmd({ ...g, snapshot: control }, []);
+    const snapshots = path.join(g.home, '.codex', 'shell_snapshots');
+    const seen = new Set();
+    let leaked = false;
+    const look = () => {
+      let names = [];
+      try { names = fs.readdirSync(snapshots); } catch { return; }
+      for (const n of names) {
+        seen.add(n);
+        try {
+          if (fs.readFileSync(path.join(snapshots, n)).includes(VERIFY_VALUE)) leaked = true;
+        } catch { /* deleted between the listing and the read */ }
+      }
+    };
+    const timer = setInterval(look, 20);
+    const { rc, out } = await launch(bin, args, { HOME: g.home, PATH: process.env.PATH, TERM: 'xterm', ...env }, g.repo);
+    clearInterval(timer);
+    look();
+    const tail = out.trim().split('\n').slice(-2).join(' | ').slice(0, 200);
+    if (control) {
+      if (leaked) report('PASS', label, 'with its shell snapshot left on, Codex wrote a credential value to shell_snapshots, so the check can tell');
+      else report('NOT RUN', label, `with its shell snapshot left on, ${seen.size ? 'the snapshot held no credential value' : 'Codex wrote no snapshot'}, so this Codex version may not write one (rc=${rc}). Output: ${tail}`);
+    } else if (seen.size === 0) {
+      report('PASS', label, 'Codex wrote no shell snapshot while it ran');
+    } else {
+      report('FAIL', label, `Codex wrote ${seen.size} shell snapshot(s)${leaked ? ', with a credential value' : ''}, though ccodolo turns the snapshot off. Output: ${tail}`);
+    }
+  }
+}
+
 async function main() {
   const model = await fakeModel();
   const { server: httpServer, state } = await dummyHttpServer();
@@ -1343,6 +1390,7 @@ async function main() {
         // Codex can drop variables whose names hold KEY, SECRET or TOKEN: its own setting says so.
         await gitVarsChecks(name, ctx, a, { toml: '\n[shell_environment_policy]\ninherit = "core"\n', why: 'with shell_environment_policy inherit = "core"' });
       }
+      if (name === 'codex') await codexSnapshotChecks(ctx, a);
     } else {
       report('NOT RUN', `agents/${name}/with-ccodolo`, 'this agent is not implemented yet');
       report('NOT RUN', `agents/${name}/blocking-removed`, 'this agent is not implemented yet');

@@ -214,6 +214,13 @@ What differs is where else the value appears on the host:
 A value from `passthrough_vars` or `[secrets]` is passed to the runtime CLI
 in its environment, not in its arguments, and is never written to a file.
 
+That is what ccodolo does. An agent can still write its own environment to
+its config directory, which is on the host. Codex does so by default: its
+shell snapshot holds every variable with its value while a session runs.
+ccodolo starts Codex with the snapshot off, and `scripts/verify.sh agents`
+checks that no snapshot is written. The other agents were not checked for
+files they delete again before they exit.
+
 The `mcp`, `plugins` and `account_connectors` settings are not a security
 boundary either. The agent runs with a shell, so it can start another copy of
 itself without the limits. This holds for a list of connectors too: Claude

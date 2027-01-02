@@ -50,6 +50,8 @@ OpenCode installs its plugin package into every `.opencode` directory on its fir
 
 A removal that another mechanism also covers proves nothing, so each scenario separates them (Codex: the `-c` override for repository servers and plugins, and the `config.toml` edit for the agent's own).
 
+The fake model waits a second before it answers, because an agent exits as soon as the answer arrives, and a stdio server it has just launched needs time to write its marker. Codex has one more check: its shell snapshot directory is watched while it runs, with the snapshot left on as the control.
+
 The helper maps container paths such as `/home/coder/.claude` to the throwaway HOME, which is also the project directory.
 
 It installs with `npm install --global=false --location=project --prefix <dir>`, because a user npm config with `global=true` would otherwise install into their home directory.
