@@ -33,6 +33,8 @@ type RunExtras struct {
 	// Secrets reach the container as a bare -e NAME each, with the value in
 	// the environment of the CLI, exactly as the user's [secrets] do.
 	Secrets []secrets.Var
+	// IP is the agent's fixed address on Network. Empty means the runtime picks one.
+	IP string
 	// DNS is the DNS server of the agent. Docker takes it with Network and not
 	// with JoinContainer.
 	DNS string
@@ -445,6 +447,9 @@ func runArgs(
 		args = append(args, "--network", "container:"+extras.JoinContainer)
 	case extras != nil && extras.Network != "":
 		args = append(args, "--network", extras.Network)
+		if extras.IP != "" {
+			args = append(args, "--ip", extras.IP)
+		}
 		if extras.DNS != "" {
 			args = append(args, "--dns", extras.DNS)
 		}

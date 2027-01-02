@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,8 +29,22 @@ type fakeDocker struct {
 
 	networks   map[string]*fakeNet
 	containers map[string]*fakeCtr
-	other      []string // the subnets of networks that are not ours
-	nextOut    int
+	// others are the subnets of networks that are not ours, as ids "other1"...
+	others []string
+
+	// dropAfterLs removes that network right after the next `network ls`, as when
+	// another launch ends between the listing and the inspect.
+	dropAfterLs string
+	// raceOnce makes another launch take the subnet that is asked for first.
+	raceOnce bool
+	// raceAlways makes every explicit subnet overlap.
+	raceAlways bool
+	// inspectErr makes `network inspect` of other1 fail with this message.
+	inspectErr string
+	// ipv6 is what the server does for a new bridge network: "" is off, "default"
+	// turns IPv6 on unless --ipv6=false is given, and "always" turns it on whatever
+	// is asked.
+	ipv6 string
 
 	// failFrom, when above zero, makes call number failFrom, and every call
 	// after it except a removal, fail. cancelAt cancels the context at that call.
@@ -45,6 +62,7 @@ type fakeNet struct {
 	name     string
 	internal bool
 	subnet   string
+	subnet6  string
 	opts     map[string]string
 	ipv6     bool
 	driver   string
@@ -63,7 +81,7 @@ type fakeCtr struct {
 func newFakeDocker() *fakeDocker {
 	return &fakeDocker{
 		version: "28.1.0", networks: map[string]*fakeNet{}, containers: map[string]*fakeCtr{},
-		other: []string{"172.17.0.0/16"}, nextOut: 2,
+		others:       []string{"172.17.0.0/16"},
 		proxyReply:   `{"version":1,"warnings":["a host is private"],"https_ports":[8443]}`,
 		gatewayReply: `{"version":1,"host_key":"ssh-ed25519 AAAAgatewayhostkey","signing_key":"ssh-ed25519 AAAAsigning"}`,
 	}
@@ -121,7 +139,15 @@ func (f *fakeDocker) run(ctx context.Context, inv Invocation) ([]byte, error) {
 		return []byte(f.version + "\n"), nil
 	case len(args) >= 2 && args[0] == "network" && args[1] == "ls":
 		if len(args) > 2 && args[2] == "--format" {
-			return []byte("other1\n"), nil
+			var ids []string
+			for i := range f.others {
+				ids = append(ids, "other"+strconv.Itoa(i+1))
+			}
+			ids = append(ids, slices.Sorted(maps.Keys(f.networks))...)
+			if f.dropAfterLs != "" {
+				defer func() { delete(f.networks, f.dropAfterLs); f.dropAfterLs = "" }()
+			}
+			return []byte(strings.Join(ids, "\n") + "\n"), nil
 		}
 		return nil, nil
 	case len(args) >= 2 && args[0] == "network" && args[1] == "create":
@@ -150,22 +176,118 @@ func (f *fakeDocker) run(ctx context.Context, inv Invocation) ([]byte, error) {
 	return nil, fmt.Errorf("the fake docker does not know %v", args)
 }
 
+// defaultPools is Docker's built-in default-address-pools, which a network made
+// with no --subnet takes its subnet from: the first free block of the pool's
+// size, in this order.
+// https://docs.docker.com/engine/network/#subnet-allocation
+var defaultPools = []struct {
+	base netip.Prefix
+	size int
+}{
+	{netip.MustParsePrefix("172.17.0.0/16"), 16}, {netip.MustParsePrefix("172.18.0.0/16"), 16},
+	{netip.MustParsePrefix("172.19.0.0/16"), 16}, {netip.MustParsePrefix("172.20.0.0/14"), 16},
+	{netip.MustParsePrefix("172.24.0.0/14"), 16}, {netip.MustParsePrefix("172.28.0.0/14"), 16},
+	{netip.MustParsePrefix("192.168.0.0/16"), 20},
+}
+
+// subnetsInUse lists every subnet of every network, ours and not ours.
+func (f *fakeDocker) subnetsInUse() []netip.Prefix {
+	var out []netip.Prefix
+	for _, o := range f.others {
+		out = append(out, netip.MustParsePrefix(o))
+	}
+	for _, n := range f.networks {
+		out = append(out, netip.MustParsePrefix(n.subnet))
+	}
+	return out
+}
+
+// allocate gives a network with no --subnet the first free block of the default
+// pools, as Docker does. It can be any block of 172.17.0.0/12 or 192.168.0.0/16,
+// which is why a subnet chosen before it exists can be taken by it.
+func (f *fakeDocker) allocate() (string, error) {
+	used := f.subnetsInUse()
+	for _, p := range defaultPools {
+		step := uint32(1) << (32 - p.size)
+		base := p.base.Masked().Addr().As4()
+		start := uint32(base[0])<<24 | uint32(base[1])<<16 | uint32(base[2])<<8 | uint32(base[3])
+		count := uint32(1) << (p.size - p.base.Bits())
+		for i := range count {
+			v := start + i*step
+			cand := netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), p.size)
+			free := true
+			for _, u := range used {
+				if cand.Overlaps(u) {
+					free = false
+				}
+			}
+			if free {
+				return cand.String(), nil
+			}
+		}
+	}
+	return "", errors.New("all predefined address pools have been fully subnetted")
+}
+
+// errOverlap is what Docker says to a --subnet that overlaps another network's.
+// moby, daemon/libnetwork/ipamapi/contract.go (ErrPoolOverlap).
+const errOverlap = "Error response from daemon: invalid pool request: Pool overlaps with other one on this address space"
+
 func (f *fakeDocker) networkCreate(args []string) ([]byte, error) {
 	name := args[len(args)-1]
 	if f.networks[name] != nil {
 		return nil, errors.New("network with name " + name + " already exists")
 	}
-	n := &fakeNet{name: name, driver: "bridge", opts: map[string]string{}, members: map[string]string{}, subnet: "172.18.0.0/16"}
+	n := &fakeNet{name: name, driver: "bridge", opts: map[string]string{}, members: map[string]string{}}
+	explicit, ipv6Flag := "", ""
 	for i, a := range args {
-		switch a {
-		case "--internal":
+		switch {
+		case a == "--internal":
 			n.internal = true
-		case "--subnet":
-			n.subnet = args[i+1]
-		case "-o":
+		case a == "--subnet":
+			explicit = args[i+1]
+		case a == "-o":
 			k, v, _ := strings.Cut(args[i+1], "=")
 			n.opts[k] = v
+		case strings.HasPrefix(a, "--ipv6"):
+			ipv6Flag = a
 		}
+	}
+	switch f.ipv6 {
+	case "always":
+		n.ipv6 = true
+	case "default":
+		n.ipv6 = ipv6Flag != "--ipv6=false"
+	default:
+		n.ipv6 = ipv6Flag == "--ipv6" || ipv6Flag == "--ipv6=true"
+	}
+	if n.ipv6 {
+		n.subnet6 = "fd00:" + strconv.Itoa(len(f.networks)+1) + "::/64" // a ULA: https://docs.docker.com/engine/daemon/ipv6/#dynamic-ipv6-subnet-allocation
+	}
+	if explicit != "" {
+		if f.raceAlways {
+			return nil, errors.New(errOverlap)
+		}
+		if f.raceOnce {
+			f.raceOnce = false
+			f.others = append(f.others, explicit) // another launch made it a moment ago
+		}
+		p, err := netip.ParsePrefix(explicit)
+		if err != nil {
+			return nil, errors.New("invalid subnet " + explicit)
+		}
+		for _, u := range f.subnetsInUse() {
+			if p.Overlaps(u) {
+				return nil, errors.New(errOverlap)
+			}
+		}
+		n.subnet = explicit
+	} else {
+		s, err := f.allocate()
+		if err != nil {
+			return nil, err
+		}
+		n.subnet = s
 	}
 	f.networks[name] = n
 	return []byte("id\n"), nil
@@ -174,13 +296,19 @@ func (f *fakeDocker) networkCreate(args []string) ([]byte, error) {
 func (f *fakeDocker) networkInspect(names []string) ([]byte, error) {
 	var out []map[string]any
 	for _, name := range names {
-		if name == "other1" {
-			out = append(out, map[string]any{"Name": "bridge", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": f.other[0]}}}})
-			continue
+		if i, ok := strings.CutPrefix(name, "other"); ok {
+			k, _ := strconv.Atoi(i)
+			if k >= 1 && k <= len(f.others) {
+				if f.inspectErr != "" && k == 1 {
+					return nil, errors.New(f.inspectErr)
+				}
+				out = append(out, map[string]any{"Name": "bridge" + i, "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": f.others[k-1]}}}})
+				continue
+			}
 		}
 		n := f.networks[name]
 		if n == nil {
-			return nil, errors.New("Error: No such network: " + name)
+			return nil, errors.New("Error response from daemon: network " + name + " not found") // moby, daemon/libnetwork/error.go (ErrNoSuchNetwork)
 		}
 		view := *n
 		if f.alter != nil && strings.HasSuffix(name, "-in") {
@@ -202,7 +330,7 @@ func (f *fakeDocker) networkInspect(names []string) ([]byte, error) {
 		}
 		out = append(out, map[string]any{
 			"Name": view.name, "Driver": view.driver, "Internal": view.internal, "EnableIPv6": view.ipv6,
-			"Options": view.opts, "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": view.subnet}}},
+			"Options": view.opts, "IPAM": map[string]any{"Config": view.ipam()},
 			"Containers": members,
 		})
 	}
@@ -211,35 +339,27 @@ func (f *fakeDocker) networkInspect(names []string) ([]byte, error) {
 
 func nextAddr(a netip.Addr) netip.Addr { return a.Next() }
 
-// address gives container name an address on network n: the one asked for, or
-// the next free one from .2, or from .10 on the first network that Docker
-// keeps the low ones on.
+// address gives a container an address on network n: the one asked for, or the
+// lowest free one after the gateway, which keeps the first, as Docker does
+// (https://docs.docker.com/engine/network/drivers/bridge/ shows the gateway at
+// 172.18.0.1 and the first containers at .2, .3 and .4).
 func (f *fakeDocker) address(n *fakeNet, want string) (string, error) {
+	taken := map[string]bool{}
+	for _, ip := range n.members {
+		taken[ip] = true
+	}
 	if want != "" {
-		for _, ip := range n.members {
-			if ip == want {
-				return "", errors.New("Address already in use")
-			}
+		if taken[want] {
+			return "", errors.New("Address already in use")
 		}
 		return want, nil
 	}
-	p := netip.MustParsePrefix(n.subnet)
-	a := p.Masked().Addr()
-	for range 4 {
-		a = a.Next()
-	}
-	// from .4, which is past the fixed ones
+	a := netip.MustParsePrefix(n.subnet).Masked().Addr().Next() // the gateway
 	for {
-		taken := false
-		for _, ip := range n.members {
-			if ip == a.String() {
-				taken = true
-			}
-		}
-		if !taken {
+		a = a.Next()
+		if !taken[a.String()] {
 			return a.String(), nil
 		}
-		a = a.Next()
 	}
 }
 
@@ -375,3 +495,13 @@ func (f *fakeDocker) argvs() []string {
 }
 
 func (f *fakeDocker) call(i int) []string { return f.calls[i].Args }
+
+// ipam is the IPAM.Config of a network: its IPv4 subnet, and its IPv6 one when
+// IPv6 is on.
+func (n fakeNet) ipam() []map[string]string {
+	cfg := []map[string]string{{"Subnet": n.subnet}}
+	if n.subnet6 != "" {
+		cfg = append(cfg, map[string]string{"Subnet": n.subnet6})
+	}
+	return cfg
+}

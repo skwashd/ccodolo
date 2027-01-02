@@ -604,17 +604,6 @@ func TestGitReservedNamesStopTheLaunch(t *testing.T) {
 }
 
 // With both sections on, [network]'s stop is the one the user sees.
-func TestNetworkStopWinsOverGit(t *testing.T) {
-	f := setupGit(t, gitLaunchGlobal, projectClaude+"\n[network]\nunknown = \"deny\"\n")
-	err := f.launch()
-	if err == nil || !strings.Contains(err.Error(), "[network] is not ready") {
-		t.Fatalf("err = %v", err)
-	}
-	if len(f.rec.calls) != 0 {
-		t.Errorf("calls = %v", f.rec.calls)
-	}
-}
-
 func TestGitNeverStartsWithoutTheSidecarDirectoryClosed(t *testing.T) {
 	f := setupGit(t, gitLaunchGlobal, projectClaude)
 	if err := f.launch(); err != nil {

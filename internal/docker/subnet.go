@@ -60,11 +60,19 @@ func subnetFree(cand netip.Prefix, tcpIPs []netip.Addr, used []netip.Prefix) boo
 	return true
 }
 
-// insideAddresses are the places in the subnet that ccodolo fixes: the first
-// address, which the proof treats as the host, and the proxy and the holder just
-// after it. Nothing else is given by hand, and nothing is ever at the first.
+// insideAddresses is the one plan of the agent's network. Every container on it has
+// an address that ccodolo gives, and none is left to Docker: Docker hands out the
+// lowest free address, so one that is left to it can take the place that another
+// is about to be given, and the second then fails with "Address already in use".
+//
+//	.1  First: nothing. The gateway's address on an ordinary bridge, and the
+//	    address that the agent's proof connects to, which must fail.
+//	.2  Proxy
+//	.3  Holder, when a tcp entry makes one
+//	.4  Gateway, when [git] is on
+//	.5  Agent, when there is no holder (with one, the agent has the holder's network)
 type insideAddresses struct {
-	First, Proxy, Holder netip.Addr
+	First, Proxy, Holder, Gateway, Agent netip.Addr
 }
 
 func insideAddressesOf(subnet netip.Prefix) (insideAddresses, error) {
@@ -73,5 +81,5 @@ func insideAddressesOf(subnet netip.Prefix) (insideAddresses, error) {
 	}
 	b := subnet.Masked().Addr().As4()
 	at := func(host byte) netip.Addr { return netip.AddrFrom4([4]byte{b[0], b[1], b[2], host}) }
-	return insideAddresses{First: at(1), Proxy: at(2), Holder: at(3)}, nil
+	return insideAddresses{First: at(1), Proxy: at(2), Holder: at(3), Gateway: at(4), Agent: at(5)}, nil
 }

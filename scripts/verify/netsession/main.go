@@ -1,0 +1,200 @@
+// Command netsession starts the sidecars of a session with [network] the way a
+// launch does, for scripts/verify.sh container, and leaves them running. It
+// uses the real code of internal/docker (StartNetwork, with the real argv and
+// the real load documents), so the container checks exercise what a launch
+// runs. It never starts the agent: the script does that with the output.
+//
+//	netsession start <flags>
+//	    -dir DIR           where it writes session.sh and agent.env
+//	    -ca-dir DIR        the project's CA directory (the image was built with its certificate)
+//	    -image IMAGE       the proxy image
+//	    -unknown deny|allow
+//	    -allow a,b         entries of allow
+//	    -tcp a:1,b:2       entries of tcp
+//	    -ports 3000,8081:8080
+//	    -gateway-image IMAGE -key KEYFILE -host NAME -hostkey "ssh-ed25519 AAAA..."
+//	                       with these the git gateway is started too, as [git] does
+//	    writes DIR/session.sh, which the script sources (NETWORK_IN, NETWORK_OUT,
+//	    PROXY, HOLDER, GATEWAY, FIRST, AGENT_NET), and DIR/agent.env, which is a
+//	    docker --env-file for the agent container: the lifeline, the proof's
+//	    variable, the certificate variables and, with a gateway, its variables and
+//	    the session token. The token is in a file here because this is a test:
+//	    ccodolo itself never writes it down.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"flag"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/skwashd/ccodolo/internal/config"
+	"github.com/skwashd/ccodolo/internal/docker"
+	"github.com/skwashd/ccodolo/internal/gitkey"
+	"github.com/skwashd/ccodolo/internal/gitwire"
+	"github.com/skwashd/ccodolo/internal/netca"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
+	"github.com/skwashd/ccodolo/internal/proxywire"
+	"github.com/skwashd/ccodolo/internal/rawtcp"
+)
+
+func main() {
+	if len(os.Args) < 2 || os.Args[1] != "start" {
+		fmt.Fprintln(os.Stderr, "usage: netsession start <flags>")
+		os.Exit(2)
+	}
+	if err := start(os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "netsession:", err)
+		os.Exit(1)
+	}
+}
+
+func split(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
+}
+
+func start(args []string) error {
+	fs := flag.NewFlagSet("start", flag.ContinueOnError)
+	dir := fs.String("dir", "", "output directory")
+	caDir := fs.String("ca-dir", "", "the project's CA directory")
+	image := fs.String("image", "", "proxy image")
+	unknown := fs.String("unknown", "deny", "deny or allow")
+	allow := fs.String("allow", "", "entries of allow")
+	tcp := fs.String("tcp", "", "entries of tcp")
+	ports := fs.String("ports", "", "ports")
+	gwImage := fs.String("gateway-image", "", "gateway image, to start the git gateway as well")
+	keyFile := fs.String("key", "", "private key file, for the gateway")
+	host := fs.String("host", "forge", "forge host name")
+	hostKey := fs.String("hostkey", "", "forge host key")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx := context.Background()
+
+	in := netpolicy.Input{Agent: "claude", Unknown: *unknown, Allow: split(*allow), TCP: split(*tcp)}
+	policy, err := netpolicy.Build(in)
+	if err != nil {
+		return err
+	}
+	policyJSON, err := policy.Marshal()
+	if err != nil {
+		return err
+	}
+	layout, err := rawtcp.LayoutOf(proxywire.TCPEntries(&policy))
+	if err != nil {
+		return err
+	}
+	var tcpIPs []netip.Addr
+	for _, e := range policy.TCP {
+		if e.IP {
+			a, err := netip.ParseAddr(e.Host)
+			if err != nil {
+				return err
+			}
+			tcpIPs = append(tcpIPs, a)
+		}
+	}
+	var portMaps []docker.PortMap
+	var published []int
+	for _, e := range split(*ports) {
+		p, err := config.ParsePort(e)
+		if err != nil {
+			return err
+		}
+		portMaps = append(portMaps, docker.PortMap{Host: p.Host, Container: p.Container})
+		published = append(published, p.Container)
+	}
+	ca, err := netca.Ensure(*caDir, nil)
+	if err != nil {
+		return err
+	}
+	defer ca.Wipe()
+
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	id, err := docker.NewSessionID(nil)
+	if err != nil {
+		return err
+	}
+	logDir := filepath.Join(*dir, "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(logDir, 0o777); err != nil { //nolint:gosec // a test directory that the sidecars' user must write
+		return err
+	}
+
+	spec := docker.NetSessionSpec{
+		ID: id, ProxyImage: *image, LogDir: logDir, TCPIPs: tcpIPs, Layout: layout, Ports: portMaps,
+		LoadProxy: func(inside, outside string) ([]byte, error) {
+			return proxywire.EncodeLoad(proxywire.LoadRequest{
+				Project: "verify", Policy: policyJSON, InsideIP: inside, OutsideIP: outside, Ports: published, CACert: string(ca.CertPEM),
+			}, ca.KeyPEM)
+		},
+	}
+	if *gwImage != "" {
+		key, err := gitkey.Load(ctx, *keyFile, nil)
+		if err != nil {
+			return err
+		}
+		defer key.Zero()
+		doc, err := gitwire.EncodeLoad(gitwire.LoadRequest{
+			Version: gitwire.Version, Token: token, Sign: true, Email: "dave@example.com",
+			Hosts: []gitwire.Host{{Host: *host, HostKey: *hostKey, Push: []string{"owner/app"}}},
+		}, key.PrivatePEM(), nil)
+		if err != nil {
+			return err
+		}
+		defer clear(doc)
+		spec.GatewayImage, spec.GitDoc = *gwImage, doc
+	}
+
+	s, err := docker.NewBackend(docker.RuntimeDocker).StartNetwork(ctx, spec)
+	if err != nil {
+		return err
+	}
+	extras := s.RunExtras(token)
+	var lines []string
+	lines = append(lines, extras.Env...)
+	for _, v := range extras.Secrets {
+		lines = append(lines, v.Name+"="+v.Value)
+	}
+	for _, name := range netca.Vars() {
+		lines = append(lines, name+"="+netca.BundlePath)
+	}
+	sort.Strings(lines)
+	if err := os.WriteFile(filepath.Join(*dir, "agent.env"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		return err
+	}
+	// The address is the one a launch gives the agent. Without it the runtime picks one, and
+	// it can pick the first address of the network, which must stay empty.
+	agentNet := "--network " + s.Inside
+	if s.Agent != "" {
+		agentNet += " --ip " + s.Agent
+	}
+	agentNet += " --dns " + s.ProxyInside
+	if s.Holder != "" {
+		agentNet = "--network container:" + s.Holder
+	}
+	session := fmt.Sprintf("NETWORK_IN=%s\nNETWORK_OUT=%s\nPROXY=%s\nHOLDER=%s\nGATEWAY=%s\nFIRST=%s\nSUBNET=%s\nPROXY_IN=%s\nAGENT_NET=%q\nTOKEN=%s\n",
+		s.Inside, s.Outside, s.Proxy, s.Holder, s.Gateway, s.First, s.Subnet, s.ProxyInside, agentNet, token)
+	if err := os.WriteFile(filepath.Join(*dir, "session.sh"), []byte(session), 0o600); err != nil {
+		return err
+	}
+	for _, w := range s.ProxyReply.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
+	return nil
+}

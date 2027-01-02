@@ -1,25 +1,132 @@
 # Network Controls
 
-> **Not ready.** This page describes a feature that ccodolo reads and checks but
-> does not run yet. A launch with `[network]` turned on stops with
-> `[network] is not ready in this version of ccodolo`. `--build-only`, `--exec` and
-> `ccodolo dump` still work. Nothing here limits the agent today.
+> **Experimental, on Docker only, and no one has run a launch yet.** With `[network]` on
+> and `unknown = "deny"` or `"allow"`, a launch on Docker starts a proxy sidecar and puts the agent on a network
+> that has no other way out. Nobody has run that launch against a real Docker server. The code is
+> tested with a fake runtime that behaves as Docker's documentation says, and the proof that the
+> container makes on start is tested on loopback. [What Was Tested](#what-was-tested) lists what that
+> covers and what it does not. `scripts/verify.sh container` holds the checks that need Docker, and
+> prints NOT RUN without it. Until a person has run them, treat the limit as unproven.
+>
+> Three settings still stop the launch with a message: Apple's runtime, `[network.credentials]`
+> and `unknown = "judge"`. `--build-only`, `--exec` and `ccodolo dump` still work.
 
-`[network]` is for limiting where the agent's container can connect. The plan is a
-proxy sidecar container. The agent container would have no other way out, and the
-proxy would pass only the hosts that you list. The design is in
+`[network]` is for limiting where the agent's container can connect. A proxy sidecar container
+is the agent's only way out, and it passes only the hosts that you list. The design is in
 [Network Controls and Git Keys](development/network-controls.md#network-rules).
 
-What works today is the config. ccodolo reads `[network]`, merges the global and
-project files, checks it, saves it and prints it with `ccodolo dump`. It can also work
-out the full list of rules for a launch. It also has the decision service: the code that says
-allow or refuse for each request, under [How a Request Is Decided](#how-a-request-is-decided). Its tests cover requests,
-the refusals and a gRPC call over a socket. They do not cover a launch, a proxy, a certificate or a
-connection, so nothing runs it yet.
+## Runtimes
 
-The proxy sidecar program is built as well: it runs iron-proxy, the decision service and the raw TCP
-forwarding, and it has an image. It is tested against the real iron-proxy as a process, on Linux. It is not
-launched from ccodolo, and it has not run in a container. See [What Was Tested](#what-was-tested).
+| Runtime | Status |
+|---------|--------|
+| Docker Engine on Linux | Not tested. |
+| OrbStack | Not tested. The design came from a spike on it. |
+| Docker Desktop | Not tested. |
+| Colima | Not tested. |
+| Rancher Desktop | Not tested. |
+| Docker Desktop on Windows | Not tested. |
+| Apple's runtime | Not supported. A launch stops, and says so. |
+
+Every Docker row is a server of Docker 28.0 or later. The agent's network needs
+`gateway_mode_ipv4=isolated`, which came in with 28.0, so an older server stops the launch with both
+versions named. ccodolo reads the server's version, not the client's.
+
+## What a Launch Does
+
+On Docker, a launch with `[network]` on does these in order, and stops with everything removed if
+any one fails or if you press Ctrl+C:
+
+1. It reads the Docker server's version, and stops below 28.0.
+2. It makes the sidecars' network, an ordinary bridge, first, because Docker gives it a subnet from its own pools.
+3. It chooses a `/24` for the agent's network that holds none of the IP addresses in `tcp` and overlaps no network that
+   Docker has, the new one included. If Docker still refuses it, because another launch took it a moment before, it chooses
+   again, up to five times. Then it makes the agent's network: `--internal`, with `gateway_mode_ipv4` and
+   `gateway_mode_ipv6` both `isolated` and IPv6 off (`--ipv6=false`). That leaves the host, and the VM that Docker runs
+   in, off it.
+4. It reads the agent's network back, and stops unless it is a bridge, internal, isolated, without IPv6 and the
+   subnet it asked for. It never carries on with a network that is only internal. The message says what it asked for and what
+   Docker made, field by field, so a failure on a server that behaves differently says what to change.
+5. It starts the proxy on the ordinary network, connects it to the agent's network at a fixed address
+   and sends it its settings and the CA's key on standard input. With `[git]`, the gateway is started
+   the same way, so it is on both networks. Every container on the agent's network has an address that ccodolo gives it: the
+   proxy .2, the holder .3, the gateway .4 and the agent .5, and nothing is at .1.
+6. With a `tcp` entry, it starts a holder and adds the listed IP addresses: see [Raw
+   Connections](#raw-connections).
+7. It starts the agent on the agent's network with the proxy as its DNS server. The agent publishes
+   no port: the proxy does, because a port cannot be published from a container that is only on an
+   internal network.
+   Each proxy variable (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `FTP_PROXY`, `ALL_PROXY` and their lower case forms) is set to nothing, so a proxy in
+   the Docker client's own config does not reach the agent. A name that you set yourself is left alone.
+
+The agent proves the result before its command starts. `ccodolo-agent hold` runs before any agent code, and it
+exits, so the container ends, unless all three hold (the public addresses it tries are chosen at launch, and never include an IP address that is in `tcp`, because the holder puts those on its own loopback): a direct connection to a public address fails, a connection to
+the network's first address fails, and a request for a made up name that goes through DNS and the proxy gets the
+refusal that the decision service always gives. It takes under two seconds. A failed connection alone proves little,
+because an address may just be down, which is why the third check and the read back in step 4 are there too.
+
+Names need no proxy settings. DNS is enough.
+
+## Raw Connections
+
+With a `tcp` entry, one more container, the holder, owns the agent's network, and the agent joins it. The agent
+never gets `NET_ADMIN`. The holder runs `ccodolo-agent forward`. A one shot container with `NET_ADMIN` and nothing
+else adds each IP address in `tcp` to the loopback interface first. The forwarder listens when the addresses are
+there, and only then does the holder open the lifeline that the agent's start waits for. The holder stops when the
+agent's container does. If the holder stops first, the agent has no network.
+
+## What It Protects, and What It Does Not
+
+- The agent's container has no route out except through the proxy, the git gateway and the holder. A program that
+  tries another route gets nowhere, and the proof checks that on every start.
+- **Image builds and the connector lookup use the open network.** `docker.Lookup` runs the project image to list
+  connectors, with no repository, no secrets and no prompt, and a build runs on the builder's network. The agent is
+  not running in either.
+- **A container runtime socket is a way out.** See [The Runtime's Socket](#the-runtimes-socket).
+- **A `tcp` connection is not inspected.** Only the entries that you list can be reached, and what goes over them is
+  not read.
+- **Apple's runtime is not covered yet.** A launch there stops.
+- **Credentials are not swapped yet.** `[network.credentials]` stops the launch, so a token that you pass through
+  is the real one, and a session that signed in through a browser holds a token that the proxy cannot pin.
+- A host that you allow can still receive anything that the agent sends it. The limit is on where, not on what.
+
+[Security](SECURITY.md#what-network-protects) says the same in one place.
+
+## The Runtime's Socket
+
+A program that can use the Docker socket can start a container with no limits. With `[network]` on, a volume that
+mounts the socket, or a directory that holds it, stops the launch unless `allow_runtime_socket = true`. That key
+only permits a volume that you already set. ccodolo never adds one. ccodolo resolves symbolic links first and checks
+the source, so a renamed target changes nothing.
+
+It looks for the known places of Docker, rootless Docker, Docker Desktop, OrbStack, Colima, Rancher Desktop, Podman
+and containerd, the Windows named pipes, `DOCKER_HOST`, and the endpoint of the current Docker context. If it cannot
+read the context, it refuses any socket it can see, and any directory that holds a file ending in `.sock`. A socket
+under a name that it does not know is not found when the context was read.
+
+With the key set and a socket mounted, every launch prints: "The container runtime's socket is mounted. The agent can
+get round every network limit."
+
+## If the Proxy Stops
+
+The session goes on with no web access. Nothing restarts the proxy, and nothing moves the agent to another network.
+The git gateway, if there is one, has its own lifeline and stops on its own. Start a new session to get web access
+back. The dashboard does not show that the proxy has stopped yet.
+
+## Ports
+
+With `[network]` on, `ports` still publishes on the host's loopback address. The proxy sidecar publishes them and passes
+each to the same port of the agent. A container port that the proxy uses itself (53, 80, 443, 7000, 7001, 9090, 7080,
+7443), or that `allow` gives to inspected traffic, stops the launch before anything is built, and the message names the entries: change the number after the colon. Two entries that share a container port, such as
+`"3000"` and `"3001:3000"`, work: each host port is published to the proxy, which listens on the container port once. Anything else that the proxy
+would refuse when it starts (a port in `allow` that it uses, a name in both `allow` and `tcp`, a `tcp` list it cannot lay out) is checked by the same code
+before the build.
+
+## What You See at Launch
+
+One line says that `[network]` is experimental. Then one says how unknown hosts are handled and how many host rules are
+allowed, with each `tcp` entry named and marked as not inspected. With `unknown = "allow"` it says plainly that nearly
+everything is allowed. With `[network]` and no `[git]`, it says that git over SSH needs `[git]`. The warnings of the
+policy and of the proxy follow.
 
 ## Turning It On
 
@@ -470,10 +577,28 @@ WebSocket, redirects, server sent events, a slow reply, large uploads, DNS, the 
 another name for it, raw TCP to two hosts on one port, a published port, a reload, and a decision service that
 refuses, hangs, fails or is killed. A real `npm install` worked through it.
 
-Not tested: a container, a launch from ccodolo, ports 53, 80 and 443 as a user that is not root in any runtime, Apple's
-runtime, IPv6, and any agent other than a Go test client. Nothing here limits the agent today.
+The launch is tested with a fake Docker server that keeps state and refuses what Docker refuses: removing a network that
+still has containers on it, joining the network of a container that is not running, and `--dns` or `--publish` with a
+container network. That covers the order of the steps, a failure and Ctrl+C at every call of four launch shapes (the
+proxy alone, with `[git]`, with a `tcp` entry, and with both), the version table (27.5.1 stops, 28.0.0 passes, a version
+that cannot be read stops), the read back of the network, the CA key being only on the standard input of `load`, the
+agent's arguments for each combination, the choice of the subnet, and the check of a runtime socket mount against real
+files and links. The proof in `ccodolo-agent hold` runs on loopback with every outcome and the real program. The
+commands that add an address and forward a connection run as the real program, up to the kernel's refusal of an address
+without `NET_ADMIN`.
+
+Not tested, because it needs Docker, a Mac or a person: **every real container.** That is the isolated network on any of
+the runtimes above, the sysctl that lets the proxy and the holder open ports below 1024 as a user that is not root,
+the proof inside a container, a `tcp` entry by name and by IP address, two on one port, an address that is not listed
+getting nothing, the published ports, the dashboard and `--exec` with a holder, `curl`, git over HTTPS, `npm`, `pip` and
+`go` with their presets, a proxy set in the Docker client's own config, IPv6, and two sessions of one project at once.
+`scripts/verify.sh container` has each of these as a check and prints NOT RUN without Docker. The steps for a person on
+OrbStack, Docker Desktop, Colima and Windows are in [Testing](development/testing.md#network-launch-checks-for-a-person).
+The OrbStack path of the runtime socket is the one the documentation does not state: it is in the list from the name that
+OrbStack's own context uses.
 
 ## Not in This Version
 
-The launch, the credential swap, the bad site lists, the budgets and the judge are not built. A launch with `[network]` on
-stops until they are.
+The route lock for Apple's runtime, the credential swap, the bad site lists, the budgets and the judge are not built.
+A launch on Apple's runtime, with `[network.credentials]` and with `unknown = "judge"` stops until they are. The log,
+`ccodolo net` and the dashboard's view of the proxy are not built either.

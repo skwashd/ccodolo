@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/skwashd/ccodolo/internal/sidecar"
 )
 
 // The shape of `docker network inspect` that the read back depends on, written
@@ -137,5 +139,12 @@ func TestSidecarSpecFieldsAreRefusedOnApple(t *testing.T) {
 		if _, err := sidecarRunArgs(RuntimeApple, spec); err == nil {
 			t.Errorf("Apple accepted %+v", spec)
 		}
+	}
+}
+
+// The helper's path in the sidecar images, as the sidecar package knows it.
+func TestHelperEntrypointIsTheImagesHelper(t *testing.T) {
+	if helperEntrypoint != sidecar.HelperPath {
+		t.Errorf("helperEntrypoint = %q, sidecar.HelperPath = %q", helperEntrypoint, sidecar.HelperPath)
 	}
 }

@@ -25,8 +25,9 @@ ccodolo/
 │   ├── dump.go                      # dump subcommand: print a project's merged config as TOML
 │   ├── git.go                       # checkGitIdentityEnvironment and checkGitIdentityVars: the committer address checks
 │   ├── gitlaunch.go                 # The launch with [git] on: early checks (host keys, op:// build, reserved names), startGit (keys, session id and token, load document, StartGit), runWithGit (git settings, Apply, launch lines, run), the first launch marker, ensureSidecarDirs. Seams: gitBackend, gitKeyLoad, dockerRunWith, gitNow, gitRandom, gitContext
+│   ├── netlaunch.go                 # The launch with [network] on (Docker): reserved names, container ports, startNetwork (policy, CA, git key, the two load documents, StartNetwork), runWithNetwork (files, launch lines, startAgent), networkLaunchLines. Shares gitlaunch.go's seams and startAgent
 │   ├── sidecar.go                   # buildProjectImage: with a sidecar section on, gets ccodolo-agent from the sidecar image (seams for the runtime) and builds with it; with none, dockerBuild
-│   ├── network.go                   # checkNetworkReady: the stop for a launch with [network] on, until the proxy sidecar launches
+│   ├── network.go                   # checkNetworkReady: what still stops a launch with [network] on: Apple's runtime, [network.credentials], unknown = "judge"
 │   ├── extconfig.go                 # the MCP configuration screen: one bubbletea model (rows, keys, fetch and dots messages, inline add-a-server, result); runExtConfig starts the program
 │   ├── extconfig_test.go            # the model driven by key messages: saved result per cell, identity, global rows, loading, add-a-server, scrolling
 │   ├── extflags_test.go             # --mcps/--connectors through runRoot, and which flags show the screens (fake terminal seams)
@@ -83,6 +84,13 @@ ccodolo/
 │   │   ├── sidecar_parse.go         # Pure readers of each runtime's inspect and network output, and staleNetworks (the cleanup rule, with a clock)
 │   │   ├── sidecar_backend.go       # The seam (CLI, Invocation, OSExec), Backend: CreateNetwork, StartSidecar, SidecarAddress, Load (retry while it starts), CleanStaleNetworks
 │   │   ├── sidecarmount.go          # The sidecar directory of a project, and the refusal of a volume that contains, is inside or links to it
+│   │   ├── runtimesocket.go         # The refusal of a volume that is, or holds, a container runtime socket with [network] on (known places with their URLs, DOCKER_HOST, the Docker context), and the warning when allow_runtime_socket permits one
+│   │   ├── net_argv.go              # Pure argv and parsers for the launch with [network] on Docker: the server version check, the inside network (--internal, isolated), connect, the read back of `network inspect`, the holder and the address container. Each flag has its documentation URL beside it
+│   │   ├── subnet.go                # ChooseInsideSubnet: a /24 with no listed tcp address in it and no overlap with a network Docker has. The first, second and third addresses are kept
+│   │   ├── netsession.go            # Backend.StartNetwork: version, subnet, two networks, read back, proxy (published ports, load), gateway on both networks, holder and address container, read back again; Stop; NetSession.RunExtras
+│   │   ├── netfake_test.go          # A fake Docker that keeps state and refuses what Docker refuses: the model for the tests of the session
+│   │   ├── netsession_test.go       # StartNetwork: order, argv, the CA key on standard input only, the version table, the read back, a failure and Ctrl+C at every call, the holder, both sections
+│   │   ├── netrun_test.go           # The agent's argv for neither section, [git] alone, [network] alone, both and a tcp entry; lookupArgs unchanged; sessions ignore the holder and the proxy
 │   │   ├── sidecar_test.go          # The fake CLI tests: order, one failure per step, Ctrl+C, secrets, stale networks, runArgs with and without extras, lookupArgs unchanged
 │   │   ├── gitssh_test.go           # The Dockerfile with [git] on: openssh-client and the SSH config. testdata/git.Dockerfile is the golden; testdata/sidecar/ holds the recorded runtime output
 │   │   ├── limits.go                # Hardening flags, CPU limit, published ports
@@ -124,6 +132,7 @@ ccodolo/
 │   ├── ironpin/                     # The one place that says which iron-proxy the sidecar carries: version, commit, image digest, checksums, and whether it forwards the rest of a large body
 │   ├── rawtcp/                      # Raw TCP of `tcp` entries: the layout, the proxy's half (by entry number) and the agent's half (forward). Standard library only
 │   ├── netca/                       # The proxy's CA for a project (made, kept, renewed 30 days before it expires) and the nine certificate variables
+│   ├── netproof/                   # The proof that ccodolo-agent hold makes before the agent's command starts with [network] on: no direct route, nothing at the first address, the proxy's refusal. Standard library only, dialers injected
 │   ├── lifeline/                    # The lifeline of a sidecar: holds the first connection to port 7000, shared by the gateway and the proxy
 │   ├── fsutil/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
@@ -197,7 +206,7 @@ ccodolo/
 │   ├── PRODUCT.md, DESIGN.md, SECURITY.md  # Principles: read before changing behaviour
 │   └── development/                 # For people changing the code: testing, CI, this map, subsystem notes
 ├── sidecar/
-│   ├── agent-helper/                # ccodolo-agent: version, export, hold, forward (raw tcp entries by number), connect (the image's ProxyCommand: sends the token line, joins the streams) and known-hosts (the gateway's host key under the alias ccodolo-gateway), in connect_linux.go. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
+│   ├── agent-helper/                # ccodolo-agent: version, export, hold, forward (raw tcp entries by number), addr (adds IPv4 addresses to lo with netlink, addr_linux.go; the holder's partner), forward (with --lifeline and --wait, which make it the holder), hold (also runs the network proof when CCODOLO_NET_PROOF is set, proof.go), connect (the image's ProxyCommand: sends the token line, joins the streams) and known-hosts (the gateway's host key under the alias ccodolo-gateway), in connect_linux.go. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
 │   ├── git-gateway/                 # Dockerfile of the git gateway image: the helper, the gateway and a pinned CA bundle stage
 │   └── proxy/                       # ccodolo-proxy and its Dockerfile: iron-proxy and its CA bundle from the official image by digest, the licence, the helper
 ├── scripts/

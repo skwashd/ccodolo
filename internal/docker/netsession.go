@@ -72,6 +72,11 @@ type NetSession struct {
 	First  netip.Addr
 	// ProxyInside, ProxyOutside and GatewayInside are the sidecars' addresses.
 	ProxyInside, ProxyOutside, GatewayInside string
+	// ProofTargets are the public addresses of the agent's proof, none of them one that a
+	// tcp entry puts on the loopback interface. Agent is the address that the agent takes
+	// on the agent's network when it has no holder.
+	ProofTargets []string
+	Agent        string
 	// ProxyReply is what the proxy's "load" said, and GitReply the gateway's.
 	ProxyReply proxywire.LoadReply
 	GitReply   gitwire.LoadReply
@@ -131,19 +136,11 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 	if err := checkServerVersion(out); err != nil {
 		return nil, err
 	}
-	used, err := b.usedSubnets(ctx)
+	targets, err := netproof.PublicTargets(spec.TCPIPs)
 	if err != nil {
 		return nil, err
 	}
-	subnet, err := ChooseInsideSubnet(spec.ID, spec.TCPIPs, used)
-	if err != nil {
-		return nil, err
-	}
-	addrs, err := insideAddressesOf(subnet)
-	if err != nil {
-		return nil, err
-	}
-	s.Subnet, s.First = subnet, addrs.First
+	s.ProofTargets = targets
 
 	// From here a failure removes whatever was made. A cancel can land after
 	// the runtime made something but before it answered, so every step that
@@ -153,12 +150,39 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		return nil, err
 	}
 
-	// 2. The networks.
+	// 2. The networks. The outside one takes a subnet from Docker's default pools, which can
+	// be any /16 of 172.17.0.0/12 or a block of 192.168.0.0/16 (https://docs.docker.com/engine/network/#subnet-allocation),
+	// so it is made first, and the agent's subnet is chosen after it exists, from every subnet
+	// that is in use. Another launch can still take the choice in the meantime: Docker then
+	// refuses the subnet, and the choice is made again.
 	if _, err := b.call(ctx, networkCreateArgs(b.Runtime, spec.ID), nil); err != nil {
 		return fail(fmt.Errorf("creating the session network: %w", err))
 	}
-	if _, err := b.call(ctx, insideNetworkCreateArgs(spec.ID, subnet), nil); err != nil {
-		return fail(fmt.Errorf("creating the agent's network: %w", err))
+	var addrs insideAddresses
+	for attempt := 0; ; attempt++ {
+		used, err := b.usedSubnets(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		salt := spec.ID
+		if attempt > 0 {
+			salt += "#" + strconv.Itoa(attempt)
+		}
+		subnet, err := ChooseInsideSubnet(salt, spec.TCPIPs, used)
+		if err != nil {
+			return fail(err)
+		}
+		if addrs, err = insideAddressesOf(subnet); err != nil {
+			return fail(err)
+		}
+		s.Subnet, s.First, s.Agent = subnet, addrs.First, addrs.Agent.String()
+		_, err = b.call(ctx, insideNetworkCreateArgs(spec.ID, subnet), nil)
+		if err == nil {
+			break
+		}
+		if !isPoolOverlap(err) || attempt+1 >= subnetAttempts {
+			return fail(fmt.Errorf("creating the agent's network: %w", err))
+		}
 	}
 	if err := s.readBackInside(ctx, false); err != nil {
 		return fail(err)
@@ -212,7 +236,7 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		if err := b.StartSidecar(ctx, gatewayStartSpec(spec.ID, spec.GatewayImage, s.Outside, spec.LogDir)); err != nil {
 			return fail(fmt.Errorf("starting the git gateway: %w", err))
 		}
-		if _, err := b.call(ctx, networkConnectArgs(s.Inside, s.Gateway, ""), nil); err != nil {
+		if _, err := b.call(ctx, networkConnectArgs(s.Inside, s.Gateway, addrs.Gateway.String()), nil); err != nil {
 			return fail(fmt.Errorf("connecting the git gateway to the agent's network: %w", err))
 		}
 		if _, err := b.SidecarAddress(ctx, s.Gateway, s.Outside); err != nil {
@@ -220,6 +244,9 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		}
 		if s.GatewayInside, err = b.SidecarAddress(ctx, s.Gateway, s.Inside); err != nil {
 			return fail(fmt.Errorf("starting the git gateway: %w", err))
+		}
+		if s.GatewayInside != addrs.Gateway.String() {
+			return fail(fmt.Errorf("the git gateway has %s on the agent's network, and ccodolo asked for %s", s.GatewayInside, addrs.Gateway))
 		}
 		if s.GitReply, err = b.loadGateway(ctx, s.Gateway, spec.GitDoc); err != nil {
 			return fail(err)
@@ -236,8 +263,12 @@ func (b Backend) StartNetwork(ctx context.Context, spec NetSessionSpec) (*NetSes
 		if err := b.StartSidecar(ctx, holderRunSpec(spec.ID, spec.ProxyImage, s.Inside, addrs.Holder.String(), s.ProxyInside, proxyAddr, binds)); err != nil {
 			return fail(fmt.Errorf("starting the holder: %w", err))
 		}
-		if _, err := b.SidecarAddress(ctx, s.Holder, s.Inside); err != nil {
+		hold, err := b.SidecarAddress(ctx, s.Holder, s.Inside)
+		if err != nil {
 			return fail(fmt.Errorf("starting the holder: %w", err))
+		}
+		if hold != addrs.Holder.String() {
+			return fail(fmt.Errorf("the holder has %s on the agent's network, and ccodolo asked for %s", hold, addrs.Holder))
 		}
 		if len(spec.Layout.Addresses) > 0 {
 			if _, err := b.call(ctx, addrRunArgs(spec.ID, spec.ProxyImage, s.Holder, spec.Layout.Addresses), nil); err != nil {
@@ -290,11 +321,44 @@ func (b Backend) usedSubnets(ctx context.Context) ([]netip.Prefix, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	details, err := b.call(ctx, inspectNetworksArgs(ids), nil)
-	if err != nil {
-		return nil, fmt.Errorf("reading Docker's networks: %w", err)
+	// One at a time: `docker network inspect a b` exits non zero when any one is gone,
+	// and another launch can end between the listing and the reading. A network that
+	// is gone has no subnet in use, so it is skipped. Any other error stops the launch.
+	var all []netip.Prefix
+	for _, id := range ids {
+		out, err := b.call(ctx, networkInspectArgs(id), nil)
+		if err != nil {
+			if ctx.Err() == nil && isNoSuchNetwork(err) {
+				continue
+			}
+			return nil, fmt.Errorf("reading Docker's network %s: %w", id, err)
+		}
+		subnets, err := parseSubnets(out)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, subnets...)
 	}
-	return parseSubnets(details)
+	return all, nil
+}
+
+// subnetAttempts bounds how often the agent's subnet is chosen again after Docker
+// refuses it for overlapping another network.
+const subnetAttempts = 5
+
+// isPoolOverlap reports Docker's refusal of a subnet that overlaps another network's:
+// "Pool overlaps with other one on this address space" (moby,
+// daemon/libnetwork/ipamapi/contract.go, ErrPoolOverlap).
+func isPoolOverlap(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "Pool overlaps with other one on this address space")
+}
+
+// isNoSuchNetwork reports that a network is gone: the daemon says "network X not
+// found" (moby, daemon/libnetwork/error.go, ErrNoSuchNetwork) and the client says "No such
+// network: X".
+func isNoSuchNetwork(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "no such network") || (strings.Contains(m, "network ") && strings.Contains(m, " not found"))
 }
 
 func publishArgs(ports []PortMap) []string {
@@ -349,13 +413,14 @@ func (s *NetSession) RunExtras(token string) *RunExtras {
 		Env: []string{
 			"CCODOLO_LIFELINE=" + strings.Join(life, " "),
 			netproof.EnvVar + "=" + s.First.String(),
+			netproof.TargetsEnvVar + "=" + strings.Join(s.ProofTargets, " "),
 		},
 		NoPublish: true,
 	}
 	if s.Holder != "" {
 		x.JoinContainer = s.Holder
 	} else {
-		x.Network, x.DNS = s.Inside, s.ProxyInside
+		x.Network, x.DNS, x.IP = s.Inside, s.ProxyInside, s.Agent
 	}
 	if s.Gateway != "" {
 		x.Env = append(x.Env,

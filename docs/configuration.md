@@ -182,6 +182,9 @@ Two containers cannot use the same host port. A second session of the same
 project fails to start with "port is already allocated". Ports are set when a
 container starts, so a change needs a new session.
 
+With [`[network]`](network.md#ports) on, the proxy sidecar publishes the ports instead, on the same address, and passes each to the same
+port of the agent. A container port that the proxy uses itself stops the launch.
+
 `ports` is a top level key. It must appear *before* any `[table]` header, or
 TOML scopes it inside that table.
 

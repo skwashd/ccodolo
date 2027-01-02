@@ -412,7 +412,11 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	// planned or built. --build-only starts no container, so it is not
 	// stopped. With both sections on, this stop is the one the user sees.
 	if !flagBuildOnly {
-		if err := checkNetworkReady(cfg); err != nil {
+		if err := checkNetworkReady(cfg, rt); err != nil {
+			return err
+		}
+		// What the proxy's load would refuse, and the host can know now.
+		if err := checkNetworkLoad(cfg); err != nil {
 			return err
 		}
 		// What can be checked about [git] without a container, before the
@@ -426,6 +430,9 @@ func runRoot(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		if err := checkGitReservedNames(cfg, nil); err != nil {
+			return err
+		}
+		if err := checkNetworkReservedNames(cfg, nil); err != nil {
 			return err
 		}
 		if err := checkGitIdentityEnvironment(cfg); err != nil {
@@ -496,6 +503,9 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if err := checkGitReservedNames(cfg, secrets.Names(secretVars)); err != nil {
 		return err
 	}
+	if err := checkNetworkReservedNames(cfg, secrets.Names(secretVars)); err != nil {
+		return err
+	}
 
 	// Secrets and passthrough_vars are known now, so names can be compared:
 	// a clash with a variable ccodolo sets is an error, and a variable a
@@ -513,6 +523,11 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	// Run container. The launch arguments go in front of the user's.
 	runArgs := append(slices.Clone(ext.Args), args...)
 
+	// With [network] on (Docker only: checkNetworkReady stopped the rest), the
+	// proxy comes up first, and with [git] the gateway beside it.
+	if cfg.NetworkEnabled() {
+		return launchWithNetwork(rt, cfg, ext, flagProject, projectPath, workdir, imageTag, runArgs, secretVars)
+	}
 	// With [git] on, the gateway comes up before anything is written, and the
 	// agent starts only if it did.
 	if cfg.GitEnabled() {

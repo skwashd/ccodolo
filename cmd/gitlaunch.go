@@ -334,26 +334,11 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 		return nil, err
 	}
 
-	keys, err := loadGitKeys(ctx, cfg)
+	doc, keys, err := prepareGit(ctx, cfg, token)
 	if err != nil {
 		return nil, err
 	}
 	defer keys.zero()
-
-	var signPEM []byte
-	if keys.signing != nil {
-		signPEM = keys.signing.PrivatePEM()
-	}
-	doc, err := gitwire.EncodeLoad(gitwire.LoadRequest{
-		Version: gitwire.Version,
-		Token:   token,
-		Sign:    g.SignOn(),
-		Email:   g.Email,
-		Hosts:   gitHosts(g),
-	}, keys.auth.PrivatePEM(), signPEM)
-	if err != nil {
-		return nil, fmt.Errorf("making the gateway's settings: %w", err)
-	}
 	defer clear(doc)
 
 	b := gitBackend(rt)
@@ -376,6 +361,32 @@ func startGit(ctx context.Context, rt docker.Runtime, cfg *config.Config, projec
 		info.SigningKey = s.Reply.SigningKey
 	}
 	return &gitLaunch{session: s, token: token, info: info}, nil
+}
+
+// prepareGit loads the key and makes the document that the gateway's load reads.
+// The caller clears the document and zeroes the keys, on every path.
+func prepareGit(ctx context.Context, cfg *config.Config, token string) ([]byte, gitKeys, error) {
+	g := cfg.Git
+	keys, err := loadGitKeys(ctx, cfg)
+	if err != nil {
+		return nil, gitKeys{}, err
+	}
+	var signPEM []byte
+	if keys.signing != nil {
+		signPEM = keys.signing.PrivatePEM()
+	}
+	doc, err := gitwire.EncodeLoad(gitwire.LoadRequest{
+		Version: gitwire.Version,
+		Token:   token,
+		Sign:    g.SignOn(),
+		Email:   g.Email,
+		Hosts:   gitHosts(g),
+	}, keys.auth.PrivatePEM(), signPEM)
+	if err != nil {
+		keys.zero()
+		return nil, gitKeys{}, fmt.Errorf("making the gateway's settings: %w", err)
+	}
+	return doc, keys, nil
 }
 
 // gitKeys are the keys a launch holds in memory for the length of the load.
@@ -459,7 +470,15 @@ func runWithGit(ctx context.Context, stop context.CancelFunc, rt docker.Runtime,
 
 	extras := gl.session.RunExtras(gl.token)
 	extras.After = func() { _ = gl.session.Stop() }
+	return startAgent(ctx, stop, rt, cfg, ext, project, workdir, imageTag, runArgs, secretVars, extras, fail)
+}
 
+// startAgent is the last step of a launch with a sidecar session: it hands the
+// terminal to the runtime's CLI, which starts the agent. fail stops the session,
+// and is called on any failure before the agent has started.
+func startAgent(ctx context.Context, stop context.CancelFunc, rt docker.Runtime, cfg *config.Config, ext extensions.Launch,
+	project, workdir, imageTag string, runArgs []string, secretVars []secrets.Var, extras *docker.RunExtras, fail func(error) error,
+) error {
 	// From here Ctrl+C belongs to the container's CLI, as it does without
 	// [git]. The context is checked first, and then the handler is removed,
 	// because stop also ends the context. A Ctrl+C in the instant between the

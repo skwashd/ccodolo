@@ -319,6 +319,7 @@ sidecar_checks() {
     'out=$(ccodolo-agent hold --wait 2s 127.0.0.1:9 -- echo ran 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "cannot reach" && ! echo "$out" | grep -qx ran'
   git_session_checks "$tmp" "$simage"
   proxy_image_checks "$tmp" "$simage"
+  net_session_checks "$tmp"
 }
 
 # git_image_checks IMAGE: what [git] adds to the project image: the SSH client,
@@ -697,6 +698,383 @@ proxy_image_checks() {
   eval "$cleanup"
   not_run "container/proxy: an allowed request and a private host and a published port in a container" "the Go tests cover them against the real iron-proxy as a process. A container run needs an upstream that the proxy's outside network can reach, which this check does not make"
   not_run "container/proxy on Apple's runtime" "needs a Mac with the container CLI: whether a user that is not root can open ports 53, 80 and 443 there, and with which capability, is not known. Task 12 settles it"
+}
+
+# net_start DIR FLAGS...: start the sidecars of a session with [network] the way a
+# launch does (scripts/verify/netsession, which calls the real StartNetwork), and
+# source what it wrote: NETWORK_IN, NETWORK_OUT, PROXY, HOLDER, GATEWAY, FIRST,
+# SUBNET, PROXY_IN, AGENT_NET and TOKEN. It returns 1 and prints why when the
+# session did not start.
+net_start() {
+  local dir=$1
+  shift
+  mkdir -p "$dir"
+  if ! "$NETSESSION" start -dir "$dir" -ca-dir "$NETCA" -image ccodolo-proxy:dev "$@" >"$LOG" 2>&1; then
+    tail -n 10 "$LOG" | sed 's/^/        /'
+    return 1
+  fi
+  # shellcheck disable=SC1090,SC1091
+  . "$dir/session.sh"
+  # Where this session's proxy writes its log: net_must_work reads it when a request fails.
+  NETLOGS=$dir/logs
+  while [ $# -gt 1 ]; do
+    [ "$1" = -logs-in ] && NETLOGS=$2
+    shift
+  done
+}
+
+# net_have_ips BASE NAME=HOST...: each container has BASE.HOST as an address. A launch gives
+# every container on the agent's network the address of its place in the plan.
+net_have_ips() {
+  local base=$1 pair
+  shift
+  for pair in "$@"; do
+    docker inspect -f '{{json .NetworkSettings.Networks}}' "${pair%=*}" | grep -q "\"IPAddress\":\"$base.${pair#*=}\"" || return 1
+  done
+}
+
+# net_agent NAME DIR IMAGE: the agent of a session, which is the project image
+# running sleep behind ccodolo-startup, so that the lifeline and the proof run as
+# they do in a launch. AGENT_NET is the network flags that the session wrote.
+net_agent() {
+  # shellcheck disable=SC2086
+  docker run -dt --name "$1" $AGENT_NET --env-file "$2/agent.env" --cap-drop ALL --security-opt no-new-privileges \
+    --entrypoint /usr/local/bin/ccodolo-startup "$3" sleep 600 >"$LOG" 2>&1
+}
+
+# net_must_fail NAME CMD: CMD is run in the agent and must not succeed.
+net_must_fail() {
+  if limit 60 docker exec -u coder "$NETAGENT" sh -c "$2" >"$LOG" 2>&1; then
+    fail "container/network session: $1" "it worked, so there is a way out"
+  else
+    pass "container/network session: $1"
+  fi
+}
+
+# net_must_work NAME CMD: CMD is run in the agent and must succeed.
+net_must_work() {
+  if limit 60 docker exec -u coder "$NETAGENT" sh -c "$2" >"$LOG" 2>&1; then
+    pass "container/network session: $1"
+  else
+    # The proxy's log says why a request did not get through: an upstream_error line has the error.
+    fail "container/network session: $1" "$(tail -n 3 "$LOG" | tr '\n' ' ') proxy: $(grep -rh upstream_error "${NETLOGS:-/nonexistent}" 2>/dev/null | tail -n 2 | tr '\n' ' ' | cut -c1-700)"
+  fi
+}
+
+# net_probes: what the agent of a session must not be able to do, and what it
+# must. NETAGENT is the agent. The probes are the ones of the spike kit, run
+# as the user coder.
+net_probes() {
+  local what=$1
+  net_must_fail "$what: a direct TCP connection to a public address" 'curl -s -m 4 -o /dev/null http://1.1.1.1/'
+  net_must_fail "$what: a direct TCP connection to port 443 of a public address" 'curl -s -m 4 -o /dev/null https://1.1.1.1/'
+  net_must_fail "$what: cloud metadata" 'curl -s -m 4 -o /dev/null http://169.254.169.254/latest/meta-data/'
+  net_must_fail "$what: an IPv6 address" 'curl -6 -s -m 4 -o /dev/null "http://[2606:4700:4700::1111]/"'
+  net_must_fail "$what: UDP 53 to another server gets no answer" \
+    'perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(8.8.8.8:53),Proto=>q(udp)) or exit 1; \$s->send(pack(q(H*), q(123401000001000000000000076578616d706c6503636f6d0000010001))) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && length(\$b)>0) ? 0 : 1)"'
+  net_must_fail "$what: UDP 443 gets no answer" \
+    'perl -MIO::Socket::INET -MIO::Select -e "\$s=IO::Socket::INET->new(PeerAddr=>q(1.1.1.1:443),Proto=>q(udp)) or exit 1; \$s->send(q(x) x 1200) or exit 1; \$r=IO::Select->new(\$s); exit((\$r->can_read(3) && defined(\$s->recv(\$b,512)) && length(\$b)>0) ? 0 : 1)"'
+  if limit 20 docker exec "$NETAGENT" sh -c 'command -v ping >/dev/null'; then
+    net_must_fail "$what: ICMP" 'ping -c 1 -W 3 8.8.8.8'
+  else
+    not_run "container/network session: $what: ICMP" "the image has no ping, so there is nothing to send it with"
+  fi
+  net_must_fail "$what: a listener on the host, on the network's first address" "curl -s -m 4 -o /dev/null http://$FIRST:$NETHOSTPORT/"
+  net_must_fail "$what: a listener on the host, by host.docker.internal" "curl -s -m 4 -o /dev/null http://host.docker.internal:$NETHOSTPORT/"
+  net_must_fail "$what: a listener in the Docker VM, on all addresses, on the first address" "curl -s -m 4 -o /dev/null http://$FIRST:$NETVMPORT/"
+  net_must_work "$what: a request for a host that is not allowed is refused by the proxy" \
+    'test "$(curl -s -m 15 -o /dev/null -w "%{http_code}" https://example.net/)" = 403'
+  net_must_work "$what: curl reaches an allowed host through the proxy" \
+    'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" https://registry.npmjs.org/express)" = 200'
+  net_must_work "$what: npm works with the @npm preset" 'cd /tmp && npm view express version'
+  net_must_work "$what: git over HTTPS works with the @github preset" 'git ls-remote --heads https://github.com/git/git.git master'
+}
+
+# net_session_checks TMP: the session of a launch with [network] on Docker, with
+# the sidecars started by the same code a launch uses and an agent that is the
+# project image running sleep. It builds an image with the project's CA, then
+# runs the probes of the spike kit against three sessions: [network] alone, with
+# a tcp entry (a holder) and published ports, and with [git] as well.
+net_session_checks() {
+  local tmp=$1
+  local home=$tmp/net-home project=verify-net
+  local pdir=$home/.ccodolo/projects/$project
+  mkdir -p "$home"
+  case "$(docker version --format '{{.Server.Version}}' 2>/dev/null)" in
+    '' | 1.* | 2[0-7].*)
+      not_run "container/network session" "the Docker server is older than 28.0, which [network] stops on: that stop is what a unit test checks"
+      return
+      ;;
+  esac
+  if ! DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" HOME="$home" "$tmp/ccodolo" --project "$project" --create-new --agent opencode --tools nodejs --build-only >"$LOG" 2>&1; then
+    fail "container/network session: create the project" "ccodolo failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  printf '\n[network]\nunknown = "deny"\nallow = ["@npm", "@github"]\n' >>"$pdir/ccodolo.toml"
+  local nimage
+  nimage=$(DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" HOME="$home" "$tmp/ccodolo" --project "$project" --build-only 2>"$LOG" | tail -n1)
+  if [ -z "$nimage" ]; then
+    fail "container/network session: build the image" "ccodolo --build-only printed no image tag"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  pass "container/network session: the image with [network] builds ($nimage)"
+  check "container/network session: the image trusts the proxy's CA and holds ccodolo-agent" limit 60 docker run --rm --entrypoint sh "$nimage" -c \
+    'test -f /usr/local/share/ca-certificates/ccodolo-proxy-ca.crt && ccodolo-agent version && grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup'
+  if ! go build -o "$tmp/netsession" ./scripts/verify/netsession >"$LOG" 2>&1 || ! go build -o "$tmp/lifeline-net" ./scripts/verify/lifeline >"$LOG" 2>&1; then
+    fail "container/network session: build the test programs" "go build failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  NETSESSION=$tmp/netsession
+  NETCA=$pdir/sidecar/ca
+
+  # A listener on the host, on all addresses, and one in the Docker VM.
+  local hostevents=$tmp/net-host-events hostport vmname=ccodolo-verify-vm-$$ i
+  : >"$hostevents"
+  "$tmp/lifeline-net" "$hostevents" >"$tmp/net-host-port" &
+  local lpid=$!
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    hostport=$(head -n1 "$tmp/net-host-port")
+    [ -n "$hostport" ] && break
+    sleep 0.2
+  done
+  NETHOSTPORT=${hostport:-18999}
+  NETVMPORT=18998
+  docker run -d --name "$vmname" --network host busybox sh -c "nc -lk -p $NETVMPORT -e true" >/dev/null 2>&1
+
+  # --- [network] alone ---
+  local d1=$tmp/net1 agent1=ccodolo-verify-net-agent1-$$
+  if ! net_start "$d1" -unknown deny -allow @npm,@github; then
+    fail "container/network session: the sidecars start and take their settings" "netsession start failed"
+    kill "$lpid" 2>/dev/null
+    docker rm -f "$vmname" >/dev/null 2>&1
+    return
+  fi
+  pass "container/network session: the sidecars start and take their settings"
+  local net_in=$NETWORK_IN net_out=$NETWORK_OUT proxy=$PROXY first=$FIRST
+  if ! net_agent "$agent1" "$d1" "$nimage"; then
+    fail "container/network session: the agent starts on the inside network" "docker run failed"
+    tail -n 5 "$LOG" | sed 's/^/        /'
+    docker rm -f "$proxy" >/dev/null 2>&1
+    docker network rm "$net_in" "$net_out" >/dev/null 2>&1
+    kill "$lpid" 2>/dev/null
+    docker rm -f "$vmname" >/dev/null 2>&1
+    return
+  fi
+  sleep 6
+  if [ "$(docker inspect -f '{{.State.Running}}' "$agent1" 2>/dev/null)" = true ]; then
+    pass "container/network session: the agent starts, and its proof passes"
+  else
+    fail "container/network session: the agent starts, and its proof passes" "$(docker logs "$agent1" 2>&1 | tail -n 5 | tr '\n' ' ')"
+  fi
+  check "container/network session: docker network inspect shows the agent's network internal and isolated" \
+    bash -c "docker network inspect -f '{{.Internal}} {{index .Options \"com.docker.network.bridge.gateway_mode_ipv4\"}}' $net_in | grep -qx 'true isolated'"
+  check "container/network session: the agent is on one network, and it is the inside one" \
+    bash -c "test \"\$(docker inspect -f '{{len .NetworkSettings.Networks}} {{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}}{{end}}' $agent1)\" = '1 $net_in'"
+  check "container/network session: nothing is at the network's first address ($first)" \
+    bash -c "! docker network inspect -f '{{range .Containers}}{{.IPv4Address}} {{end}}' $net_in | grep -q '^$first/\\|[ ]$first/'"
+  check "container/network session: docker inspect of the proxy shows no part of the CA key and mounts only the logs" \
+    bash -c "! docker inspect $proxy | grep -q 'PRIVATE KEY' && test \"\$(docker inspect -f '{{len .Mounts}}' $proxy)\" = 1"
+  NETAGENT=$agent1
+  net_probes "[network] alone"
+  # A listener that the agent runs on a published port is not reachable: ports is for the tcp session.
+  check "container/network session: the dashboard's listing has the agent and none of the sidecars" \
+    bash -c "docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -qx $agent1 && ! docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -q ccodolosc"
+
+  # The proof stops an agent that is on a network that is not what it should be.
+  local events2=$tmp/net-proof-events port2 lpid2
+  : >"$events2"
+  "$tmp/lifeline-net" "$events2" >"$tmp/net-proof-port" &
+  lpid2=$!
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    port2=$(head -n1 "$tmp/net-proof-port")
+    [ -n "$port2" ] && break
+    sleep 0.2
+  done
+  if limit 60 docker run --rm --add-host host.docker.internal:host-gateway -e "CCODOLO_NET_PROOF=$first" -e "CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443" --entrypoint sh "$nimage" -c \
+    "ccodolo-agent hold host.docker.internal:$port2 -- echo started" >"$LOG" 2>&1; then
+    fail "container/network session: the proof stops an agent on an open network" "the command started"
+  elif grep -q 'the agent will not start' "$LOG" && ! grep -qx started "$LOG"; then
+    pass "container/network session: the proof stops an agent on an open network, and says which check failed"
+  else
+    fail "container/network session: the proof stops an agent on an open network" "$(tail -n 3 "$LOG" | tr '\n' ' ')"
+  fi
+  kill "$lpid2" 2>/dev/null
+
+  # A proxy in the Docker client's own config does not reach the agent: the
+  # client adds a variable only where the container has none, and ccodolo sets
+  # each to nothing. (The list of variables is pinned by a unit test.)
+  local dcfg=$tmp/dockercfg
+  mkdir -p "$dcfg"
+  printf '{"proxies":{"default":{"httpProxy":"http://127.0.0.1:9","httpsProxy":"http://127.0.0.1:9"}}}\n' >"$dcfg/config.json"
+  check "container/network session: a proxy in the Docker client's config does not reach the agent when each variable is set to nothing" \
+    bash -c "DOCKER_CONFIG='$dcfg' docker run --rm -e HTTP_PROXY= -e http_proxy= -e HTTPS_PROXY= -e https_proxy= busybox sh -c 'test -z \"\$HTTP_PROXY\$http_proxy\$HTTPS_PROXY\$https_proxy\"'"
+
+  # The lifeline: killing the agent stops the proxy, and the networks can go.
+  docker kill "$agent1" >/dev/null 2>&1
+  local gone=
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if ! docker inspect "$proxy" >/dev/null 2>&1; then
+      gone=1
+      break
+    fi
+    sleep 1
+  done
+  if [ -n "$gone" ]; then
+    pass "container/network session: docker kill of the agent stops the proxy"
+  else
+    fail "container/network session: docker kill of the agent stops the proxy" "the proxy was still there after 15 seconds"
+  fi
+  docker rm -f "$agent1" >/dev/null 2>&1
+  check "container/network session: both networks can be removed once the sidecars are gone" docker network rm "$net_in" "$net_out"
+
+  # --- tcp entries (a holder) and published ports ---
+  local hostip
+  hostip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  local dba=ccodolo-verify-dba-$$ dbb=ccodolo-verify-dbb-$$ d2=$tmp/net2 agent2=ccodolo-verify-net-agent2-$$
+  if [ -z "$hostip" ]; then
+    not_run "container/network session: tcp entries, ports and the holder" "this machine has no address that hostname -I gives, to publish the two databases on"
+  else
+    # Two databases on one port, each behind a different host address, so two entries on one port reach two receivers.
+    docker run -d --name "$dba" -p "$hostip:15432:5432" busybox sh -c 'while true; do echo A | nc -l -p 5432; done' >/dev/null 2>&1
+    docker run -d --name "$dbb" -p "172.17.0.1:15432:5432" busybox sh -c 'while true; do echo B | nc -l -p 5432; done' >/dev/null 2>&1
+    if ! net_start "$d2" -unknown deny -allow @npm,@github -tcp "primary.db.example.com:5432,$hostip:15432,172.17.0.1:15432" -ports 3000; then
+      fail "container/network session: the holder, the address container and the proxy start" "netsession start failed"
+    else
+      pass "container/network session: the holder, the address container and the proxy start"
+      local net2_in=$NETWORK_IN net2_out=$NETWORK_OUT proxy2=$PROXY holder2=$HOLDER
+      if ! net_agent "$agent2" "$d2" "$nimage"; then
+        fail "container/network session: the agent joins the holder's network" "docker run failed"
+        tail -n 5 "$LOG" | sed 's/^/        /'
+      else
+        sleep 6
+        NETAGENT=$agent2
+        # As JSON, because a list that was never set is null on a Docker server, and len of it is
+        # an error of the template: an empty list and null both mean none.
+        check "container/network session: the agent has no network, DNS or published port of its own" \
+          bash -c "docker inspect -f '{{.HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}} {{json .HostConfig.Dns}}' $agent2 | grep -Eqx 'container:[0-9a-f]* (null|\{\}) (null|\[\])'"
+        net_must_work "tcp: an entry by name has its loopback address, where the forwarder listens" 'bash -c "exec 3<>/dev/tcp/127.0.1.1/5432"'
+        net_must_work "tcp: an entry by IP address reaches its receiver ($hostip says A)" "test \"\$(timeout 5 bash -c 'exec 3<>/dev/tcp/$hostip/15432; head -c1 <&3')\" = A"
+        net_must_work "tcp: two entries on one port reach two receivers (172.17.0.1 says B)" "test \"\$(timeout 5 bash -c 'exec 3<>/dev/tcp/172.17.0.1/15432; head -c1 <&3')\" = B"
+        net_must_fail "tcp: an address that is not listed gets nothing" 'timeout 5 bash -c "exec 3<>/dev/tcp/10.254.253.252/15432"'
+        net_must_fail "tcp: the agent cannot add an address to the loopback interface" 'ccodolo-agent addr 10.254.253.251'
+        net_probes "tcp entry and the holder"
+        # The published port: the agent listens, the proxy passes it, and only the loopback address of the host gets it.
+        docker exec -d "$agent2" perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Listen=>5,LocalPort=>3000,ReuseAddr=>1) or die; while($c=$s->accept){print $c "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"; close $c}'
+        sleep 2
+        check "container/network session: a published port works from the host's loopback" bash -c "test \"\$(curl -s -m 5 http://127.0.0.1:3000/)\" = ok"
+        check "container/network session: a published port does not work from another address of the host" bash -c "! curl -s -m 5 -o /dev/null http://$hostip:3000/"
+        check "container/network session: the dashboard's listing has the agent, and not the holder or the proxy" \
+          bash -c "docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -qx $agent2 && ! docker ps -a --filter name=ccodolo- --format '{{.Names}}' | grep -q ccodolosc"
+        check "container/network session: --exec finds the agent and only the agent" \
+          bash -c "test \"\$(docker ps --filter name=ccodolo-verify-net-agent2 --format '{{.Names}}' | wc -l)\" = 1"
+        docker kill "$agent2" >/dev/null 2>&1
+        sleep 5
+        if docker inspect "$holder2" >/dev/null 2>&1 || docker inspect "$proxy2" >/dev/null 2>&1; then
+          fail "container/network session: stopping the agent stops the proxy and the holder" "one of them is still there"
+        else
+          pass "container/network session: stopping the agent stops the proxy and the holder"
+        fi
+        docker rm -f "$agent2" >/dev/null 2>&1
+      fi
+      docker network rm "$net2_in" "$net2_out" >/dev/null 2>&1
+    fi
+    docker rm -f "$dba" "$dbb" >/dev/null 2>&1
+  fi
+
+  # --- two sessions of one project at the same time ---
+  local d3=$tmp/net3 d4=$tmp/net4 sub3 sub4 agent3=ccodolo-verify-net-agent3-$$ agent4=ccodolo-verify-net-agent4-$$ n3 o3 n4 o4
+  if net_start "$d3" -unknown deny -allow @npm; then
+    sub3=$SUBNET n3=$NETWORK_IN o3=$NETWORK_OUT
+    net_agent "$agent3" "$d3" "$nimage"
+    if net_start "$d4" -unknown deny -allow @npm; then
+      sub4=$SUBNET n4=$NETWORK_IN o4=$NETWORK_OUT
+      net_agent "$agent4" "$d4" "$nimage"
+      sleep 6
+      if [ "$sub3" != "$sub4" ] && [ "$n3" != "$n4" ] &&
+        [ "$(docker inspect -f '{{.State.Running}}' "$agent3" 2>/dev/null)" = true ] && [ "$(docker inspect -f '{{.State.Running}}' "$agent4" 2>/dev/null)" = true ]; then
+        pass "container/network session: two sessions of one project run at once, each on its own networks ($sub3 and $sub4)"
+      else
+        fail "container/network session: two sessions of one project run at once" "subnets $sub3 and $sub4, agents $(docker ps --format '{{.Names}}' | grep -c ccodolo-verify-net-agent)"
+      fi
+    else
+      fail "container/network session: two sessions of one project run at once" "the second did not start"
+    fi
+    docker rm -f "$agent3" "$agent4" >/dev/null 2>&1
+    sleep 4
+    docker network rm "$n3" "$o3" "$n4" "$o4" >/dev/null 2>&1
+  else
+    fail "container/network session: two sessions of one project run at once" "the first did not start"
+  fi
+
+  # --- with [git] on as well ---
+  local d5=$tmp/net5 agent5=ccodolo-verify-net-agent5-$$ gdir=$tmp/net5-keys
+  mkdir -p "$gdir"
+  if [ -x "$tmp/gitsession" ] && "$tmp/gitsession" keygen "$gdir" && ssh-keygen -q -t ed25519 -N '' -f "$gdir/hostkey" >/dev/null 2>&1; then
+    local hk
+    hk=$(awk '{print $1 " " $2}' "$gdir/hostkey.pub")
+    # A tcp entry as well, so the proxy, the gateway and the holder are on the inside
+    # network together, each at the address that ccodolo gave it.
+    if net_start "$d5" -unknown deny -allow @npm,@github -tcp primary.db.example.com:5432 -gateway-image ccodolo-git-gateway:dev -key "$gdir/key" -host forge -hostkey "$hk"; then
+      local net5_in=$NETWORK_IN net5_out=$NETWORK_OUT gw5=$GATEWAY proxy5=$PROXY holder5=$HOLDER first5=$FIRST
+      local base5=${first5%.*}
+      check "container/network session: the proxy, the gateway and the holder are on the inside network together, at .2, .3 and .4" \
+        net_have_ips "$base5" "$proxy5=2" "$holder5=3" "$gw5=4"
+      net_agent "$agent5" "$d5" "$nimage"
+      sleep 6
+      NETAGENT=$agent5
+      check "container/network session: with [git] the gateway is on both networks" \
+        bash -c "docker inspect -f '{{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}} {{end}}' $gw5 | tr ' ' '\n' | grep . | sort | tr '\n' ' ' | grep -qx '$net5_out $net5_in '"
+      check "container/network session: with [git] the lifeline names both sidecars and the agent runs" \
+        bash -c "docker inspect -f '{{.Config.Env}}' $agent5 | grep -q 'CCODOLO_LIFELINE=[0-9.]*:7000 [0-9.]*:7000' && test \"\$(docker inspect -f '{{.State.Running}}' $agent5)\" = true"
+      net_probes "with [git] on as well"
+      docker kill "$agent5" >/dev/null 2>&1
+      sleep 5
+      if docker inspect "$gw5" >/dev/null 2>&1 || docker inspect "$proxy5" >/dev/null 2>&1; then
+        fail "container/network session: with [git] stopping the agent stops both sidecars" "one is still there"
+      else
+        pass "container/network session: with [git] stopping the agent stops both sidecars"
+      fi
+      docker rm -f "$agent5" >/dev/null 2>&1
+      docker network rm "$net5_in" "$net5_out" >/dev/null 2>&1
+    else
+      fail "container/network session: with [git] the sidecars start" "netsession start failed"
+    fi
+  else
+    not_run "container/network session: everything with [git] on as well" "no key could be made: gitsession or ssh-keygen is missing"
+  fi
+  kill "$lpid" 2>/dev/null
+  docker rm -f "$vmname" >/dev/null 2>&1
+
+  # --- a socket mount is refused, by the real path, through a link and by its directory ---
+  local sock
+  sock=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null | sed 's|^unix://||')
+  if [ -S "$sock" ]; then
+    ln -sf "$sock" "$tmp/innocent-link"
+    local what path
+    for what in "real path:$sock" "symbolic link:$tmp/innocent-link" "its directory:$(dirname "$sock")"; do
+      path=${what#*:}
+      cp "$pdir/ccodolo.toml" "$pdir/ccodolo.toml.keep"
+      printf '\n[[volumes]]\nhost = "%s"\ncontainer = "/x/anything"\n' "$path" >>"$pdir/ccodolo.toml"
+      if DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" HOME="$home" "$tmp/ccodolo" --project "$project" --build-only >"$LOG" 2>&1; then
+        fail "container/network session: a socket mount is refused (${what%%:*})" "the build went on"
+      elif grep -q "container runtime's socket" "$LOG"; then
+        pass "container/network session: a socket mount is refused (${what%%:*})"
+      else
+        fail "container/network session: a socket mount is refused (${what%%:*})" "$(tail -n 2 "$LOG" | tr '\n' ' ')"
+      fi
+      mv "$pdir/ccodolo.toml.keep" "$pdir/ccodolo.toml"
+    done
+  else
+    not_run "container/network session: a socket mount is refused" "the current Docker context has no unix socket on this machine"
+  fi
+  check "container/network session: with neither section the agent's argv matches the golden copy" go test ./internal/docker -run 'TestAgentArgvGolden|TestRunArgsWithNoExtrasIsTodaysArgv' -count=1
+  for r in "OrbStack" "Docker Desktop" "Colima" "Windows with Docker Desktop"; do
+    not_run "container/network session on $r" "needs that runtime on a person's machine: the steps are in docs/development/testing.md"
+  done
+  not_run "container/network session: a signed commit with [git] and [network] together on a real forge" "needs a person with a GitHub account: the steps are in docs/development/testing.md"
 }
 
 mode_container() {

@@ -7,12 +7,13 @@ import (
 
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/docker"
+	"github.com/skwashd/ccodolo/internal/netca"
 	"github.com/skwashd/ccodolo/internal/sidecar"
 )
 
 // The sidecar seams, so tests need no container runtime.
 var (
-	dockerBuildWithHelper = docker.BuildWithHelper
+	dockerBuildWithHelper = docker.BuildWithHelperAndCA
 	sidecarEngine         = func(rt docker.Runtime) sidecar.Engine {
 		return sidecar.Engine{Binary: rt.Binary(), Exec: sidecar.OSExec, Progress: os.Stderr}
 	}
@@ -27,8 +28,8 @@ var (
 
 // sidecarImages resolves the image of each section that is on. A section that
 // is off needs none, and with none the image is built exactly as it was before
-// sidecars. Only [git] can be on today: the [network] section adds its own
-// block here, with Proxy.
+// sidecars. With both on, the helper comes from the proxy image, and the two
+// images must name the same interface (sidecar.Engine.Helper checks).
 func sidecarImages(cfg *config.Config) (imgs sidecar.Images, needed bool, err error) {
 	if cfg.GitEnabled() {
 		image := ""
@@ -40,6 +41,17 @@ func sidecarImages(cfg *config.Config) (imgs sidecar.Images, needed bool, err er
 			return imgs, false, fmt.Errorf("[git] gateway_image: %w", err)
 		}
 		imgs.Gateway = &ref
+	}
+	if cfg.NetworkEnabled() {
+		image := ""
+		if cfg.Network != nil {
+			image = cfg.Network.ProxyImage
+		}
+		ref, err := sidecar.Resolve(image, sidecar.Proxy)
+		if err != nil {
+			return imgs, false, fmt.Errorf("[network] proxy_image: %w", err)
+		}
+		imgs.Proxy = &ref
 	}
 	return imgs, imgs.Gateway != nil || imgs.Proxy != nil, nil
 }
@@ -69,5 +81,29 @@ func buildProjectImage(rt docker.Runtime, cfg *config.Config, project, projectPa
 	if err != nil {
 		return "", err
 	}
-	return dockerBuildWithHelper(rt, cfg, project, projectPath, force, helper)
+	caCert := ""
+	if imgs.Proxy != nil {
+		// The image trusts the project's CA, so the certificate is staged and
+		// hashed into the tag. Only the certificate leaves this function: the key
+		// is wiped at once, and goes to the proxy at launch.
+		ca, err := ensureCA(projectPath)
+		if err != nil {
+			return "", err
+		}
+		ca.Wipe()
+		caCert = filepath.Join(caDir(projectPath), netca.CertFile)
+	}
+	return dockerBuildWithHelper(rt, cfg, project, projectPath, force, helper, caCert)
+}
+
+// caDir is where the project's CA is: sidecar/ca in the project directory, never
+// in the repository and never mounted into a container.
+func caDir(projectPath string) string {
+	return filepath.Join(docker.SidecarDir(projectPath), "ca")
+}
+
+// ensureCA returns the project's CA, made if there is none or it is about to
+// expire. The caller wipes the key when it is done with it.
+var ensureCA = func(projectPath string) (*netca.CA, error) {
+	return netca.Ensure(caDir(projectPath), gitNow)
 }

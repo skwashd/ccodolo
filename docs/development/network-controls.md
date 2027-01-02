@@ -176,11 +176,61 @@ That mode [came in Docker 28.0](https://docs.docker.com/engine/release-notes/28/
 On an older server, `[network]` stops the launch.
 
 Names need no proxy settings. The proxy is the container's DNS server and
-answers every name with its own address.
+answers every name with its own address. With a holder, the agent has no `--dns` of its own,
+because Docker refuses it with `--network container:<name>`. The holder has it, and a container that
+joins another takes its `resolv.conf` from it (moby, `initializeNetworkingPaths`).
 
 A port cannot be published from a container that is only on an internal Docker
 network, so the proxy sidecar publishes `ports` and forwards them. With `[git]` alone,
 the agent container publishes its own, as it does today.
+
+**How the launch makes it.** `docker.Backend.StartNetwork` (task 11, Docker only) does these in order, and removes
+everything it made on a failure and on Ctrl+C. Each flag, option and field is confirmed from Docker's own documentation, and
+the URL is in a comment beside the builder (`internal/docker/net_argv.go`).
+
+1. **The server's version.** `docker version --format '{{.Server.Version}}'` is the server's, and not the client's.
+   Below 28.0, or a version that cannot be read, the launch stops with both versions named, before anything is made.
+2. **The outside network, then the subnet.** The outside network is made first, because a network with no `--subnet` takes one from Docker's default
+   address pools (a /16 of 172.17.0.0/12 in order, then /20 blocks of 192.168.0.0/16: [Subnet allocation](https://docs.docker.com/engine/network/#subnet-allocation)), and one that was chosen
+   before it existed could be inside it. Then every network is read, one at a time (a network that is gone between the listing and the reading, "network X not found", is skipped, and any other error
+   stops the launch), and the agent's subnet is a `/24` from 172.16.0.0/12, then 192.168.0.0/16, then 10.0.0.0/8, starting at a point that
+   depends on the session id, that holds none of the IP addresses in `tcp` and overlaps no subnet that was read. Docker's refusal
+   "Pool overlaps with other one on this address space" (another launch took it) chooses again, five times at most. A listed address inside the agent's own subnet would be a neighbour and not a host
+   that the holder stands in for. `docker.ChooseInsideSubnet` is a pure function, with tests for an address in each
+   private range.
+3. **Two networks.** The outside one, `ccodolosc-net-<id>`, is an ordinary bridge, as it is with `[git]` alone. The inside
+   one, `ccodolosc-net-<id>-in`, is `--internal --subnet <the /24> --ipv6=false` with `gateway_mode_ipv4` and `gateway_mode_ipv6` both
+   `isolated`. `--ipv6=false` is there so that a server that turns IPv6 on for new bridge networks does not give it an IPv6 subnet. Both carry the labels that the stale network cleanup uses, so an old inside network goes with the others.
+4. **The read back.** `docker network inspect` is read, and the launch stops unless the driver is `bridge`, `Internal` is
+   true, `Options` has `gateway_mode_ipv4` as `isolated`, `EnableIPv6` is false, `gateway_mode_ipv6` is `isolated` if the server echoes it (it may not when IPv6 is off), and
+   the one subnet is the one that was asked for. A network that is only internal is never accepted. Every message says what was asked for, what Docker made (every field read) and the
+   difference. Two readings are not confirmed by any run: whether `gateway_mode_ipv6` is echoed, and what a server does about IPv6 by default. Their messages are written so one run says what to change.
+5. **The proxy** runs on the outside network with `--user 65532:65532 --cap-drop ALL --security-opt no-new-privileges
+   --read-only --pids-limit 4096 --memory 1g`, the tmpfs at `/run/ccodolo` with no size,
+   `--sysctl net.ipv4.ip_unprivileged_port_start=0`, `--publish 127.0.0.1:<host>:<container>` for each of `ports`, and
+   `sidecar/logs` as its only mount. `network connect --ip <second address>` joins it to the inside network, and its two
+   addresses go into the `load` document as `inside_ip` and `outside_ip`. The address is given by hand because the first
+   address is kept for the proof. The plan is one place, `insideAddresses`: .1 nothing, .2 the proxy, .3 the holder, .4 the gateway, .5 the agent when it has no holder. Docker gives the lowest free address to a container that is given none, so a container left to it could take another's place. When everything is up, the network is read back again,
+   and the launch stops if a container holds the first address.
+6. **The gateway**, with `[git]`, runs on the outside network, so it reaches the forge, and `network connect` joins it to the
+   inside network, so the agent reaches it. It is on both. The agent's lifeline list names the proxy, the gateway and the
+   holder, in that order, separated by spaces.
+7. **The agent** has `--network <inside> --dns <the proxy's inside address>` and no `--publish`, and with a holder
+   `--network container:<holder>` and none of those. `CCODOLO_NET_PROOF` is the first address.
+
+**The proof.** `ccodolo-agent hold` (`internal/netproof`) runs three checks at once, each limited to 1.5 seconds, so the
+proof takes under two: a direct connection to 1.1.1.1:443 and 8.8.8.8:443 fails, a connection to the first address on 22,
+80, 443 and 2375 fails, and a `POST` with a body for `probe.ccodolo.invalid` (the name of the proxy's watchdog), by name
+and so through DNS, gets a 403 with `X-Ccodolo-Denied`. The public targets come from the launch (`CCODOLO_NET_PROOF_TARGETS`, from `netproof.PublicTargets`), which leaves out every IP address of `tcp`, because the holder puts those on `lo` and a connection to one would work from inside. The variable's presence turns the proof on, a value that is not an
+address fails it, and it runs in `ccodolo-startup`, before `session.sh` and so before the agent exists, in the first
+process of the container, which replaces itself with the command only when the proof has passed. The host's read back
+and the container's proof are separate on purpose: a failed connection alone proves little, because an address may just
+be down.
+
+**Other containers.** `docker.Lookup` and image builds stay on the open network, and the user docs say so (a test
+checks that `lookupArgs` is unchanged). Nothing restarts the proxy if it stops, and nothing moves the agent to another
+network: the session goes on with no web access. The dashboard has no way to show a stopped proxy yet. Task 14 reworks
+the dashboard for `[network]`, and adds it.
 
 iron-proxy waits 30 seconds for response headers by default. A slow model reply
 can take longer, so ccodolo raises `upstream_response_header_timeout`. Ten minutes
@@ -370,7 +420,7 @@ variables above: the user's value wins, with a warning that does not repeat it.
 The project image gets the certificate through one block of `embedded/Dockerfile.tmpl`, which is there
 only when a launch asks (`docker.RenderDockerfileWithHelperAndCA`): it runs as root, copies the staged
 file, and runs `update-ca-certificates`. The staged file is hashed into the image tag, so a new CA gives
-a new image. Nothing calls it yet. That is task 11.
+a new image. `buildProjectImage` calls it when `[network]` is on: it makes the CA, stages only the certificate and wipes the key at once, and `docker.BuildWithHelperAndCA` hashes the certificate into the tag. The launch reads the CA again for the key, and sends it to the proxy with `proxywire.EncodeLoad`, which takes the key as bytes so that they can be cleared. A CA that was renewed between the build and the launch gives an agent that distrusts the proxy, which fails closed.
 
 ### Why iron-proxy Is Not Enough on Its Own
 
@@ -760,14 +810,37 @@ every address cannot share a `tcp` port. The log has the host, port, bytes each 
 Tested with real sockets on loopback (Linux binds `127.0.1.1` and `127.0.1.2` with no right): two entries on
 one port reach two different receivers, through the real forwarder and the real proxy, by name and by IP address.
 Not tested, because they need a container: adding a listed IP address to the loopback interface (`NET_ADMIN`), the
-holder container, and no route to an unlisted address. Tasks 11 and 12 do those. The spike's Python forwarder had
+holder container, and no route to an unlisted address. Task 11 built them, and they are checked by `scripts/verify.sh container`, which no one has run.
+Task 12 does the same for Apple's runtime. The spike's Python forwarder had
 worked on Docker 29.10 for Linux and not on Apple's runtime.
+
+**The holder (task 11).** It is a container from the proxy image, started with `--entrypoint /ccodolo-agent` on the inside network at the third address, with
+the proxy as its `--dns`, `--sysctl net.ipv4.ip_unprivileged_port_start=0` (an entry can be on a port below 1024) and the usual hardening. It runs
+`forward --proxy <inside>:7001 --lifeline 127.0.0.1:7000 --wait 30s <bind>=<n>...`. The container that adds the addresses is
+`run --rm --network container:<holder> --user 0:0 --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only --entrypoint /ccodolo-agent <image> addr <ip>...`.
+`ccodolo-agent addr` adds each address as a /32 to `lo` with netlink, because the image has no shell. It refuses a loopback, link local, multicast, unspecified or
+broadcast address, and anything not written in full, before it touches anything. `forward` waits for the addresses to be on the interface, binds every listener,
+and only then opens its lifeline, on the holder's loopback, which the agent shares. The agent's `hold` waits for that address, so the agent starts only when the forwarder is
+listening, and a forwarder that fails to bind ends the holder. The holder stops when the agent's lifeline closes. The names are `ccodolosc-hold-<id>` and
+`ccodolosc-addr-<id>`. Neither contains `ccodolo-`, so the dashboard, `--exec` and the event watcher find the agent and not these. If the holder stops, the agent has no network.
+
 
 ### The Container Runtime's Socket
 
 An agent that can use the Docker socket can start a container with no limits. With `[network]`
 on, mounting it stops the launch unless `allow_runtime_socket = true`. Then every launch warns
-that the limits can be got round.
+that the limits can be got round: "The container runtime's socket is mounted. The agent can get round every network limit."
+
+The key only permits a volume that the user already set. ccodolo never adds one. `docker.CheckMounts` checks the working directory and each
+volume's host path, with `~` expanded and every symbolic link resolved, so a link, a directory that holds the socket and a renamed
+container path make no difference: the source is what counts. A source is refused when it is, or contains, one of the known places (each with
+its documentation URL in `internal/docker/runtimesocket.go`): Docker Engine, rootless Docker, Docker Desktop for Mac and Linux, OrbStack, Colima, Rancher Desktop, Podman,
+containerd, the Windows named pipes, `DOCKER_HOST`, and the endpoint of the current Docker context (`docker context show`, then `docker context inspect`).
+OrbStack's own path is the one that its documentation does not state: it is in the list for the name its context uses, and the context endpoint is the check on a machine that has it.
+If the context cannot be read, the check fails closed for what it can see: a source that is a socket, or a directory with a file ending in `.sock`, is refused. A socket under a name that is
+not in the list, with the context read, is not found, and the user docs say so.
+
+The check also keeps task 06's rule: a volume that overlaps the project's `sidecar/` directory is refused.
 
 ### Bad Site Lists
 

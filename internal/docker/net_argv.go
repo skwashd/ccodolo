@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -96,6 +97,15 @@ func outsideNetworkName(id string) string { return SidecarName(RoleNetwork, id) 
 
 // insideNetworkCreateArgs makes the agent's network: internal, with the
 // host off it (gateway mode isolated for IPv4, and for IPv6 as well), and a
+// subnet that ccodolo chose, and IPv6 off. `--ipv6` is a boolean flag that "enables or
+// disables IPv6 address assignment" (https://docs.docker.com/reference/cli/docker/network/create/),
+// and the form `--ipv6=false` is given so that a server whose default is on does
+// not put an IPv6 subnet on the network. The documentation says only that IPv4 is on
+// by default and IPv6 is turned on with the flag
+// (https://docs.docker.com/engine/network/#ip-address-and-hostname), so the version
+// from which a server can default to on is not known, and the read back checks it.
+// gateway_mode_ipv6 is kept as it is: it has no effect with IPv6 off, and it is the
+// isolation of the network if a server turns IPv6 on anyway.
 // subnet that ccodolo chose. The labels are the ones that the stale network
 // cleanup looks for.
 func insideNetworkCreateArgs(id string, subnet netip.Prefix) []string {
@@ -104,6 +114,7 @@ func insideNetworkCreateArgs(id string, subnet netip.Prefix) []string {
 		"--subnet", subnet.String(),
 		"-o", optGatewayModeIPv4 + "=" + gatewayIsolated,
 		"-o", optGatewayModeIPv6 + "=" + gatewayIsolated,
+		"--ipv6=false",
 	}
 	args = append(args, sidecarLabels(RoleNetwork, id)...)
 	return append(args, insideNetworkName(id))
@@ -182,32 +193,54 @@ func parseNetworkDetails(out []byte) ([]netDetail, error) {
 	return details, nil
 }
 
-// checkIsolated is the read back of the agent's network. The launch asked for
-// an internal bridge network with the host left off it and the subnet that it
-// chose. What it got is checked field by field, and anything else stops the
-// launch with the field named: nothing is carried on with, because a network
-// that is only internal still gives the host an address that the agent can
-// reach.
+// describe says what was read, field by field, for a message: one failed run on a
+// real server then tells a person exactly what Docker made and what to change.
+func (d netDetail) describe() string {
+	members := make([]string, 0, len(d.Members))
+	for name, a := range d.Members {
+		members = append(members, name+"="+a.String())
+	}
+	slices.Sort(members)
+	return fmt.Sprintf("driver %q, internal %v, EnableIPv6 %v, subnets %v, options %v, containers %v",
+		d.Driver, d.Internal, d.EnableIPv6, d.Subnets, d.Options, members)
+}
+
+// checkIsolated is the read back of the agent's network. The launch asked for an
+// internal bridge network with the host left off it (gateway_mode_ipv4 and
+// gateway_mode_ipv6 isolated), IPv6 off, and the one IPv4 subnet that it chose.
+// What it got is checked field by field, and anything else stops the launch,
+// naming the field, what was read and what was wanted: nothing is carried on with,
+// because a network that is only internal still gives the host an address that the
+// agent can reach.
 //
-// IPv6 is the one place that reads two ways. The mode is required to be isolated
-// when the network has IPv6 on. A network with IPv6 off has no IPv6 address for
-// the host to be on, and the server may not echo an option that has no effect, so
-// the option is not required there.
+// Two readings are the ones a real server may disagree with. The server may not echo
+// gateway_mode_ipv6 when IPv6 is off, because the option has no effect there, so it
+// is only checked when it is present. And a server may turn IPv6 on for a new
+// bridge network whatever was asked: that stops the launch, because the network
+// would have an IPv6 subnet and a host address on it that this code does not
+// check. The whole of what was read is in the message either way.
 func (d netDetail) checkIsolated(name string, want netip.Prefix) error {
 	bad := func(format string, args ...any) error {
-		return fmt.Errorf("the network %s is not what ccodolo asked Docker for, so the agent will not start: %s", name, fmt.Sprintf(format, args...))
+		return fmt.Errorf("the network %s is not what ccodolo asked Docker for, so the agent will not start. "+
+			"Asked for: driver bridge, internal, %s=isolated, %s=isolated, IPv6 off (--ipv6=false), the one subnet %s. "+
+			"Docker made: %s. The difference: %s",
+			name, optGatewayModeIPv4, optGatewayModeIPv6, want, d.describe(), fmt.Sprintf(format, args...))
 	}
 	switch {
 	case d.Driver != "bridge":
-		return bad("its driver is %q, not bridge", d.Driver)
+		return bad("the driver is %q, and it must be bridge", d.Driver)
 	case !d.Internal:
-		return bad("it is not internal, so it has a route out")
+		return bad("Internal is false, so the network has a route out")
 	case d.Options[optGatewayModeIPv4] != gatewayIsolated:
-		return bad("gateway_mode_ipv4 is %q, not isolated, so the host has an address on it that the agent could reach", d.Options[optGatewayModeIPv4])
-	case d.EnableIPv6 && d.Options[optGatewayModeIPv6] != gatewayIsolated:
-		return bad("it has IPv6 and gateway_mode_ipv6 is %q, not isolated", d.Options[optGatewayModeIPv6])
-	case len(d.Subnets) != 1 || d.Subnets[0] != want:
-		return bad("its subnets are %v, and ccodolo asked for %s", d.Subnets, want)
+		return bad("%s is %q and it must be isolated, or the host has an address on the network that the agent could reach", optGatewayModeIPv4, d.Options[optGatewayModeIPv4])
+	case d.EnableIPv6:
+		return bad("EnableIPv6 is true although --ipv6=false was given. This server turns IPv6 on for new networks whatever is asked, and the launch does not run on it")
+	}
+	if v, ok := d.Options[optGatewayModeIPv6]; ok && v != gatewayIsolated {
+		return bad("%s is %q and it must be isolated", optGatewayModeIPv6, v)
+	}
+	if len(d.Subnets) != 1 || d.Subnets[0] != want {
+		return bad("the subnets are %v, and it must be the one %s", d.Subnets, want)
 	}
 	return nil
 }
@@ -218,7 +251,7 @@ func (d netDetail) checkIsolated(name string, want netip.Prefix) error {
 func (d netDetail) checkNoneAtFirst(first netip.Addr) error {
 	for name, a := range d.Members {
 		if a == first {
-			return fmt.Errorf("the container %s has %s, the first address of the agent's network, which ccodolo keeps for the proof that the host is out of reach", name, first)
+			return fmt.Errorf("the container %s has %s, the first address of the agent's network, which ccodolo keeps for the proof that the host is out of reach. Docker made: %s", name, first, d.describe())
 		}
 	}
 	return nil

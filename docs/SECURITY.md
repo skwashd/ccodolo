@@ -39,7 +39,7 @@ does not keep anything in the container away from the agent.
   your CI service: see [What the Agent Can Leave Behind](git-safety.md).
 - **Against a container escape.** The boundary is the container runtime's.
   [Container Hardening](#container-hardening) lists what ccodolo adds.
-- **The network.** The container can reach anything your host can. `[git]` limits
+- **The network, unless `[network]` is on.** The container can reach anything your host can. `[git]` limits
   what your key can do, and not where the agent can connect: with `[network]` off,
   a key that someone gives the agent, or an SSH config that skips the gateway,
   still works, and the launch says so. The agent can also sign any commit that
@@ -47,6 +47,42 @@ does not keep anything in the container away from the agent.
   commit.
 - **Against the agent ignoring its limits.** `mcp`, `plugins` and
   `account_connectors` shape what the agent loads. They are not a wall.
+
+## What `[network]` Protects
+
+`[network]` is experimental and works on Docker only. No one has run a launch against a real Docker server, so
+everything below is what the design and the tests say, and not what has been seen. [Network
+Controls](network.md#what-was-tested) lists what was tested.
+
+What it protects, when the launch works:
+
+- **Where the agent connects.** The agent's container is on an internal Docker network that has the host off it
+  (`gateway_mode_ipv4` and `gateway_mode_ipv6` both `isolated`, which needs Docker 28.0). Its only routes are the proxy
+  sidecar, the git gateway if `[git]` is on, and the holder if a `tcp` entry is. The proxy refuses a host that no rule
+  names, with `unknown = "deny"`.
+- **It checks itself.** The launch reads the network back from Docker and stops if it is not internal and isolated.
+  `ccodolo-agent hold` then proves it from inside before any agent code runs: a direct connection to a public address
+  fails, a connection to the network's first address fails, and a request through DNS and the proxy gets the decision
+  service's refusal. If any one is wrong the container ends. No step falls back to the open network.
+- **The CA's key.** It goes to the proxy on standard input and is wiped. No container has `sidecar/ca/` as a mount, and
+  the agent gets the certificate only.
+- **The agent never holds `NET_ADMIN`.** A container that has it runs once, to add the listed IP addresses, and exits.
+
+What it does not protect:
+
+- **The connector lookup and image builds are on the open network.** The agent is not running in either, but a build
+  step that you wrote can reach anything the builder can.
+- **A runtime socket.** A volume that mounts the Docker socket gives the agent a container with no limits. `[network]`
+  refuses one that it knows, unless `allow_runtime_socket = true`, and a socket under a name it does not know is not found.
+- **A `tcp` entry is not inspected.** Only the listed host and port can be reached, and nothing sent there is read.
+- **A host in `allow` can receive anything.** The limit is where, not what.
+- **Apple's runtime.** A launch there stops. There is no route lock yet.
+- **Credentials.** `[network.credentials]` stops the launch, so nothing swaps a placeholder for a real value. A token in
+  `passthrough_vars` is the real one, and a session that signed in through a browser holds a token that the proxy cannot
+  pin to a host.
+- **The proxy can stop.** The session then goes on with no web access. Nothing restarts it.
+- **Docker itself.** An older server, or one that does not make the network that it was asked for, is caught by the
+  version check, the read back and the proof. A flaw in the isolation of a Docker server is not.
 
 ## Container Hardening
 
@@ -177,12 +213,18 @@ security bug, not a style issue.
   environment or error. The token goes to the gateway the same way, and to the
   agent as a bare `-e NAME` with the value in the environment of the runtime CLI,
   as `[secrets]` do. A test records every runtime call and looks for both.
+- **The CA key and the proxy's settings travel on standard input.** The key goes to the proxy on the standard input of
+  `exec -i <proxy> ccodolo-proxy load`, in a document built from byte slices that are cleared afterwards, and is in no
+  argument, file, environment or error. A test records every runtime call and looks for it.
 - **A session never starts without its sidecar.** A failure after the session
   network exists, and Ctrl+C, stop the gateway and remove the network. The sidecar
   also stops when the agent container's connection to it closes. The agent never
   falls back to a direct SSH connection. The sidecar's directory,
   `~/.ccodolo/projects/<project>/sidecar/`, is never mounted into the agent: the
   launch refuses a volume that contains it, is inside it, or links to it.
+  The same holds with `[network]`: a failure after the first of its two networks exists, and Ctrl+C, remove the proxy, the
+  gateway, the holder and both networks, and the agent never falls back to the open network. A launch whose agent
+  cannot prove its network ends the container before the agent starts.
 - **A secret cannot steer the runtime CLI.** Names that change how `docker`
   or `container` runs are refused: see
   [Secrets](secrets.md#some-names-are-not-allowed).

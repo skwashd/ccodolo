@@ -17,28 +17,6 @@ deny = ["gist.github.com"]
 	netProjectOff = projectClaude + "\n[network]\nenabled = false\n"
 )
 
-// A launch with [network] on stops before the image build, the session
-// listing and the run, and says it is not ready.
-func TestLaunchWithNetworkStopsBeforeBuild(t *testing.T) {
-	for name, tc := range map[string]struct{ global, project string }{
-		"project section":      {"", projectClaude + "\n" + netGlobal},
-		"global section":       {netGlobal, projectClaude},
-		"global and a project": {netGlobal, projectClaude + "\n[network]\nallow = [\"api.example.com:8443\"]\n"},
-		"unknown allow":        {"", projectClaude + "\n[network]\nunknown = \"allow\"\n"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rec, _ := setupLaunch(t, tc.global, tc.project)
-			err := runRoot(rootCmd, nil)
-			if err == nil || !strings.Contains(err.Error(), "[network] is not ready in this version of ccodolo") {
-				t.Fatalf("error = %v", err)
-			}
-			if len(rec.calls) != 0 || rec.listed != 0 {
-				t.Errorf("calls = %v, sessions listed = %d: the stop must come before the build", rec.calls, rec.listed)
-			}
-		})
-	}
-}
-
 // --build-only and --exec start nothing that [network] changes, so they work.
 func TestBuildOnlyAndExecIgnoreNetwork(t *testing.T) {
 	for mode, want := range map[string]string{"build-only": "build", "exec": "exec"} {

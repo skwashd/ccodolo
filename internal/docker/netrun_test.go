@@ -98,8 +98,8 @@ func TestAgentArgvGolden(t *testing.T) {
 
 	t.Run("network alone", func(t *testing.T) {
 		s := netOnly(t, netSpec(t, nil))
-		want := goldenHead + goldenTail + " --network ccodolosc-net-a1b2c3d4-in --dns 172.25.125.2" + goldenMounts +
-			" -e CCODOLO_LIFELINE=172.25.125.2:7000 -e CCODOLO_NET_PROOF=172.25.125.1 -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" +
+		want := goldenHead + goldenTail + " --network ccodolosc-net-a1b2c3d4-in --ip 172.25.125.5 --dns 172.25.125.2" + goldenMounts +
+			" -e CCODOLO_LIFELINE=172.25.125.2:7000 -e CCODOLO_NET_PROOF=172.25.125.1 -e CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443 9.9.9.9:443 -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" +
 			" -e TERM=xterm-256color img"
 		// Ports are in the config, and the agent publishes none of them.
 		got := agentArgv(t, cfgWithPorts, add(s.RunExtras(testToken)))
@@ -114,8 +114,8 @@ func TestAgentArgvGolden(t *testing.T) {
 	t.Run("both sections", func(t *testing.T) {
 		s := netOnly(t, withGit(t, netSpec(t, nil)))
 		gw := s.GatewayInside
-		want := goldenHead + goldenTail + " --network ccodolosc-net-a1b2c3d4-in --dns 172.25.125.2" + goldenMounts +
-			" -e CCODOLO_LIFELINE=172.25.125.2:7000 " + gw + ":7000 -e CCODOLO_NET_PROOF=172.25.125.1" +
+		want := goldenHead + goldenTail + " --network ccodolosc-net-a1b2c3d4-in --ip 172.25.125.5 --dns 172.25.125.2" + goldenMounts +
+			" -e CCODOLO_LIFELINE=172.25.125.2:7000 " + gw + ":7000 -e CCODOLO_NET_PROOF=172.25.125.1 -e CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443 9.9.9.9:443" +
 			" -e CCODOLO_GIT_GATEWAY=" + gw + ":2222 -e CCODOLO_GIT_HOST=ssh-ed25519 AAAAgatewayhostkey" +
 			" -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt -e CCODOLO_GIT_SESSION -e TERM=xterm-256color img"
 		if got := agentArgv(t, cfgWithPorts, add(s.RunExtras(testToken))); got != want {
@@ -126,7 +126,7 @@ func TestAgentArgvGolden(t *testing.T) {
 	t.Run("network with a tcp entry", func(t *testing.T) {
 		s := netOnly(t, withHolder(t, netSpec(t, nil)))
 		want := goldenHead + goldenTail + " --network container:ccodolosc-hold-a1b2c3d4" + goldenMounts +
-			" -e CCODOLO_LIFELINE=172.25.125.2:7000 127.0.0.1:7000 -e CCODOLO_NET_PROOF=172.25.125.1" +
+			" -e CCODOLO_LIFELINE=172.25.125.2:7000 127.0.0.1:7000 -e CCODOLO_NET_PROOF=172.25.125.1 -e CCODOLO_NET_PROOF_TARGETS=1.1.1.1:443 8.8.8.8:443 9.9.9.9:443" +
 			" -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt -e TERM=xterm-256color img"
 		got := agentArgv(t, cfgWithPorts, add(s.RunExtras(testToken)))
 		if got != want {

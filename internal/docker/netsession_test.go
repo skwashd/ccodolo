@@ -66,8 +66,8 @@ func TestStartNetworkOrderAndArgv(t *testing.T) {
 		kinds[i] = f.kind(c.Args)
 	}
 	want := []string{
-		"version", "network ls", "network inspect",
-		"network create", "network create", "network inspect",
+		"version", "network create", "network ls", "network inspect", "network inspect",
+		"network create", "network inspect",
 		"run ccodolosc-proxy-a1b2c3d4", "network connect", "container inspect", "container inspect",
 		"exec", "network inspect",
 	}
@@ -79,11 +79,11 @@ func TestStartNetworkOrderAndArgv(t *testing.T) {
 	if argv[0] != "version --format {{.Server.Version}}" {
 		t.Errorf("version call = %q", argv[0])
 	}
-	if got := argv[3]; got != "network create --label ccodolo.role=network --label ccodolo.session=a1b2c3d4 ccodolosc-net-a1b2c3d4" {
+	if got := argv[1]; got != "network create --label ccodolo.role=network --label ccodolo.session=a1b2c3d4 ccodolosc-net-a1b2c3d4" {
 		t.Errorf("outside network = %q", got)
 	}
-	if got := argv[4]; got != "network create --internal --subnet "+testSubnet+
-		" -o com.docker.network.bridge.gateway_mode_ipv4=isolated -o com.docker.network.bridge.gateway_mode_ipv6=isolated"+
+	if got := argv[5]; got != "network create --internal --subnet "+testSubnet+
+		" -o com.docker.network.bridge.gateway_mode_ipv4=isolated -o com.docker.network.bridge.gateway_mode_ipv6=isolated --ipv6=false"+
 		" --label ccodolo.role=network --label ccodolo.session=a1b2c3d4 ccodolosc-net-a1b2c3d4-in" {
 		t.Errorf("inside network = %q", got)
 	}
@@ -98,13 +98,13 @@ func TestStartNetworkOrderAndArgv(t *testing.T) {
 		"--mount", "type=bind,source=/home/u/.ccodolo/projects/p/sidecar/logs,target=/var/log/ccodolo",
 		"docker.io/skwashd/ccodolo-proxy:v1", "-log-dir", "/var/log/ccodolo",
 	}
-	if !reflect.DeepEqual(f.call(6), wantProxy) {
-		t.Errorf("proxy argv:\n got %v\nwant %v", f.call(6), wantProxy)
+	if !reflect.DeepEqual(f.call(7), wantProxy) {
+		t.Errorf("proxy argv:\n got %v\nwant %v", f.call(7), wantProxy)
 	}
-	if got := f.call(7); !reflect.DeepEqual(got, []string{"network", "connect", "--ip", "172.25.125.2", "ccodolosc-net-a1b2c3d4-in", "ccodolosc-proxy-a1b2c3d4"}) {
+	if got := f.call(8); !reflect.DeepEqual(got, []string{"network", "connect", "--ip", "172.25.125.2", "ccodolosc-net-a1b2c3d4-in", "ccodolosc-proxy-a1b2c3d4"}) {
 		t.Errorf("connect = %v", got)
 	}
-	if got := f.call(10); !reflect.DeepEqual(got, []string{"exec", "-i", "ccodolosc-proxy-a1b2c3d4", "/usr/local/bin/ccodolo-proxy", "load"}) {
+	if got := f.call(11); !reflect.DeepEqual(got, []string{"exec", "-i", "ccodolosc-proxy-a1b2c3d4", "/usr/local/bin/ccodolo-proxy", "load"}) {
 		t.Errorf("load = %v", got)
 	}
 
@@ -218,13 +218,13 @@ func TestTheNetworkIsReadBack(t *testing.T) {
 		alter func(n *fakeNet)
 		want  string
 	}{
-		"not internal":                  {func(n *fakeNet) { n.internal = false }, "not internal"},
-		"internal but not isolated":     {func(n *fakeNet) { delete(n.opts, optGatewayModeIPv4) }, "not isolated"},
-		"another gateway mode":          {func(n *fakeNet) { n.opts[optGatewayModeIPv4] = "nat" }, "not isolated"},
-		"IPv6 on and not isolated":      {func(n *fakeNet) { n.ipv6 = true; delete(n.opts, optGatewayModeIPv6) }, "gateway_mode_ipv6"},
-		"another driver":                {func(n *fakeNet) { n.driver = "overlay" }, "not bridge"},
-		"another subnet":                {func(n *fakeNet) { n.subnet = "10.9.9.0/24" }, "subnets are"},
-		"only a plain internal network": {func(n *fakeNet) { n.opts = map[string]string{} }, "not isolated"},
+		"not internal":                  {func(n *fakeNet) { n.internal = false }, "Internal is false"},
+		"internal but not isolated":     {func(n *fakeNet) { delete(n.opts, optGatewayModeIPv4) }, "must be isolated"},
+		"another gateway mode":          {func(n *fakeNet) { n.opts[optGatewayModeIPv4] = "nat" }, "must be isolated"},
+		"IPv6 on and not isolated":      {func(n *fakeNet) { n.ipv6 = true; delete(n.opts, optGatewayModeIPv6) }, "EnableIPv6 is true"},
+		"another driver":                {func(n *fakeNet) { n.driver = "overlay" }, "must be bridge"},
+		"another subnet":                {func(n *fakeNet) { n.subnet = "10.9.9.0/24" }, "must be the one"},
+		"only a plain internal network": {func(n *fakeNet) { n.opts = map[string]string{} }, "must be isolated"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeDocker()
@@ -510,5 +510,232 @@ func TestStaleNetworksIncludeTheInsideNetwork(t *testing.T) {
 	got := staleNetworks(nets, cleanupNow, StaleNetworkAge)
 	if want := []string{"ccodolosc-net-aaaa0001", "ccodolosc-net-aaaa0001-in"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("stale = %v, want %v", got, want)
+	}
+}
+
+// --- the findings of the review: a fake that is as strict as Docker ---
+
+// A network made with no subnet takes one from Docker's default pools
+// (https://docs.docker.com/engine/network/#subnet-allocation), which can be the
+// one that was chosen for the agent. With the other pools full, the outside
+// network is 172.25.0.0/16, and the agent's /24 must not be inside it.
+func TestTheAgentsSubnetIsChosenAfterTheOutsideNetworkExists(t *testing.T) {
+	f := newFakeDocker()
+	f.others = []string{"172.17.0.0/16", "172.18.0.0/16", "172.19.0.0/16", "172.20.0.0/14", "172.24.0.0/16"}
+	s, err := f.backend().StartNetwork(context.Background(), netSpec(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := netip.MustParsePrefix(f.networks[s.Outside].subnet)
+	if out.String() != "172.25.0.0/16" {
+		t.Fatalf("the fake gave the outside network %s", out)
+	}
+	if out.Overlaps(s.Subnet) {
+		t.Errorf("the agent's subnet %s is inside the outside network %s", s.Subnet, out)
+	}
+	// The outside network was made before the subnets were listed.
+	kinds := []string{}
+	for _, c := range f.calls {
+		kinds = append(kinds, f.kind(c.Args))
+	}
+	if !slices.Equal(kinds[:3], []string{"version", "network create", "network ls"}) {
+		t.Errorf("calls start %v", kinds[:3])
+	}
+}
+
+// Another launch can take the chosen subnet in between: Docker refuses it, and the
+// choice is made again, a bounded number of times.
+func TestARefusedSubnetIsChosenAgain(t *testing.T) {
+	f := newFakeDocker()
+	f.raceOnce = true
+	s, err := f.backend().StartNetwork(context.Background(), netSpec(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	creates := 0
+	for _, c := range f.calls {
+		if f.kind(c.Args) == "network create" && slices.Contains(c.Args, "--internal") {
+			creates++
+		}
+	}
+	if creates != 2 || s.Subnet.String() == testSubnet {
+		t.Errorf("creates = %d, subnet = %s", creates, s.Subnet)
+	}
+
+	g := newFakeDocker()
+	g.raceAlways = true
+	_, err = g.backend().StartNetwork(context.Background(), netSpec(t, nil))
+	if err == nil || !strings.Contains(err.Error(), "Pool overlaps") {
+		t.Fatalf("err = %v", err)
+	}
+	creates = 0
+	for _, c := range g.calls {
+		if slices.Contains(c.Args, "--internal") {
+			creates++
+		}
+	}
+	if creates != subnetAttempts {
+		t.Errorf("tried %d times, want %d", creates, subnetAttempts)
+	}
+	if left := g.left(); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	// An error that is not an overlap is not tried again.
+	h := newFakeDocker()
+	h.failFrom = 6 // the creation of the agent's network
+	if _, err := h.backend().StartNetwork(context.Background(), netSpec(t, nil)); err == nil {
+		t.Fatal("no error")
+	}
+	creates = 0
+	for _, c := range h.calls {
+		if slices.Contains(c.Args, "--internal") {
+			creates++
+		}
+	}
+	if creates != 1 {
+		t.Errorf("a failure that is not an overlap was tried %d times", creates)
+	}
+}
+
+// With a gateway, a holder and the proxy together, each has the address that
+// ccodolo gave it, and the agent is given one too.
+func TestEveryContainerOnTheInsideNetworkHasAFixedAddress(t *testing.T) {
+	f := newFakeDocker()
+	s, err := f.backend().StartNetwork(context.Background(), withGit(t, withHolder(t, netSpec(t, nil))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := f.networks[s.Inside].members
+	want := map[string]string{
+		"ccodolosc-proxy-a1b2c3d4": "172.25.125.2", "ccodolosc-hold-a1b2c3d4": "172.25.125.3", "ccodolosc-git-a1b2c3d4": "172.25.125.4",
+	}
+	for name, ip := range want {
+		if in[name] != ip {
+			t.Errorf("%s has %q, want %s", name, in[name], ip)
+		}
+	}
+	// And without a holder the agent has its own, which the extras carry.
+	g := newFakeDocker()
+	s2, err := g.backend().StartNetwork(context.Background(), withGit(t, netSpec(t, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x := s2.RunExtras(testToken); x.IP != "172.25.125.5" {
+		t.Errorf("agent ip = %q", x.IP)
+	}
+	for _, c := range g.calls {
+		if f.kind(c.Args) == "network connect" && !slices.Contains(c.Args, "--ip") {
+			t.Errorf("a connect with no fixed address: %v", c.Args)
+		}
+	}
+}
+
+// A listed tcp address that is also a public target of the proof is left out of
+// the targets.
+func TestProofTargetsAvoidTheListedAddresses(t *testing.T) {
+	f := newFakeDocker()
+	spec := netSpec(t, nil)
+	spec.TCPIPs = []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("8.8.8.8")}
+	s, err := f.backend().StartNetwork(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.ProofTargets) < 2 || slices.Contains(s.ProofTargets, "1.1.1.1:443") || slices.Contains(s.ProofTargets, "8.8.8.8:443") {
+		t.Errorf("targets = %v", s.ProofTargets)
+	}
+	env := strings.Join(s.RunExtras(testToken).Env, "\n")
+	if !strings.Contains(env, "CCODOLO_NET_PROOF_TARGETS="+strings.Join(s.ProofTargets, " ")) {
+		t.Errorf("env = %s", env)
+	}
+}
+
+// `docker network inspect a b` exits non zero when one of them is gone, and
+// another launch can end between the listing and the reading.
+func TestANetworkThatVanishesWhileSubnetsAreListedIsSkipped(t *testing.T) {
+	f := newFakeDocker()
+	f.networks["ccodolosc-net-ffff0000"] = &fakeNet{name: "ccodolosc-net-ffff0000", driver: "bridge", subnet: "172.18.0.0/16", members: map[string]string{}, opts: map[string]string{}}
+	f.dropAfterLs = "ccodolosc-net-ffff0000"
+	if _, err := f.backend().StartNetwork(context.Background(), netSpec(t, nil)); err != nil {
+		t.Fatalf("a vanished network stopped the launch: %v", err)
+	}
+	// An error that is not "gone" is not swallowed.
+	g := newFakeDocker()
+	g.inspectErr = "Error response from daemon: permission denied"
+	_, err := g.backend().StartNetwork(context.Background(), netSpec(t, nil))
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("err = %v", err)
+	}
+	if left := g.left(); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+// A server that turns IPv6 on for new bridge networks gets --ipv6=false and the
+// launch goes on. One that turns it on whatever is asked stops the launch, with
+// what was read.
+func TestIPv6OnTheAgentsNetwork(t *testing.T) {
+	f := newFakeDocker()
+	f.ipv6 = "default"
+	if _, err := f.backend().StartNetwork(context.Background(), netSpec(t, nil)); err != nil {
+		t.Fatalf("a server that defaults IPv6 on: %v", err)
+	}
+	if !slices.Contains(f.call(5), "--ipv6=false") {
+		t.Errorf("the inside network was made with %v", f.call(5))
+	}
+	// Without the flag, the same server gives the network an IPv6 subnet, which the read back refuses.
+	d := netDetail{Driver: "bridge", Internal: true, EnableIPv6: true,
+		Options: map[string]string{optGatewayModeIPv4: "isolated", optGatewayModeIPv6: "isolated"},
+		Subnets: []netip.Prefix{netip.MustParsePrefix(testSubnet), netip.MustParsePrefix("fd00:1::/64")}}
+	if err := d.checkIsolated("n", netip.MustParsePrefix(testSubnet)); err == nil || !strings.Contains(err.Error(), "EnableIPv6 is true") {
+		t.Errorf("err = %v", err)
+	}
+
+	g := newFakeDocker()
+	g.ipv6 = "always"
+	_, err := g.backend().StartNetwork(context.Background(), netSpec(t, nil))
+	if err == nil || !strings.Contains(err.Error(), "EnableIPv6 is true although --ipv6=false was given") || !strings.Contains(err.Error(), "Docker made:") {
+		t.Fatalf("err = %v", err)
+	}
+	if left := g.left(); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+// A person who reads the failure on a real server needs what was read and what was
+// expected, in one message.
+func TestReadBackMessagesNameWhatWasReadAndWhatWasWanted(t *testing.T) {
+	f := newFakeDocker()
+	f.alter = func(n *fakeNet) { delete(n.opts, optGatewayModeIPv4) }
+	_, err := f.backend().StartNetwork(context.Background(), netSpec(t, nil))
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, w := range []string{"Asked for: driver bridge, internal, com.docker.network.bridge.gateway_mode_ipv4=isolated", "--ipv6=false",
+		"Docker made: driver \"bridge\", internal true, EnableIPv6 false", "options map[", "The difference:"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("message lacks %q:\n%v", w, err)
+		}
+	}
+	g := newFakeDocker()
+	g.putAtFirst = true
+	_, err = g.backend().StartNetwork(context.Background(), netSpec(t, nil))
+	if err == nil || !strings.Contains(err.Error(), "intruder") || !strings.Contains(err.Error(), "Docker made:") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// The fake is as strict as Docker about it: a subnet inside a pool that Docker
+// already gave to another network is refused, which is what the old order of
+// steps (choose, then make the outside network) ran into.
+func TestTheFakeRefusesASubnetInsideAnAllocatedPool(t *testing.T) {
+	f := newFakeDocker()
+	f.others = []string{"172.17.0.0/16", "172.18.0.0/16", "172.19.0.0/16", "172.20.0.0/14", "172.24.0.0/16"}
+	ctx := context.Background()
+	if _, err := f.run(ctx, Invocation{Args: networkCreateArgs(RuntimeDocker, "a1b2c3d4")}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.run(ctx, Invocation{Args: insideNetworkCreateArgs("a1b2c3d4", netip.MustParsePrefix(testSubnet))})
+	if err == nil || !strings.Contains(err.Error(), "Pool overlaps with other one on this address space") {
+		t.Errorf("err = %v", err)
 	}
 }

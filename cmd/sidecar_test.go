@@ -30,7 +30,7 @@ func fakeSidecars(t *testing.T) *sidecarFakes {
 		f.plainBuilds++
 		return "plain", nil
 	}
-	dockerBuildWithHelper = func(_ docker.Runtime, _ *config.Config, _, _ string, _ bool, helper string) (string, error) {
+	dockerBuildWithHelper = func(_ docker.Runtime, _ *config.Config, _, _ string, _ bool, helper, _ string) (string, error) {
 		f.helperBuilds = append(f.helperBuilds, helper)
 		return "with-helper", nil
 	}
@@ -41,7 +41,7 @@ func fakeSidecars(t *testing.T) *sidecarFakes {
 // through, and the cache directory. The development image is present.
 func fakeSidecarRuntime(t *testing.T) *sidecarFakes {
 	t.Helper()
-	f := &sidecarFakes{present: map[string]bool{"ccodolo-git-gateway:dev": true}}
+	f := &sidecarFakes{present: map[string]bool{"ccodolo-git-gateway:dev": true, "ccodolo-proxy:dev": true}}
 	oldE, oldC := sidecarEngine, sidecarCacheDir
 	t.Cleanup(func() { sidecarEngine, sidecarCacheDir = oldE, oldC })
 	dir := t.TempDir()

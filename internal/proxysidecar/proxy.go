@@ -307,33 +307,14 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 	}
 
 	https := proxywire.ExtraHTTPSPorts(&pol)
-	reserved := p.ports.Reserved()
-	for _, port := range https {
-		if slices.Contains(reserved, port) {
-			return nil, fmt.Errorf("allow names port %d, which the proxy uses itself", port)
-		}
+	// The refusals that the host knows too are one function, which the launch calls
+	// before it builds anything.
+	if err := proxywire.CheckLoad(&pol, req.Ports, p.ports.Reserved()); err != nil {
+		return nil, err
 	}
-	seen := map[int]bool{}
-	for _, port := range req.Ports {
-		switch {
-		case port < 1 || port > 65535:
-			return nil, fmt.Errorf("published port %d is not a port", port)
-		case slices.Contains(reserved, port):
-			return nil, fmt.Errorf("published port %d is used by the proxy. Published ports are for traffic in, and grant nothing out", port)
-		case slices.Contains(https, port):
-			return nil, fmt.Errorf("published port %d is also a port in allow", port)
-		case seen[port]:
-			return nil, fmt.Errorf("published port %d is listed twice", port)
-		}
-		seen[port] = true
-	}
-
 	entries := proxywire.TCPEntries(&pol)
 	layout, err := rawtcp.LayoutOf(entries)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkTCPNames(&pol); err != nil {
 		return nil, err
 	}
 
@@ -439,14 +420,7 @@ func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
 // checkTCPNames refuses a name that is in both `tcp` and `allow`. DNS gives
 // the name its loopback address in the agent container, so the web traffic to
 // it would reach the agent's own loopback and not the proxy.
-func checkTCPNames(pol *netpolicy.Policy) error {
-	for _, t := range pol.TCP {
-		if !t.IP && pol.AllowsHost(t.Host) {
-			return fmt.Errorf("%s is in both allow and tcp. The agent's DNS gives it a loopback address for tcp, so its web traffic would never reach the proxy. List it in one", t.Host)
-		}
-	}
-	return nil
-}
+func checkTCPNames(pol *netpolicy.Policy) error { return proxywire.CheckTCPNames(pol) }
 
 // findPrivateHostsParallel is FindPrivateHosts with the lookups side by side,
 // so that the whole takes as long as the slowest and not the sum.

@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -53,8 +54,22 @@ func Build(rt Runtime, cfg *config.Config, project, projectPath string, force bo
 // lifeline at the top of the startup runner. An empty helperPath is Build, and
 // the image and its tag are then exactly what they were before sidecars.
 func BuildWithHelper(rt Runtime, cfg *config.Config, project, projectPath string, force bool, helperPath string) (string, error) {
+	return BuildWithHelperAndCA(rt, cfg, project, projectPath, force, helperPath, "")
+}
+
+// BuildWithHelperAndCA is BuildWithHelper for a launch with [network] on: caCertPath
+// is the host path of the public certificate of the project's CA. It is staged at
+// CAContextPath, hashed into the tag, and added to the image's system store, so a
+// new CA gives a new image. An empty caCertPath is BuildWithHelper. The key is
+// never in the build context.
+func BuildWithHelperAndCA(rt Runtime, cfg *config.Config, project, projectPath string, force bool, helperPath, caCertPath string) (string, error) {
 	render := RenderDockerfile
-	if helperPath != "" {
+	switch {
+	case caCertPath != "" && helperPath == "":
+		return "", errors.New("the proxy's CA needs the helper that comes with the sidecar images")
+	case caCertPath != "":
+		render = RenderDockerfileWithHelperAndCA
+	case helperPath != "":
 		render = RenderDockerfileWithHelper
 	}
 	dockerfile, err := render(cfg)
@@ -71,6 +86,9 @@ func BuildWithHelper(rt Runtime, cfg *config.Config, project, projectPath string
 	}
 	if helperPath != "" {
 		staged = append(staged, stagedFile{RelPath: HelperContextPath, SrcPath: helperPath})
+		if caCertPath != "" {
+			staged = append(staged, stagedFile{RelPath: CAContextPath, SrcPath: caCertPath})
+		}
 		sort.Slice(staged, func(i, j int) bool { return staged[i].RelPath < staged[j].RelPath })
 	}
 

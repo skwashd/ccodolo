@@ -1,0 +1,441 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/skwashd/ccodolo/internal/config"
+	"github.com/skwashd/ccodolo/internal/docker"
+	"github.com/skwashd/ccodolo/internal/extensions"
+	"github.com/skwashd/ccodolo/internal/gitenv"
+	"github.com/skwashd/ccodolo/internal/netca"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
+	"github.com/skwashd/ccodolo/internal/netproof"
+	"github.com/skwashd/ccodolo/internal/proxywire"
+	"github.com/skwashd/ccodolo/internal/rawtcp"
+	"github.com/skwashd/ccodolo/internal/secrets"
+)
+
+// The launch with [network] on Docker. It follows the launch with [git] (see
+// gitlaunch.go): the sidecars come up before anything is written, the agent
+// starts only if they did, and a failure or Ctrl+C on the way removes them.
+//
+//	launchWithNetwork  checks the mounts, builds the session, starts the agent
+//	startNetwork       the policy, the ports, the CA, the git key, the load documents,
+//	                   and docker.Backend.StartNetwork
+//	runWithNetwork     the files, the launch lines, and startAgent
+//	networkLaunchLines what the person is told
+//
+// With [git] on as well, one session holds both: the gateway is on both
+// networks (docker.NetSession).
+
+// netReservedNames are the names that ccodolo sets in the agent container for a
+// session with [network], and that the agent's configuration therefore cannot.
+// CCODOLO_HELD would skip the lifeline, and the proof with it.
+var netReservedNames = []string{gitLifelineVar, gitHeldVar, netproof.EnvVar, netproof.TargetsEnvVar}
+
+// checkNetworkReservedNames stops a launch with [network] on when
+// [environment], passthrough_vars or a secret has a name that ccodolo sets. The
+// certificate variables are not here: the user's value wins for those, with a
+// warning.
+func checkNetworkReservedNames(cfg *config.Config, secretNames []string) error {
+	if !cfg.NetworkEnabled() {
+		return nil
+	}
+	var problems []string
+	for _, name := range slices.Sorted(mapKeys(cfg.Environment)) {
+		if slices.Contains(netReservedNames, name) {
+			problems = append(problems, fmt.Sprintf("[environment] key %q", name))
+		}
+	}
+	for _, name := range cfg.PassthroughVars {
+		if slices.Contains(netReservedNames, name) {
+			problems = append(problems, fmt.Sprintf("passthrough_vars entry %q", name))
+		}
+	}
+	for _, name := range secretNames {
+		if slices.Contains(netReservedNames, name) {
+			problems = append(problems, fmt.Sprintf("secret %q", name))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("ccodolo sets %s itself when [network] is on, so these would clash: %s", strings.Join(netReservedNames, ", "), strings.Join(problems, ", "))
+}
+
+// netLaunch is a launch's session with [network]: the sidecars, and what the
+// launch lines need.
+type netLaunch struct {
+	session *docker.NetSession
+	token   string
+	// git is set when [git] is on too.
+	git     *gitLaunch
+	policy  netpolicy.Policy
+	certEnv []string
+	// warnings are the policy's, the proxy's and the certificate variables'.
+	warnings []string
+}
+
+// netPlan is what the launch works out from the config before it builds or starts
+// anything: the policy, the ports as the agent has them, and the container ports
+// that the proxy publishes.
+type netPlan struct {
+	policy netpolicy.Policy
+	ports  []docker.PortMap
+	// published are the container ports, each once: two entries of `ports` may give
+	// different host ports to one container port, and the proxy listens on that
+	// port once.
+	published []int
+}
+
+// planNetwork builds the policy and the ports, and runs the refusals that the
+// proxy's "load" would make for a reason that is known now (proxywire.CheckLoad,
+// the same function), so that they stop the launch before the build and not
+// after the sidecars are up. A port that the proxy uses names the `ports` entries
+// that have it.
+//
+// Two entries that share a container port (host 3000 and 3001, both to container
+// 3000) are fine: Docker publishes each host port to the proxy's one listener,
+// which passes both to the agent's port. That works without [network] too.
+func planNetwork(cfg *config.Config) (*netPlan, error) {
+	in, err := cfg.NetworkInput()
+	if err != nil {
+		return nil, err
+	}
+	policy, err := netpolicy.Build(in)
+	if err != nil {
+		return nil, fmt.Errorf("[network] %w", err)
+	}
+	p := &netPlan{policy: policy}
+	for _, entry := range cfg.Ports {
+		port, err := config.ParsePort(entry)
+		if err != nil {
+			return nil, err
+		}
+		p.ports = append(p.ports, docker.PortMap{Host: port.Host, Container: port.Container})
+		if !slices.Contains(p.published, port.Container) {
+			p.published = append(p.published, port.Container)
+		}
+	}
+	if err := proxywire.CheckLoad(&p.policy, p.published, proxywire.ReservedPorts()); err != nil {
+		var pe *proxywire.PortError
+		if errors.As(err, &pe) {
+			var names []string
+			for _, entry := range cfg.Ports {
+				if port, perr := config.ParsePort(entry); perr == nil && port.Container == pe.Port {
+					names = append(names, strconv.Quote(entry))
+				}
+			}
+			if len(names) > 0 {
+				return nil, fmt.Errorf("ports entry %s: %w. With [network] on, the proxy sidecar publishes ports for the agent. Change the container port, which is the number after the colon: the host port can stay", strings.Join(names, " and "), err)
+			}
+		}
+		return nil, fmt.Errorf("[network] %w", err)
+	}
+	return p, nil
+}
+
+// checkNetworkLoad is planNetwork for the early checks of a launch.
+func checkNetworkLoad(cfg *config.Config) error {
+	if !cfg.NetworkEnabled() {
+		return nil
+	}
+	_, err := planNetwork(cfg)
+	return err
+}
+
+// certVars returns the NAME=value entries of the certificate variables, sorted,
+// and the warnings for the ones that the user set themselves.
+func certVars(cfg *config.Config) ([]string, []string) {
+	vars, warnings := netca.CertEnv(cfg.Environment)
+	out := make([]string, 0, len(vars))
+	for _, name := range slices.Sorted(mapKeys(vars)) {
+		out = append(out, name+"="+vars[name])
+	}
+	return out, warnings
+}
+
+// startNetwork does the steps before the agent: the policy, the ports, the CA, the
+// git key when [git] is on, the settings of each sidecar, and then the session.
+// When it returns an error nothing it made is left running. The CA key, the git
+// key and both documents are cleared before it returns, on every path.
+func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, project, projectPath string, imgs sidecarSet) (*netLaunch, error) {
+	plan, err := planNetwork(cfg)
+	if err != nil {
+		return nil, err
+	}
+	policy, ports := plan.policy, plan.ports
+	policyJSON, err := policy.Marshal()
+	if err != nil {
+		return nil, fmt.Errorf("making the proxy's policy: %w", err)
+	}
+	entries := proxywire.TCPEntries(&policy)
+	layout, err := rawtcp.LayoutOf(entries)
+	if err != nil {
+		return nil, fmt.Errorf("[network] tcp: %w", err)
+	}
+	var tcpIPs []netip.Addr
+	for _, e := range policy.TCP {
+		if e.IP {
+			if a, err := netip.ParseAddr(e.Host); err == nil {
+				tcpIPs = append(tcpIPs, a)
+			}
+		}
+	}
+	logDir, err := ensureSidecarDirs(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	token, err := newToken()
+	if err != nil {
+		return nil, err
+	}
+	id, err := docker.NewSessionID(gitRandom)
+	if err != nil {
+		return nil, err
+	}
+
+	ca, err := ensureCA(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	defer ca.Wipe()
+
+	spec := docker.NetSessionSpec{
+		ID: id, ProxyImage: imgs.proxy, GatewayImage: imgs.gateway, LogDir: logDir,
+		TCPIPs: tcpIPs, Layout: layout, Ports: ports,
+	}
+	var info gitLaunchInfo
+	var keys gitKeys
+	if cfg.GitEnabled() {
+		doc, k, err := prepareGit(ctx, cfg, token)
+		if err != nil {
+			return nil, err
+		}
+		keys = k
+		defer keys.zero()
+		defer clear(doc)
+		spec.GitDoc = doc
+	}
+	pubPorts := plan.published
+	spec.LoadProxy = func(inside, outside string) ([]byte, error) {
+		return proxywire.EncodeLoad(proxywire.LoadRequest{
+			Project: project, Policy: policyJSON, InsideIP: inside, OutsideIP: outside,
+			Ports: pubPorts, CACert: string(ca.CertPEM),
+		}, ca.KeyPEM)
+	}
+
+	b := gitBackend(rt)
+	// Networks that an earlier launch left behind. A failure here is not worth
+	// stopping for.
+	if _, err := b.CleanStaleNetworks(ctx, gitNow()); err != nil && ctx.Err() == nil {
+		fmt.Fprintln(os.Stderr, "Note:", err)
+	}
+	s, err := b.StartNetwork(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	nl := &netLaunch{session: s, token: token, policy: policy}
+	nl.certEnv, nl.warnings = certVars(cfg)
+	nl.warnings = append(slices.Clone(policy.Warnings), nl.warnings...)
+	nl.warnings = append(nl.warnings, s.ProxyReply.Warnings...)
+	if cfg.GitEnabled() {
+		info = gitLaunchInfo{
+			NetworkOn:   true,
+			AuthKey:     keys.auth.AuthorizedKey(),
+			Fingerprint: keys.auth.Fingerprint(),
+		}
+		info.FirstLaunch = firstGitLaunch(projectPath, info.Fingerprint)
+		if cfg.Git.SignOn() {
+			info.SigningKey = s.GitReply.SigningKey
+		}
+		nl.git = &gitLaunch{token: token, info: info}
+	}
+	return nl, nil
+}
+
+// sidecarSet is the resolved images of a launch.
+type sidecarSet struct{ proxy, gateway string }
+
+// networkImages returns the resolved images. The pull and the checks were done
+// by the image build.
+func networkImages(cfg *config.Config) (sidecarSet, error) {
+	imgs, _, err := sidecarImages(cfg)
+	if err != nil {
+		return sidecarSet{}, err
+	}
+	if imgs.Proxy == nil {
+		return sidecarSet{}, errors.New("[network] is on, but there is no proxy image")
+	}
+	set := sidecarSet{proxy: imgs.Proxy.Image}
+	if cfg.GitEnabled() {
+		if imgs.Gateway == nil {
+			return sidecarSet{}, errors.New("[git] is on, but there is no gateway image")
+		}
+		set.gateway = imgs.Gateway.Image
+	}
+	return set, nil
+}
+
+// runWithNetwork is the end of a launch with [network] on: it adds the git
+// settings when [git] is on, applies the planned files, says what the launch
+// does, and starts the agent. It owns the session until the agent has started.
+// Any failure, and Ctrl+C, before that removes everything.
+func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runtime, cfg *config.Config, ext extensions.Launch,
+	nl *netLaunch, project, projectPath, workdir, imageTag string, runArgs []string, secretVars []secrets.Var,
+) error {
+	fail := func(err error) error {
+		if serr := nl.session.Stop(); serr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: removing the session network failed: %v\n", serr)
+		}
+		return err
+	}
+	if nl.git != nil {
+		if err := ext.SetGitSettings(cfg.Environment, gitenv.Settings{
+			Name: cfg.Git.Name, Email: cfg.Git.Email, Sign: cfg.Git.SignOn(), PublicKey: nl.session.GitReply.SigningKey,
+		}); err != nil {
+			return fail(err)
+		}
+	}
+	// The variables ccodolo sets are known now, so the names are compared once more.
+	if _, err := ext.CheckVars(cfg, secrets.Names(secretVars), func(name string) bool { return os.Getenv(name) != "" }); err != nil {
+		return fail(fmt.Errorf("mcp, plugins, account_connectors, git or network: %w", err))
+	}
+	if err := ext.Apply(gitNow()); err != nil {
+		return fail(err)
+	}
+
+	for _, line := range networkLaunchLines(networkLaunchInfo{
+		Unknown: nl.policy.Unknown, Allowed: len(nl.policy.Allow), TCP: tcpEntryStrings(&nl.policy), GitOn: nl.git != nil,
+	}) {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	for _, w := range nl.warnings {
+		fmt.Fprintln(os.Stderr, "Warning:", w)
+	}
+	if nl.git != nil {
+		for _, line := range gitLaunchLines(cfg, nl.git.info) {
+			fmt.Fprintln(os.Stderr, line)
+		}
+		if nl.git.info.FirstLaunch {
+			markGitKeyNoted(projectPath, nl.git.info.Fingerprint)
+		}
+	}
+
+	extras := nl.session.RunExtras(nl.token)
+	extras.Env = append(extras.Env, nl.certEnv...)
+	extras.Env = append(extras.Env, blankProxyVars(cfg, secrets.Names(secretVars))...)
+	extras.After = func() { _ = nl.session.Stop() }
+	return startAgent(ctx, stop, rt, cfg, ext, project, workdir, imageTag, runArgs, secretVars, extras, fail)
+}
+
+// launchWithNetwork is the end of a launch with [network] on Docker, after the
+// secrets are fetched and checked: the policy, the CA, the sidecars, then the
+// agent. The files that the plan edits are written only once the sidecars are
+// up, because a launch that cannot start them must leave them as they were.
+func launchWithNetwork(rt docker.Runtime, cfg *config.Config, ext extensions.Launch,
+	project, projectPath, workdir, imageTag string, runArgs []string, secretVars []secrets.Var,
+) error {
+	imgs, err := networkImages(cfg)
+	if err != nil {
+		return err
+	}
+	// The mounts that the plan adds (a covered repository file) are known now.
+	for _, v := range ext.Mounts {
+		if err := docker.CheckSidecarMount(projectPath, v.Host, fmt.Sprintf("mount host path %q", v.Host)); err != nil {
+			return err
+		}
+	}
+	ctx, stop := gitContext()
+	defer stop()
+	nl, err := startNetwork(ctx, rt, cfg, project, projectPath, imgs)
+	if err != nil {
+		return err
+	}
+	return runWithNetwork(ctx, stop, rt, cfg, ext, nl, project, projectPath, workdir, imageTag, runArgs, secretVars)
+}
+
+// --- what the user sees ---
+
+// networkLaunchInfo is what the launch lines need.
+type networkLaunchInfo struct {
+	// Unknown is "deny" or "allow".
+	Unknown string
+	// Allowed is how many rules the policy's allow has: the entries, the members
+	// of presets, the agent's own hosts and the hosts of the MCP servers.
+	Allowed int
+	// TCP are the raw entries, as host:port.
+	TCP []string
+	// GitOn is true when [git] is on, which is what carries git over SSH.
+	GitOn bool
+}
+
+func tcpEntryStrings(p *netpolicy.Policy) []string {
+	out := make([]string, len(p.TCP))
+	for i, t := range p.TCP {
+		out[i] = fmt.Sprintf("%s:%d", t.Host, t.Port)
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// networkLaunchLines returns the lines to print for a launch with [network] on.
+// It is pure. The first line says that the section is experimental, and what
+// that means: no container launch has been run by anyone yet.
+func networkLaunchLines(info networkLaunchInfo) []string {
+	lines := []string{"[network] is experimental, and it works on Docker only. The proxy is the agent's only way out. Nobody has run it against a real Docker server yet: docs/network.md says what was tested."}
+	hosts := fmt.Sprintf("%d %s allowed", info.Allowed, plural(info.Allowed, "host rule is", "host rules are"))
+	switch info.Unknown {
+	case "allow":
+		lines = append(lines, `unknown = "allow": a host that nothing names is allowed. That is nearly everything on the web, so only the hosts in deny, and ports other than 80 and 443, are refused. `+hosts+" by name.")
+	default:
+		lines = append(lines, "Unknown hosts are refused. "+hosts+".")
+	}
+	if len(info.TCP) > 0 {
+		lines = append(lines, "Raw connections, which are not inspected: "+strings.Join(info.TCP, ", ")+".")
+	}
+	if !info.GitOn {
+		lines = append(lines, "Git over SSH has nowhere to go with [network] alone: add a [git] section for it. Git over HTTPS goes through the proxy.")
+	}
+	lines = append(lines, "Image builds and the connector lookup still use the open network.")
+	return lines
+}
+
+// dockerProxyVars are the variables that the Docker client's own config can
+// add to a container (the `proxies` block of config.json).
+var dockerProxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "FTP_PROXY", "ALL_PROXY"}
+
+// blankProxyVars returns -e entries that set each proxy variable to nothing, so
+// that a proxy in the Docker client's config does not reach the agent. The
+// client adds a proxy variable to a container only when the container's own
+// environment has no entry of that name, whatever its value (ParseProxyConfig in
+// docker/cli, cli/config/configfile/file.go). The proxy of the user's company is
+// not reachable from the agent's network, and the agent needs none: DNS leads it
+// to ccodolo's proxy. A name that the user set themselves, in [environment],
+// passthrough_vars or a secret, is left alone.
+// https://docs.docker.com/engine/cli/proxy/
+func blankProxyVars(cfg *config.Config, secretNames []string) []string {
+	var out []string
+	for _, base := range dockerProxyVars {
+		for _, name := range []string{base, strings.ToLower(base)} {
+			if _, set := cfg.Environment[name]; set || slices.Contains(cfg.PassthroughVars, name) || slices.Contains(secretNames, name) {
+				continue
+			}
+			out = append(out, name+"=")
+		}
+	}
+	return out
+}
