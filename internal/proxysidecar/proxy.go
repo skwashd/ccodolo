@@ -1,0 +1,672 @@
+// Package proxysidecar is the program in the proxy sidecar. It starts
+// iron-proxy as a child, writes its config from Go structs, runs the decision
+// service on a Unix socket for it, and carries the other traffic of the agent:
+// the lifeline, the raw TCP of `tcp` entries and the published ports.
+//
+// It is a security boundary. It fails closed: a load that cannot be applied
+// ends the sidecar, a child that stops ends it, and a decision path that stops
+// answering ends it. A secret, the CA key included, is never in argv or the
+// environment, and the key is deleted from the tmpfs once iron-proxy has it.
+package proxysidecar
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/skwashd/ccodolo/internal/ctlsock"
+	"github.com/skwashd/ccodolo/internal/decisiond"
+	"github.com/skwashd/ccodolo/internal/ironpin"
+	"github.com/skwashd/ccodolo/internal/lifeline"
+	"github.com/skwashd/ccodolo/internal/netca"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
+	"github.com/skwashd/ccodolo/internal/proxywire"
+	"github.com/skwashd/ccodolo/internal/rawtcp"
+)
+
+// Options are the parts of a Proxy that tests change. The zero value is the
+// production setting, except Log, which production sets.
+type Options struct {
+	// IronProxy is the path of the iron-proxy program. Empty means
+	// proxywire.IronProxyPath.
+	IronProxy string
+	// RunDir holds the sockets and the files of iron-proxy. Empty means
+	// proxywire.RunDir.
+	RunDir string
+	// Ports are the ports. The zero value means DefaultPorts.
+	Ports Ports
+	// LoadWait is how long a new proxy waits for its settings, and LifelineWait
+	// how long a loaded one waits for the lifeline. Zero means two minutes each.
+	LoadWait     time.Duration
+	LifelineWait time.Duration
+	// Log receives one JSON line for each event. Nil logs nothing.
+	Log io.Writer
+	Now func() time.Time
+	// ChildEnv is the environment of iron-proxy, and nothing else is passed. A
+	// test sets SSL_CERT_FILE to trust its own server.
+	ChildEnv []string
+	// Lookup resolves names for the private host check. Nil uses the system.
+	Lookup LookupFunc
+	// RawLookup and RawDial are the seams of the raw TCP server. Nil uses the system.
+	RawLookup func(ctx context.Context, host string) ([]netip.Addr, error)
+	RawDial   func(ctx context.Context, address string) (net.Conn, error)
+	// UpstreamResolver is the address of a DNS server for iron-proxy's own
+	// lookups. It is for tests, which need names that resolve to loopback. Empty
+	// means the system resolver, and production leaves it empty.
+	UpstreamResolver string
+	// ReadyWait is how long iron-proxy has to start. Zero means six seconds,
+	// which is under the ten seconds that the control socket allows a load.
+	ReadyWait time.Duration
+	// WatchEvery, WatchTimeout and WatchFailures are the watchdog: a request
+	// that must be refused is sent every WatchEvery, and the proxy stops after
+	// WatchFailures in a row that were not. Zero means 5 seconds, 4 seconds and 3.
+	WatchEvery    time.Duration
+	WatchTimeout  time.Duration
+	WatchFailures int
+	// DecisionTimeout is decisiond.Config.Timeout. Zero means its default.
+	DecisionTimeout time.Duration
+}
+
+// Proxy is one session's proxy sidecar. Make it with New, then give it its
+// settings with Load, which starts it.
+type Proxy struct {
+	o     Options
+	log   *Log
+	ports Ports
+
+	mu      sync.Mutex
+	loaded  bool
+	cmd     *exec.Cmd
+	lns     []net.Listener
+	addrs   map[string]net.Addr
+	fronts  []*Front
+	timer   *time.Timer
+	doneErr error
+	cfg     loadedState
+	srv     *decisiond.Server
+	guard   *Guard
+
+	life     *lifeline.Holder
+	done     chan struct{}
+	doneOnce sync.Once
+}
+
+// loadedState is what a reload is checked against: these do not change.
+type loadedState struct {
+	ok      bool
+	tcp     []rawtcp.Entry
+	https   []int
+	carved  map[netip.Addr]bool
+	project string
+	// carvedList is the same set as a list. The guard keeps all of it for as
+	// long as the proxy runs: iron-proxy's list of refused ranges is not
+	// changed by a reload, so the guard must not forget an address either.
+	carvedList []netip.Addr
+}
+
+// New returns a proxy that listens on nothing until Load.
+func New(o Options) *Proxy {
+	if o.IronProxy == "" {
+		o.IronProxy = proxywire.IronProxyPath
+	}
+	if o.RunDir == "" {
+		o.RunDir = proxywire.RunDir
+	}
+	ports := o.Ports
+	if ports == (Ports{}) {
+		ports = DefaultPorts()
+	}
+	if o.LoadWait == 0 {
+		o.LoadWait = 2 * time.Minute
+	}
+	if o.LifelineWait == 0 {
+		o.LifelineWait = 2 * time.Minute
+	}
+	if o.ReadyWait == 0 {
+		o.ReadyWait = 6 * time.Second
+	}
+	if o.WatchEvery == 0 {
+		o.WatchEvery = 5 * time.Second
+	}
+	if o.WatchTimeout == 0 {
+		o.WatchTimeout = 4 * time.Second
+	}
+	if o.WatchFailures == 0 {
+		o.WatchFailures = 3
+	}
+	return &Proxy{
+		o: o, ports: ports, log: NewLog(o.Log, o.Now),
+		addrs: map[string]net.Addr{}, life: lifeline.New(), done: make(chan struct{}),
+	}
+}
+
+// Done is closed when the proxy has stopped, and Err says why: nil when the
+// lifeline closed.
+func (p *Proxy) Done() <-chan struct{} { return p.done }
+
+// Err is why the proxy stopped. It is only meaningful after Done.
+func (p *Proxy) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.doneErr
+}
+
+// Close stops the proxy.
+func (p *Proxy) Close() { p.finish(nil) }
+
+// Addr returns the address a listener is on, by name: "http", "https", "lifeline",
+// "tcp", "https:<port>" and "publish:<port>". It is nil before Load.
+func (p *Proxy) Addr(name string) net.Addr {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.addrs[name]
+}
+
+// Stats adds up the counts of the fronts for inspected traffic.
+func (p *Proxy) Stats() Stats {
+	p.mu.Lock()
+	fronts := slices.Clone(p.fronts)
+	p.mu.Unlock()
+	var s Stats
+	for _, f := range fronts {
+		fs := f.Stats()
+		s.Accepted += fs.Accepted
+		s.Refused += fs.Refused
+		s.BytesIn += fs.BytesIn
+		s.BytesOut += fs.BytesOut
+		s.PeakConns = max(s.PeakConns, fs.PeakConns)
+	}
+	return s
+}
+
+func (p *Proxy) finish(err error) {
+	p.doneOnce.Do(func() {
+		p.mu.Lock()
+		p.doneErr = err
+		for _, ln := range p.lns {
+			_ = ln.Close()
+		}
+		if p.cmd != nil && p.cmd.Process != nil {
+			_ = p.cmd.Process.Kill()
+		}
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+		p.life.Close()
+		srv := p.srv
+		close(p.done)
+		p.mu.Unlock()
+		if srv != nil {
+			srv.Stop()
+		}
+		if err != nil {
+			p.log.Event("stopped: " + err.Error())
+		} else {
+			p.log.Event("stopped")
+		}
+	})
+}
+
+// Run serves the control socket on ln until the proxy stops. It returns nil
+// when the lifeline closed, and an error when the settings never came or were
+// refused, when the lifeline never came, when iron-proxy or the decision path
+// stopped, or when ctx ended.
+func (p *Proxy) Run(ctx context.Context, ln net.Listener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	loadTimer := time.AfterFunc(p.o.LoadWait, func() {
+		p.mu.Lock()
+		loaded := p.loaded
+		p.mu.Unlock()
+		if !loaded {
+			p.finish(fmt.Errorf("no settings arrived in %s", p.o.LoadWait))
+		}
+	})
+	defer loadTimer.Stop()
+	ctlErr := make(chan error, 1)
+	go func() { ctlErr <- ctlsock.ServeWithReload(ctx, ln, p.Load, p.Reload) }()
+	select {
+	case err := <-ctlErr:
+		if err != nil {
+			p.finish(err)
+		}
+	case <-p.done:
+	case <-ctx.Done():
+		p.finish(ctx.Err())
+	}
+	<-p.done
+	return p.Err()
+}
+
+// parse reads a document strictly. The library's messages can quote the
+// document, which holds a key, so the error is fixed text.
+func parse(doc []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil || dec.More() {
+		return errors.New("the settings are not a document of the form this proxy reads")
+	}
+	return nil
+}
+
+// Load is the ctlsock.Handler for the first document. It checks it, starts
+// iron-proxy and the listeners, and returns the reply once the proxy can take
+// traffic. A second call is refused.
+func (p *Proxy) Load(doc []byte) (any, error) {
+	p.mu.Lock()
+	if p.loaded {
+		p.mu.Unlock()
+		return nil, errors.New("the settings are already loaded")
+	}
+	p.loaded = true
+	p.mu.Unlock()
+	reply, err := p.load(doc)
+	if err != nil {
+		p.finish(err)
+		return nil, err
+	}
+	return reply, nil
+}
+
+func (p *Proxy) load(doc []byte) (*proxywire.LoadReply, error) {
+	var req proxywire.LoadRequest
+	if err := parse(doc, &req); err != nil {
+		return nil, err
+	}
+	if req.Kind != proxywire.KindLoad || req.Version != proxywire.Version {
+		return nil, errors.New("the settings are not a load document of this version")
+	}
+	pol, err := netpolicy.ParsePolicy(req.Policy)
+	if err != nil {
+		return nil, fmt.Errorf("the policy was refused: %w", err)
+	}
+	inside, err := netip.ParseAddr(req.InsideIP)
+	if err != nil || !inside.Is4() {
+		return nil, errors.New("inside_ip is not an IPv4 address")
+	}
+	if req.OutsideIP != "" {
+		if a, err := netip.ParseAddr(req.OutsideIP); err != nil || !a.Is4() {
+			return nil, errors.New("outside_ip is not an IPv4 address")
+		}
+	}
+	if _, err := netca.Parse([]byte(req.CACert), []byte(req.CAKey)); err != nil {
+		return nil, fmt.Errorf("the CA was refused: %w", err)
+	}
+
+	https := proxywire.ExtraHTTPSPorts(&pol)
+	reserved := p.ports.Reserved()
+	for _, port := range https {
+		if slices.Contains(reserved, port) {
+			return nil, fmt.Errorf("allow names port %d, which the proxy uses itself", port)
+		}
+	}
+	seen := map[int]bool{}
+	for _, port := range req.Ports {
+		switch {
+		case port < 1 || port > 65535:
+			return nil, fmt.Errorf("published port %d is not a port", port)
+		case slices.Contains(reserved, port):
+			return nil, fmt.Errorf("published port %d is used by the proxy. Published ports are for traffic in, and grant nothing out", port)
+		case slices.Contains(https, port):
+			return nil, fmt.Errorf("published port %d is also a port in allow", port)
+		case seen[port]:
+			return nil, fmt.Errorf("published port %d is listed twice", port)
+		}
+		seen[port] = true
+	}
+
+	entries := proxywire.TCPEntries(&pol)
+	layout, err := rawtcp.LayoutOf(entries)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTCPNames(&pol); err != nil {
+		return nil, err
+	}
+
+	lookup := p.o.Lookup
+	if lookup == nil {
+		lookup = SystemLookup
+	}
+	lctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	private := findPrivateHostsParallel(lctx, &pol, lookup)
+	cancel()
+
+	if err := os.MkdirAll(p.o.RunDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create the run directory: %w", err)
+	}
+	certPath := filepath.Join(p.o.RunDir, "ca.crt")
+	keyPath := filepath.Join(p.o.RunDir, "ca.key")
+	cfgPath := filepath.Join(p.o.RunDir, "iron-proxy.json")
+	if err := os.WriteFile(certPath, []byte(req.CACert), 0o600); err != nil {
+		return nil, fmt.Errorf("write the CA certificate: %w", err)
+	}
+	if err := os.WriteFile(keyPath, []byte(req.CAKey), 0o600); err != nil {
+		return nil, errors.New("write the CA key failed")
+	}
+	decisionSock := filepath.Join(p.o.RunDir, "decision.sock")
+	cfg := BuildConfig(ConfigParams{
+		InsideIP: inside, Ports: p.ports, CACert: certPath, CAKey: keyPath,
+		DecisionSocket: decisionSock,
+		Records:        layout.Records, Carved: private.Addresses,
+		UpstreamResolver: p.o.UpstreamResolver,
+	})
+	cfgBytes, err := cfg.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		return nil, fmt.Errorf("write the iron-proxy config: %w", err)
+	}
+
+	// The decision service, on a Unix socket that only this user can reach.
+	guard := NewGuard(private, lookup)
+	srv, err := decisiond.New(decisiond.Config{
+		Policy: &pol, Project: req.Project, Timeout: p.o.DecisionTimeout,
+		Review: Review(guard, ironpin.ForwardsBodyRemainder), Observe: p.log.Decision,
+	})
+	if err != nil {
+		return nil, err
+	}
+	dl, err := decisiond.ListenUnix(decisionSock)
+	if err != nil {
+		return nil, fmt.Errorf("listen for the decision service: %w", err)
+	}
+	p.mu.Lock()
+	p.srv, p.guard = srv, guard
+	p.mu.Unlock()
+	p.track(dl)
+	go func() { _ = srv.Serve(dl) }()
+
+	if err := p.startIronProxy(cfgPath); err != nil {
+		return nil, err
+	}
+	if err := p.waitReady(); err != nil {
+		return nil, err
+	}
+	// iron-proxy has read the key and keeps it in memory. Do not leave it in a file.
+	_ = os.Remove(keyPath)
+
+	carved := map[netip.Addr]bool{}
+	for _, a := range private.Addresses {
+		carved[a] = true
+	}
+	p.mu.Lock()
+	p.cfg = loadedState{ok: true, tcp: entries, https: https, carved: carved, project: req.Project, carvedList: private.Addresses}
+	p.mu.Unlock()
+
+	if err := p.listen(inside.String(), req, https, entries); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	select {
+	case <-p.done:
+		p.mu.Unlock()
+		return nil, errors.New("the proxy has stopped")
+	default:
+	}
+	p.timer = time.AfterFunc(p.o.LifelineWait, func() {
+		if !p.life.Held() {
+			p.finish(fmt.Errorf("no lifeline connection arrived in %s", p.o.LifelineWait))
+		}
+	})
+	p.mu.Unlock()
+	go func() {
+		<-p.life.Done()
+		p.finish(nil)
+	}()
+	go p.watchdog()
+	p.log.Event("loaded")
+	return &proxywire.LoadReply{
+		Version: proxywire.Version, Warnings: private.Warnings,
+		PrivateHosts: private.Entries, HTTPSPorts: https,
+	}, nil
+}
+
+// checkTCPNames refuses a name that is in both `tcp` and `allow`. DNS gives
+// the name its loopback address in the agent container, so the web traffic to
+// it would reach the agent's own loopback and not the proxy.
+func checkTCPNames(pol *netpolicy.Policy) error {
+	for _, t := range pol.TCP {
+		if !t.IP && pol.AllowsHost(t.Host) {
+			return fmt.Errorf("%s is in both allow and tcp. The agent's DNS gives it a loopback address for tcp, so its web traffic would never reach the proxy. List it in one", t.Host)
+		}
+	}
+	return nil
+}
+
+// findPrivateHostsParallel is FindPrivateHosts with the lookups side by side,
+// so that the whole takes as long as the slowest and not the sum.
+func findPrivateHostsParallel(ctx context.Context, pol *netpolicy.Policy, lookup LookupFunc) PrivateHosts {
+	type result struct {
+		addrs []netip.Addr
+		err   error
+	}
+	var mu sync.Mutex
+	cache := map[string]result{}
+	var wg sync.WaitGroup
+	for _, r := range pol.Allow {
+		if r.Wildcard || r.Host == "" {
+			continue
+		}
+		host := r.Host
+		mu.Lock()
+		_, dup := cache[host]
+		cache[host] = result{}
+		mu.Unlock()
+		if dup {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a, err := lookup(ctx, host)
+			mu.Lock()
+			cache[host] = result{a, err}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return FindPrivateHosts(ctx, pol, func(_ context.Context, host string) ([]netip.Addr, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		r := cache[host]
+		return r.addrs, r.err
+	})
+}
+
+func (p *Proxy) track(ln net.Listener) {
+	p.mu.Lock()
+	p.lns = append(p.lns, ln)
+	p.mu.Unlock()
+}
+
+func (p *Proxy) startIronProxy(cfgPath string) error {
+	cmd := exec.Command(p.o.IronProxy, "-config", cfgPath)
+	cmd.Env = append([]string{}, p.o.ChildEnv...)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start iron-proxy: %w", err)
+	}
+	p.mu.Lock()
+	p.cmd = cmd
+	p.mu.Unlock()
+	go func() {
+		FilterIronLog(stderr, p.log)
+		err := cmd.Wait()
+		if err == nil {
+			err = errors.New("iron-proxy stopped")
+		} else {
+			err = fmt.Errorf("iron-proxy stopped: %w", err)
+		}
+		p.finish(err)
+	}()
+	return nil
+}
+
+// waitReady waits until iron-proxy accepts connections on its HTTPS listener.
+func (p *Proxy) waitReady() error {
+	deadline := time.Now().Add(p.o.ReadyWait)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.ports.InternalHTTPS))
+	for time.Now().Before(deadline) {
+		select {
+		case <-p.done:
+			return errors.New("iron-proxy stopped while starting")
+		default:
+		}
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("iron-proxy did not start listening in %s", p.o.ReadyWait)
+}
+
+// listen opens the listeners that the agent reaches. Each is on the inside
+// address, except a published port.
+func (p *Proxy) listen(inside string, req proxywire.LoadRequest, https []int, entries []rawtcp.Entry) error {
+	slots := make(chan struct{}, MaxConns)
+	open := func(name, host string, port int) (net.Listener, error) {
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err != nil {
+			return nil, fmt.Errorf("could not listen for %s on port %d", name, port)
+		}
+		p.track(ln)
+		p.mu.Lock()
+		p.addrs[name] = ln.Addr()
+		p.mu.Unlock()
+		return ln, nil
+	}
+	local := func(port int) func() (string, error) {
+		a := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		return func() (string, error) { return a, nil }
+	}
+	inspected := func(name string, port int, target int) error {
+		ln, err := open(name, inside, port)
+		if err != nil {
+			return err
+		}
+		f := &Front{Target: local(target), Slots: slots, FirstByte: FirstByteWait}
+		p.mu.Lock()
+		p.fronts = append(p.fronts, f)
+		p.mu.Unlock()
+		go f.Serve(ln)
+		return nil
+	}
+	if err := inspected("http", p.ports.HTTP, p.ports.InternalHTTP); err != nil {
+		return err
+	}
+	if err := inspected("https", p.ports.HTTPS, p.ports.InternalHTTPS); err != nil {
+		return err
+	}
+	for _, port := range https {
+		if err := inspected("https:"+strconv.Itoa(port), port, p.ports.InternalHTTPS); err != nil {
+			return err
+		}
+	}
+
+	ln, err := open("lifeline", inside, p.ports.Lifeline)
+	if err != nil {
+		return err
+	}
+	go p.life.Serve(ln)
+
+	ln, err = open("tcp", inside, p.ports.RawTCP)
+	if err != nil {
+		return err
+	}
+	raw := &rawtcp.Server{Entries: entries, Lookup: p.o.RawLookup, Dial: p.o.RawDial, Log: p.log.TCP}
+	go func() { _ = raw.Serve(ln) }()
+
+	// A published port goes to the same port of the agent container. Its
+	// address is where the lifeline came from, so it is known once the agent
+	// is there, and not before.
+	pubSlots := make(chan struct{}, MaxConns)
+	for _, port := range req.Ports {
+		ln, err := open("publish:"+strconv.Itoa(port), req.OutsideIP, port)
+		if err != nil {
+			return err
+		}
+		portStr := strconv.Itoa(port)
+		f := &Front{Slots: pubSlots, Target: func() (string, error) {
+			ra, ok := p.life.Remote().(*net.TCPAddr)
+			if !ok || ra == nil {
+				return "", errNoLifeline
+			}
+			return net.JoinHostPort(ra.IP.String(), portStr), nil
+		}}
+		go f.Serve(ln)
+	}
+	return nil
+}
+
+// Reload is the ctlsock.Handler for each document after the first. It swaps
+// the policy of the decision service. The listeners, the entries of tcp and the
+// private hosts were set at load, so a policy that needs any of them to change
+// is refused, and the proxy keeps the policy it has.
+func (p *Proxy) Reload(doc []byte) (any, error) {
+	var req proxywire.ReloadRequest
+	if err := parse(doc, &req); err != nil {
+		return nil, err
+	}
+	if req.Kind != proxywire.KindReload || req.Version != proxywire.Version {
+		return nil, errors.New("the settings are not a reload document of this version")
+	}
+	pol, err := netpolicy.ParsePolicy(req.Policy)
+	if err != nil {
+		return nil, fmt.Errorf("the policy was refused: %w", err)
+	}
+	p.mu.Lock()
+	state, srv, guard := p.cfg, p.srv, p.guard
+	p.mu.Unlock()
+	if !state.ok {
+		return nil, errors.New("the proxy is not loaded")
+	}
+	if !slices.Equal(proxywire.TCPEntries(&pol), state.tcp) {
+		return nil, errors.New("a change to tcp needs a new session")
+	}
+	for _, port := range proxywire.ExtraHTTPSPorts(&pol) {
+		if !slices.Contains(state.https, port) {
+			return nil, fmt.Errorf("port %d has no listener, and a new port in allow needs a new session", port)
+		}
+	}
+	if err := checkTCPNames(&pol); err != nil {
+		return nil, err
+	}
+	lookup := p.o.Lookup
+	if lookup == nil {
+		lookup = SystemLookup
+	}
+	lctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	private := findPrivateHostsParallel(lctx, &pol, lookup)
+	cancel()
+	for _, a := range private.Addresses {
+		if !state.carved[a] {
+			return nil, errors.New("a private host in allow that was not there at launch needs a new session")
+		}
+	}
+	// iron-proxy's list of refused ranges keeps every address it was started
+	// with, so the guard keeps them too, and only the exempt names change.
+	private.Addresses = state.carvedList
+	guard.Set(private)
+	srv.SetPolicy(&pol)
+	p.log.Event("reloaded")
+	return &proxywire.ReloadReply{Version: proxywire.Version, Warnings: private.Warnings}, nil
+}

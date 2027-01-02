@@ -10,6 +10,8 @@ The `Real agents` job runs `scripts/verify.sh agents --allow-not-run=agents/kiro
 
 The agent pins are in `internal/agent/agent.go`, so the daily bump PRs from `updates.yml` run this job (they are opened with a PAT, which starts workflows, unlike `GITHUB_TOKEN`).
 
+The `Proxy sidecar against the real iron-proxy` job runs `scripts/verify.sh proxy --allow-not-run=proxy/slow,proxy/npm` with `contents: read`: it downloads the pinned iron-proxy release, checks it against `internal/ironpin`, and runs the sidecar tests against it as a process. A new iron-proxy that behaves differently fails it. The image build of the proxy sidecar is not in CI yet: that is the release job of task 07.
+
 The smoke test stays on Ubuntu for good: GitHub's Windows runners have no nested virtualisation, so they cannot run Linux containers.
 
 ### `release.yml`
@@ -29,6 +31,8 @@ Daily cron (`7 20 * * *`) — two jobs:
 - `update` checks npm for new agent versions, opens one combined PR for minor/patch bumps and a separate PR per major
 - `update-tools` runs `go run ./internal/updater -json` to detect tool catalog updates, then opens PRs the same way
 - Both jobs use the `agent-updates` environment with `UPDATE_AGENTS_TOKEN` (fine grained PAT with Contents + Pull requests write)
+
+**iron-proxy is not in the updater yet.** Its pin (`internal/ironpin`) is six values that depend on each other: the version, the tag's commit, the digest of the official image, and the checksums of two archives and two programs, and the digest also sits in `sidecar/proxy/Dockerfile`. A bump has to be its own pull request, whatever its size, and it has to refuse itself when the proto in `internal/decisiond/proto` differs at the new tag, because that needs a person to read the new source. Until that is written, a bump is by hand: take the release's `checksums.txt`, the digest of the image tag from the registry, and the checksum of the program in each archive (and compare it with the one in the image), then run `scripts/verify.sh proxy`. The tests tell what changed.
 
 ### `dependabot.yml`
 

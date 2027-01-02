@@ -2,10 +2,11 @@
 # Self-verification for CCoDoLo. See AGENTS.md ("scripts/verify.sh").
 #
 #   scripts/verify.sh quick      vet, tests and lint with and without secrets_1password, Windows build
-#   scripts/verify.sh agents     real pinned agents against dummy MCP servers (no Docker, no credentials)
+#   scripts/verify.sh usage: scripts/verify.sh quick|agents|container|proxy     real pinned agents against dummy MCP servers (no Docker, no credentials)
 #                                --allow-not-run=NAME[,NAME...] makes every other NOT RUN a FAIL (for CI)
 #   scripts/verify.sh container  build an image and run basic checks inside it, with and without a sidecar section,
 #                                and a git session against an sshd container (needs Docker; CCODOLO_VERIFY_SLOW=1 adds the pause check)
+#   scripts/verify.sh proxy      the tests that run the pinned iron-proxy as a process (downloads it, checks its checksum; no Docker)
 #
 # Every check prints PASS, FAIL or NOT RUN with a reason. The exit status is
 # non-zero if any check FAILs. NOT RUN is never counted as a pass.
@@ -312,8 +313,9 @@ sidecar_checks() {
   kill "$lpid" 2>/dev/null
   # The same program refuses to start the agent when an address does not answer.
   check "container/lifeline: an address with nothing on it stops the agent" limit 60 docker run --rm --entrypoint sh "$simage" -c \
-    'out=$(ccodolo-agent hold --wait 2s 127.0.0.1:9 -- echo ran 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out"   git_session_checks "$tmp" "$simage"
-| grep -q "cannot reach" && ! echo "$out" | grep -qx ran'
+    'out=$(ccodolo-agent hold --wait 2s 127.0.0.1:9 -- echo ran 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "cannot reach" && ! echo "$out" | grep -qx ran'
+  git_session_checks "$tmp" "$simage"
+  proxy_image_checks "$tmp" "$simage"
 }
 
 # git_image_checks IMAGE: what [git] adds to the project image: the SSH client,
@@ -416,13 +418,13 @@ git_session_checks() {
 
   check "container/git session: clone a listed repository" agent_run 'cd /tmp && git clone -q git@forge:owner/app.git app'
   check "container/git session: a signed commit, pushed" agent_run \
-    'cd /tmp/app && git checkout -q -b main && git commit -q --allow-empty -m "from the agent" && git push -q origin HEAD:main'
+    'cd /tmp/app && git checkout -q -B main && git commit -q --allow-empty -m "from the agent" && git push -q origin HEAD:main'
   check "container/git session: the forge holds an SSH signature on that commit" limit 60 docker exec -u git "$forge" sh -c \
     "git -C /home/git/owner/app.git cat-file commit main | grep -q 'BEGIN SSH SIGNATURE'"
   check "container/git session: a signed tag is pushed" agent_run \
     'cd /tmp/app && git tag -m "a tag" v1 && git push -q origin v1'
   check "container/git session: a repository that is only in fetch clones" agent_run 'cd /tmp && git clone -q git@forge:owner/lib.git lib'
-  if agent_run 'cd /tmp/lib && git checkout -q -b main && git commit -q --allow-empty -m nope && git push -q origin HEAD:main' >"$LOG" 2>&1; then
+  if agent_run 'cd /tmp/lib && git checkout -q -B main && git commit -q --allow-empty -m nope && git push -q origin HEAD:main' >"$LOG" 2>&1; then
     fail "container/git session: a push to a repository that is only in fetch is refused" "the push worked"
   else
     pass "container/git session: a push to a repository that is only in fetch is refused"
@@ -470,14 +472,16 @@ git_session_checks() {
   fi
   # docker kill of the agent closes the lifeline, and the gateway stops.
   docker kill "$agent" >/dev/null 2>&1
-  local i gone=
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  local gone=
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     if ! docker inspect "$GATEWAY" >/dev/null 2>&1; then
       gone=1
       break
     fi
     sleep 1
   done
+  # The proxy checks give their agent the same name.
+  docker rm -f "$agent" >/dev/null 2>&1
   if [ -n "$gone" ]; then
     pass "container/git session: docker kill of the agent stops the gateway"
   else
@@ -486,6 +490,210 @@ git_session_checks() {
   docker network rm "$NETWORK" >/dev/null 2>&1
   not_run "container/git session: detach and reattach with tmux" "needs a terminal and a login: the steps are in docs/development/testing.md"
   not_run "container/git session: signed commit and tag shown as Verified on GitHub, on Docker and on Apple's runtime, and a launch on Windows" "needs a person with a GitHub account, a Mac and a Windows machine: the steps are in docs/development/testing.md"
+}
+
+# sha256_of FILE: the SHA-256 of a file, on Linux and on macOS.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# fetch_iron_proxy: download the pinned iron-proxy release for this machine into
+# the cache, check the checksum of the archive and of the program against
+# internal/ironpin, and print the path of the program. It prints nothing and
+# returns 1 when it cannot, with the reason on standard error.
+fetch_iron_proxy() {
+  local arch
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *) echo "no pinned iron-proxy for $(uname -m)" >&2; return 1 ;;
+  esac
+  [ "$(uname -s)" = Linux ] || { echo "the pinned iron-proxy is a Linux program" >&2; return 1; }
+  local pins version url asum bsum
+  pins=$(cd "$ROOT" && go run ./scripts/verify/proxycheck pin -arch "$arch") || return 1
+  version=$(printf '%s\n' "$pins" | sed -n 's/^version=//p')
+  url=$(printf '%s\n' "$pins" | sed -n 's/^url=//p')
+  asum=$(printf '%s\n' "$pins" | sed -n 's/^archive_sha256=//p')
+  bsum=$(printf '%s\n' "$pins" | sed -n 's/^binary_sha256=//p')
+  local dir=$CACHE/iron-proxy/$version-$arch
+  if [ -x "$dir/iron-proxy" ] && [ "$(sha256_of "$dir/iron-proxy")" = "$bsum" ]; then
+    printf '%s\n' "$dir/iron-proxy"
+    return 0
+  fi
+  mkdir -p "$dir" || return 1
+  command -v curl >/dev/null 2>&1 || { echo "curl is needed to download iron-proxy" >&2; return 1; }
+  curl -fsSL -o "$dir/archive.tar.gz" "$url" || { echo "download of $url failed" >&2; return 1; }
+  if [ "$(sha256_of "$dir/archive.tar.gz")" != "$asum" ]; then
+    rm -f "$dir/archive.tar.gz"
+    echo "the archive does not match the checksum in internal/ironpin" >&2
+    return 1
+  fi
+  tar -xzf "$dir/archive.tar.gz" -C "$dir" iron-proxy || return 1
+  if [ "$(sha256_of "$dir/iron-proxy")" != "$bsum" ]; then
+    rm -f "$dir/iron-proxy"
+    echo "the program in the archive does not match the checksum in internal/ironpin" >&2
+    return 1
+  fi
+  printf '%s\n' "$dir/iron-proxy"
+}
+
+# mode_proxy: the tests that run the real, pinned iron-proxy as a process, with
+# the decision service and the proxy sidecar program. No Docker is needed. They
+# are slow, so quick leaves them out. CCODOLO_VERIFY_SLOW=1 adds the ones that
+# take a minute (a reply that starts after 60 seconds), and CCODOLO_VERIFY_NPM=1 the
+# measurement of a real npm install.
+mode_proxy() {
+  cd "$ROOT" || exit 2
+  local bin
+  if ! bin=$(fetch_iron_proxy 2>"$LOG"); then
+    not_run "proxy" "the pinned iron-proxy is not available: $(tr '\n' ' ' <"$LOG")"
+    return
+  fi
+  pass "proxy/iron-proxy matches the checksums in internal/ironpin"
+  local flags=(-count=1)
+  [ "${CCODOLO_VERIFY_SLOW:-}" = 1 ] || flags+=(-short)
+  [ "${CCODOLO_VERIFY_NPM:-}" = 1 ] && export CCODOLO_TEST_NPM=1
+  check "proxy/tests against the real iron-proxy" env "CCODOLO_TEST_IRON_PROXY=$bin" go test "${flags[@]}" -timeout 15m ./internal/proxysidecar ./internal/rawtcp
+  if [ "${CCODOLO_VERIFY_SLOW:-}" != 1 ]; then
+    not_run "proxy/slow" "set CCODOLO_VERIFY_SLOW=1: a reply that starts after 60 seconds, and a service that answers after 45"
+  fi
+  if [ "${CCODOLO_VERIFY_NPM:-}" != 1 ]; then
+    not_run "proxy/npm" "set CCODOLO_VERIFY_NPM=1: needs npm and the network"
+  fi
+}
+
+# proxy_image_checks TMP SIMAGE: the development proxy image, run the way a launch
+# runs it: not root, all capabilities dropped, a read only root file system and a
+# tmpfs, on an internal network, with a held lifeline and an agent on the
+# inside. SIMAGE is an image that has ccodolo-agent, bash and curl.
+proxy_image_checks() {
+  local tmp=$1 simage=$2
+  local img=ccodolo-proxy:dev
+  check "container/proxy image has the interface label" \
+    bash -c "test \"\$(docker image inspect -f '{{index .Config.Labels \"ccodolo.interface\"}}' $img)\" = 1"
+  check "container/proxy image runs as a user that is not root" \
+    bash -c "u=\$(docker image inspect -f '{{.Config.User}}' $img); [ -n \"\$u\" ] && [ \"\${u%%:*}\" != root ] && [ \"\${u%%:*}\" != 0 ]"
+  check "container/proxy image carries the licence of iron-proxy" \
+    bash -c "docker run --rm --pull never --entrypoint /ccodolo-agent $img export >/dev/null && docker create --name ccodolo-verify-lic-\$\$ $img >/dev/null && docker cp ccodolo-verify-lic-\$\$:/licenses/iron-proxy/LICENSE - | grep -q 'Apache License'; rc=\$?; docker rm -f ccodolo-verify-lic-\$\$ >/dev/null 2>&1; exit \$rc"
+  local want
+  want=$(cd "$ROOT" && go run ./scripts/verify/proxycheck pin -arch "$(go env GOARCH)" | sed -n 's/^version=//p')
+  check "container/proxy image runs the pinned iron-proxy ($want)" \
+    bash -c "docker run --rm --pull never --entrypoint /usr/local/bin/iron-proxy $img version | grep -qx '$want'"
+  if limit 30 docker run --rm "$img" -load-wait 1s >"$LOG" 2>&1; then
+    fail "container/proxy serve stops when it gets no settings" "it exited 0"
+  elif grep -q 'no settings arrived' "$LOG"; then
+    pass "container/proxy serve stops when it gets no settings"
+  else
+    fail "container/proxy serve stops when it gets no settings" "unexpected output"
+    tail -n 10 "$LOG" | sed 's/^/        /'
+  fi
+  check "container/proxy image exports ccodolo-agent as a launch asks" \
+    bash -c "docker run --rm --cap-drop ALL --pull never --network none --security-opt no-new-privileges --read-only --entrypoint /ccodolo-agent $img export | head -c 4 | grep -q ELF"
+
+  # The network: an internal one for the agent and the proxy, as a launch makes
+  # it (isolated gateway mode needs Docker 28 or later, so it is tried first).
+  local net=ccodolo-verify-net-$$ pname=ccodolo-verify-proxy-$$ aname=ccodolo-verify-agent-$$
+  if ! docker network create --internal --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$net" >"$LOG" 2>&1 &&
+    ! docker network create --internal "$net" >"$LOG" 2>&1; then
+    fail "container/proxy network" "could not make an internal network"
+    tail -n 5 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  local cleanup="docker rm -f $pname $aname >/dev/null 2>&1; docker network rm $net >/dev/null 2>&1"
+  if ! go build -o "$tmp/proxycheck" ./scripts/verify/proxycheck >"$LOG" 2>&1; then
+    fail "container/proxy check helper" "build failed"
+    eval "$cleanup"
+    return
+  fi
+  # Not root, no capabilities, a read only root file system and a tmpfs for the
+  # sockets and the files of iron-proxy. Ports below 1024 need the sysctl, which a
+  # container with a network of its own has by default. The memory limit is what
+  # holds the buffered bodies.
+  if ! docker run -d --name "$pname" --network "$net" --user 65532:65532 \
+    --cap-drop ALL --security-opt no-new-privileges --read-only --pids-limit 512 --memory 1g \
+    --tmpfs /run/ccodolo:rw,noexec,nosuid,uid=65532,gid=65532,mode=0700 \
+    --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+    "$img" -load-wait 5m >"$LOG" 2>&1; then
+    fail "container/proxy starts as the launch runs it" "docker run failed"
+    tail -n 5 "$LOG" | sed 's/^/        /'
+    eval "$cleanup"
+    return
+  fi
+  local ip
+  ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$pname")
+  if [ -z "$ip" ]; then
+    fail "container/proxy starts as the launch runs it" "no address on the network"
+    eval "$cleanup"
+    return
+  fi
+  "$tmp/proxycheck" load -inside "$ip" -ca-cert "$tmp/proxy-ca.crt" -key-marker "$tmp/proxy-key-marker" >"$tmp/proxy-load.json"
+  if docker exec -i "$pname" /usr/local/bin/ccodolo-proxy load <"$tmp/proxy-load.json" >"$LOG" 2>&1; then
+    pass "container/proxy loads its settings, with ports 53, 80 and 443 as a user that is not root"
+  else
+    fail "container/proxy loads its settings, with ports 53, 80 and 443 as a user that is not root" "load failed"
+    tail -n 10 "$LOG" | sed 's/^/        /'
+    docker logs "$pname" 2>&1 | tail -n 10 | sed 's/^/        /'
+    eval "$cleanup"
+    return
+  fi
+
+  # The agent: holds the lifeline of the proxy, and uses the proxy as its DNS.
+  if ! docker run -dt --name "$aname" --network "$net" --dns "$ip" --cap-drop ALL \
+    -e "CCODOLO_LIFELINE=$ip:7000" --entrypoint /usr/local/bin/ccodolo-startup "$simage" sleep 300 >"$LOG" 2>&1; then
+    fail "container/proxy: the agent container starts" "docker run failed"
+    tail -n 5 "$LOG" | sed 's/^/        /'
+    eval "$cleanup"
+    return
+  fi
+  docker cp "$tmp/proxy-ca.crt" "$aname:/tmp/proxy-ca.crt" >/dev/null 2>&1
+  sleep 3
+
+  # What the proxy listens on, from inside its network namespace.
+  if { docker run --rm --pull never --net "container:$pname" --entrypoint cat "$simage" /proc/net/tcp; echo ---; docker run --rm --pull never --net "container:$pname" --entrypoint cat "$simage" /proc/net/udp; } 2>"$LOG" |
+    "$tmp/proxycheck" listeners -inside "$ip" >>"$LOG" 2>&1; then
+    pass "container/proxy listens on the inside address and loopback, and nothing on every address"
+  else
+    fail "container/proxy listens on the inside address and loopback, and nothing on every address" "$(tail -n 3 "$LOG" | tr '\n' ' ')"
+  fi
+  # The agent's side cannot reach the metrics, iron-proxy's own listeners or the
+  # management API: they are on loopback, and the decision service is a Unix
+  # socket in a tmpfs that no other container has.
+  local p
+  for p in 9090 7080 7443 8080 9091; do
+    check "container/proxy: the agent cannot reach port $p" \
+      bash -c "! docker exec $aname timeout 3 bash -c 'echo > /dev/tcp/$ip/$p' 2>/dev/null"
+  done
+  for p in 80 443 7001; do
+    check "container/proxy: the agent reaches port $p" \
+      bash -c "docker exec $aname timeout 3 bash -c 'echo > /dev/tcp/$ip/$p' 2>/dev/null"
+  done
+  check "container/proxy: a name in the agent's DNS is the proxy's address" \
+    bash -c "docker exec $aname getent hosts example.org | grep -q '^$ip '"
+  check "container/proxy: a request for a host that is not allowed is refused, with the reason" \
+    bash -c "docker exec $aname curl -s --max-time 10 --cacert /tmp/proxy-ca.crt -D - -o /dev/null https://example.org/ | tr -d '\r' | grep -qi '^x-ccodolo-denied: not_allowed'"
+  check "container/proxy: the CA of the proxy signs what the agent is shown" \
+    bash -c "docker exec $aname curl -s --max-time 10 --cacert /tmp/proxy-ca.crt -o /dev/null -w '%{http_code}' https://example.org/ | grep -q 403"
+  # What the runtime was told: no secret, no mount, no capability.
+  check "container/proxy: docker inspect shows no part of the CA key" \
+    bash -c "! docker inspect $pname | grep -qF \"\$(cat '$tmp/proxy-key-marker')\""
+  check "container/proxy: the root file system is read only, all capabilities are dropped, and nothing is mounted from the host" \
+    bash -c "docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{len .Mounts}} {{.HostConfig.Memory}}' $pname | grep -qx 'true \[ALL\] 0 1073741824'"
+  # The lifeline: removing the agent stops the proxy.
+  docker rm -f "$aname" >/dev/null 2>&1
+  local i state=""
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    state=$(docker inspect -f '{{.State.Status}}' "$pname" 2>/dev/null)
+    [ "$state" = exited ] && break
+    sleep 1
+  done
+  if [ "$state" = exited ] && [ "$(docker inspect -f '{{.State.ExitCode}}' "$pname")" = 0 ]; then
+    pass "container/proxy stops, cleanly, when the agent's lifeline ends"
+  else
+    fail "container/proxy stops, cleanly, when the agent's lifeline ends" "state $state, exit $(docker inspect -f '{{.State.ExitCode}}' "$pname" 2>/dev/null)"
+  fi
+  eval "$cleanup"
+  not_run "container/proxy: an allowed request, a private host and a published port in a container" "the Go tests cover them against the real iron-proxy as a process. A container run needs an upstream that the proxy's outside network can reach, which this check does not make"
+  not_run "container/proxy on Apple's runtime" "needs a Mac with the container CLI: whether a user that is not root can open ports 53, 80 and 443 there, and with which capability, is not known. Task 12 settles it"
 }
 
 mode_container() {
@@ -590,6 +798,7 @@ case "$mode" in
   quick) mode_quick ;;
   agents) mode_agents ;;
   container) mode_container ;;
+  proxy) mode_proxy ;;
   *)
     echo "usage: scripts/verify.sh quick|agents|container" >&2
     exit 2

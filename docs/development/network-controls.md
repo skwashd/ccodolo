@@ -182,7 +182,120 @@ the agent container publishes its own, as it does today.
 
 iron-proxy waits 30 seconds for response headers by default. A slow model reply
 can take longer, so ccodolo raises `upstream_response_header_timeout`. Ten minutes
-worked in the spike.
+worked in the spike. A test with the real binary shows the default cutting off a reply
+that starts after 40 seconds (a 502 at 30 seconds), and ten minutes carrying one that
+starts after 60.
+
+#### What the Proxy Sidecar Runs
+
+`ccodolo-proxy serve` is the entrypoint. `ccodolo-proxy load` sends it one JSON document
+(`proxywire.LoadRequest`) on standard input, and `reload` sends a new policy
+(`proxywire.ReloadRequest`). Both go to the same Unix socket design as the git gateway, and each
+command refuses a document of the other kind.
+
+| Port | On | What |
+|------|----|------|
+| 53, UDP | The inside address | iron-proxy's DNS. It answers every name with the inside address and forwards nothing. UDP only: iron-proxy has no TCP DNS listener. |
+| 80 and 443 | The inside address | ccodolo-proxy's own listeners. They pass to iron-proxy, which listens only on loopback (7080 and 7443). |
+| Each other port in `allow` | The inside address | The same, to iron-proxy's HTTPS listener. iron-proxy takes the upstream port from the `Host` header, so it connects to `host:8443` and not to 443. Tested. Plain HTTP on another port is not supported. |
+| 7000 | The inside address | The lifeline (see [The Sidecars Are Targets](#the-sidecars-are-targets)). The first connection is held. Its source address is the agent's, and a published port goes there. |
+| 7001 | The inside address | [Raw TCP](#raw-tcp), by entry number. |
+| Each published port | The outside address (every address if none is given) | Passed to the same port of the agent. Refused if the proxy uses the port, and before the lifeline has come there is no agent address, so a connection is closed. |
+| 9090, TCP | Loopback | iron-proxy's metrics. By default it would listen on every address, so the config sets this. |
+| none | | The management API is off: no `management` block. |
+
+A test lists the sockets of a real iron-proxy from `/proc` and finds exactly the DNS port, the
+two loopback listeners and the metrics. The agent cannot reach loopback in another container.
+The decision service is a Unix socket in a tmpfs that no other container has.
+
+The program starts iron-proxy as a child with an environment of nothing and one argument,
+`-config`. If the child stops, the sidecar stops. Every five seconds it sends iron-proxy a
+`POST` with a body, to plain HTTP on loopback, that the decision service refuses whatever the
+policy is (plain HTTP with more than a bare `GET` or `HEAD` is refused before `allow` and
+`unknown`). It must come back as a 403 with `X-Ccodolo-Denied`. After three that do not, the
+sidecar stops. That catches a service that hangs, a service that is dead, and a service that
+allows everything, and a test does each of them. It goes to iron-proxy and not to the proxy's own
+listener, so a sidecar that is busy with every slot taken is not taken for a broken one.
+
+#### The Limits
+
+iron-proxy has no setting for the number of connections, the number of requests in flight,
+the size of a header or the size of an unpacked body. Its header limit is Go's default of 1 MiB,
+and HTTP/2 allows 250 requests at once on one connection. What ccodolo does:
+
+- 64 connections at once through the proxy's own listeners. A connection that finds no
+  slot waits two seconds and is closed. A connection to an inspected port has 15 seconds to send
+  its first byte. At the body limit of 8 MiB, 64 requests in flight hold 512 MiB before
+  copies, so the container needs a memory limit (a launch sets one, about 1 GiB). HTTP/2 puts
+  many requests on one connection, and nothing limits that.
+- A real `npm install` of express, eslint and typescript (160 packages) through the sidecar:
+  at most 15 connections open at once, 422 requests inspected, 181 KB sent and 7.5 MB
+  received, in 17 seconds. The numbers are for that one install. Pip, cargo and a git clone
+  have not been measured, so 64 is provisional.
+- The size of an unpacked body is not limited. iron-proxy has no setting for it, and what it does with a
+  compressed response was not tested.
+
+#### The Pinned iron-proxy
+
+`internal/ironpin` records the release, its commit, the digest of the official image and the
+checksums of the archives and programs. The Dockerfile names the image by digest and a test
+checks that it agrees. `scripts/verify.sh proxy` downloads the release and checks both
+checksums. The two programs inside the official image (amd64 and arm64) were compared by hand with the
+programs in the release archives, and are the same bytes.
+
+**What was read again at the pinned release.** The earlier notes were made at commit `d115109`,
+which is on the main branch a few hours after the release. Against the release:
+
+- The proto has the same SHA-256.
+- **A body larger than `max_request_body_bytes` is cut, and the rest is not sent.** The server
+  gets the first 8 MiB, the client gets a 200, and nothing says so. `d115109` sends the rest
+  (pull request 307). `ironpin.ForwardsBodyRemainder` records which, a test fails if the
+  binary does the other, and while it is false the proxy refuses an allowed request whose body
+  may have been cut (`body_too_large`) and does not cut it.
+- A `CONNECT` whose transform failed is a 502 at the release and a 503 with `Retry-After` at
+  `d115109`. The proxy has no tunnel listener, so neither is seen.
+- Server sent events are flushed in both.
+
+**What iron-proxy does with the service, from a real binary.**
+
+| The service | The client gets | The server gets |
+|-------------|-----------------|-----------------|
+| Refuses (REJECT) | The refusal, as sent | Nothing |
+| Does not answer | Nothing, ever: no time limit (45 seconds was waited) | Nothing |
+| Answers with a gRPC error | 502 | Nothing |
+| Speaks something else | 502 | Nothing |
+| Is killed, or was never there | 502 | Nothing |
+| Answers with an empty reply, or an action number that does not exist | **The request passes** | The request |
+
+iron-proxy treats any answer that is not REJECT as "continue". The decision service never sends
+an empty reply, and the probe of the watchdog is refused by the service itself, so a service that
+began to send one would be stopped within about 15 seconds. It is a weakness of the interface, and
+the reason that the probe checks for the refusal header and not only for a status.
+
+A request whose `Host` differs from the server name never reaches the service: iron-proxy answers
+400. A connection with no server name is refused in the handshake. A protocol that is not HTTP,
+on either listener, gets a 400 or is closed. In none of them did the server see anything.
+
+#### Private Addresses
+
+`upstream_deny_cidrs` is set to every private, loopback, link local, carrier NAT, multicast,
+reserved and unique local range for IPv4 and IPv6, plus the NAT64 ranges and 6to4, which carry IPv4
+addresses. iron-proxy unmaps an IPv4 mapped address before it compares. It checks the address that
+the name resolved to, when it connects, which also stops DNS rebinding. A test with names for
+`127.0.0.1`, `10.0.0.1` and `169.254.169.254` shows each refused with `denied by upstream_deny_cidrs`.
+
+A host in `allow` with a port, such as `git.corp.example:443`, may be private. At load, the sidecar resolves each exact
+name in `allow`. For a name with a port that gives a refused address, that address is cut out of the
+ranges (the ranges around it stay). A name with no port that gives one is a warning in the load reply,
+because it cannot be reached. That opens the address for every name, as a test shows: with
+`127.0.0.1` cut out, iron-proxy alone connected to it for any name. So the decision service looks up
+every other name that `allow` lets through, and refuses it with `private_address` if it gives a cut
+out address. With no private host there is no lookup.
+
+What is left is the name that changes between the service's lookup and iron-proxy's own, from a
+public address to a cut out one. It reaches that one private host and no other, and only when `unknown`
+is not `deny` or a wildcard in `allow` covers the name. A private host needs a new session to
+change, because iron-proxy's list is read once. A reload that needs a new one is refused.
 
 ### Apple's Runtime
 
@@ -238,12 +351,37 @@ inspected.
 
 Java has its own store and has not been tested.
 
+**The CA.** `internal/netca` makes one for each project, in `sidecar/ca/` of the project directory
+(mode 0700, the key 0600). It is ECDSA on P-256, valid for a year, remade 30 days before it expires, and also when the
+files do not belong together or the key can be read by anyone but its owner. It can sign
+leaves and nothing below them (path length 0). It has no name constraint, because the proxy
+signs for any host the user allows and the hosts are not known until launch. iron-proxy reads
+its key as PKCS #8, PKCS #1 or EC, and signs with it a P-256 leaf for each server name, for a day
+(`leaf_cert_expiry_hours`), with the name as the only subject name. A test makes a leaf that way and
+checks it verifies against the CA for that name only, and not as a CA.
+
+The certificate goes to the image build and nowhere else. iron-proxy reads the key from a **file**, so
+`load` writes it to the proxy's tmpfs, and the proxy deletes the file once iron-proxy has started and
+read it. No container gets `sidecar/ca/` as a mount. `netca.CertEnv` turns `[environment]` into the nine
+variables above: the user's value wins, with a warning that does not repeat it.
+
+The project image gets the certificate through one block of `embedded/Dockerfile.tmpl`, which is there
+only when a launch asks (`docker.RenderDockerfileWithHelperAndCA`): it runs as root, copies the staged
+file, and runs `update-ca-certificates`. The staged file is hashed into the image tag, so a new CA gives
+a new image. Nothing calls it yet. That is task 11.
+
 ### Why iron-proxy Is Not Enough on Its Own
 
 Its `judge` transform cannot be limited to unknown hosts, keeps no cache, and
 denies with an empty body, so the agent never learns why. Its SSH listener
 forwards any command and does not show the command to its authoriser, so it
 cannot limit pushes to a repository.
+
+It also has no time limit on the service it calls, treats any answer that is not a
+refusal as "continue", has no setting for connections, requests in flight or header size,
+lets a private address through when a private host is listed (so the decision service
+checks the other names), and, at the pinned release, cuts a large body in silence. Each is
+under [What the Proxy Sidecar Runs](#what-the-proxy-sidecar-runs).
 
 ## Network Rules
 
@@ -384,10 +522,11 @@ ordered list of named checks, and a request that no check decides is refused.
    that does not normalise are refused.
 1. **Port and protocol.** Anything not allowed below is refused.
 2. **An address instead of a name.** Refused, in every form that a resolver reads as an
-   address, including `[::1]` and `[::ffff:127.0.0.1]`. This is checked on the request. The design
-   also refuses private addresses (your LAN, loopback and cloud metadata) on the resolved address,
-   unless they are listed as `host:port`. This service sees a name and does not resolve it, so that
-   check belongs to the proxy, and is not built.
+   address, including `[::1]` and `[::ffff:127.0.0.1]`. This is checked on the request. Private
+   addresses (your LAN, loopback and cloud metadata) are refused on the resolved address, unless
+   they are listed as `host:port`. `netpolicy.Decide` sees a name and does not resolve it, so that
+   belongs to the proxy sidecar: iron-proxy's `upstream_deny_cidrs`, and the lookup in
+   `proxysidecar.Guard`, which gives the code `private_address`. See [Private Addresses](#private-addresses).
 3. **DNS over HTTPS.** It comes before `allow`, so listing a server does not help.
 4. **Known secrets** (task 13, not built). A request that carries a secret ccodolo passed
    in is refused, unless it is going to that secret's own host. The check covers the host
@@ -426,17 +565,22 @@ connection with no SNI is refused before the pipeline (`no SNI provided`), and a
 no SNI, or an `http` URL with one, is a `host_mismatch`. So the agent cannot make TLS look plain or
 plain look TLS: it does not write the SNI.
 
-**The body limit.** iron-proxy gives the decision service only the first part of a large body,
-and still sends the rest. It does not say so. The limit is 8 MiB, set in iron-proxy's
-`max_request_body_bytes`, and a body of that length or longer was probably cut. So it is refused
-for a host that is not in `allow`, and allowed and marked not fully checked for one that is.
+**The body limit.** iron-proxy gives the decision service only the first part of a large body.
+The limit is 8 MiB, set in iron-proxy's `max_request_body_bytes`, and a body of that length or
+longer was probably cut. So it is refused for a host that is not in `allow` (`body_cut`), and
+allowed and marked not fully checked for one that is. That is what `Decide` does. What happens
+to the rest depends on the iron-proxy: `d115109` sends it on, and the pinned release does
+not, and sends the server a shorter body with no error. So `proxysidecar.Review` refuses an
+allowed request that was not fully checked when `ironpin.ForwardsBodyRemainder` is false
+(`body_too_large`). See [The Pinned iron-proxy](#the-pinned-iron-proxy).
 
 The method does not decide it. `GET https://example.com/?token=<TOKEN>` leaks as
 well as a POST does.
 
 ### What iron-proxy Does With the Service
 
-Read from its source at commit `d115109`.
+Read from its source at commit `d115109`, and read again and run at the pinned release.
+Where they differ it says so below, and the table under [The Pinned iron-proxy](#the-pinned-iron-proxy) has what a real binary does.
 
 - The `grpc` transform sends the method, the URL as Go prints it, the `Host` header, every
   header and, with `send_request_body`, the body. The context has the TLS server name and,
@@ -462,11 +606,13 @@ Read from its source at commit `d115109`.
   sets no timeout of its own: it uses the context of the request. So the service answers
   within 20 seconds on its own, and turns an error, a panic and a late answer into a refusal.
 - A body that reaches the limit is cut without a word. The part that is read is exactly the
-  limit long, and the rest is still sent. A body that is shorter was read whole.
+  limit long. At `d115109` the rest is still sent. **At the pinned release it is not**: the server
+  gets the first 8 MiB, the client gets a 200, and a larger upload is lost without a word. A body
+  that is shorter was read whole.
 - The refusal is the `response` of a `REJECT` answer: a status (0 becomes 403), headers and a
   body. The service sets 403, `Content-Type: text/plain`, `X-Ccodolo-Denied` and the text.
 
-Task 10 writes `decisiond.MaxRequestBodyBytes` into iron-proxy's config, and gRPC's receive
+`proxysidecar.BuildConfig` writes `decisiond.MaxRequestBodyBytes` into iron-proxy's config, and gRPC's receive
 limit is `decisiond.MaxReceiveMessageBytes`, which is above it because gRPC's default of 4 MiB is
 below it.
 
@@ -550,15 +696,15 @@ port, a Git repository or a body that was cut. The text never repeats the reques
 name that was checked. The project name comes from the proxy's settings.
 
 The codes are `not_allowed`, `judge_unavailable`, `denied`, `bad_request`, `host_mismatch`,
-`port`, `plain_http`, `ip_address`, `dns_over_https`, `git_repository`, `git_request`, `body_cut`,
+`port`, `plain_http`, `ip_address`, `dns_over_https`, `git_repository`, `git_request`, `body_cut`, `private_address`, `body_too_large`,
 `internal_error`, `timeout` and `no_decision`. An allowed request has `allowed`, `unknown_allowed`
 or `connect_deferred`. `netpolicy.Codes` lists them.
 
 The dashboard shows the same denial. A request is never held open for a person
 to answer, because clients time out. The proxy lets the `CONNECT` through and
 refuses the request inside it, because many clients hide the body of a refused
-`CONNECT`. That is `State.DeferConnect`, and it is off until task 10 knows that every tunnel
-is decoded.
+`CONNECT`. That is `State.DeferConnect`. The proxy sidecar leaves it off: it has no tunnel listener, so there
+is no CONNECT to defer.
 
 ### Ports and Protocols
 
@@ -568,7 +714,7 @@ is decoded.
 | TCP 80 | `GET` and `HEAD` only, and never with a credential, a cookie or a body |
 | TCP 22 | Only through the [git gateway](#git-over-ssh) |
 | UDP 443 (QUIC) | Refused. iron-proxy cannot inspect it. Clients fall back to TCP. |
-| Another TCP port | Inspected HTTPS for a `host:port` in `allow`, and never for `unknown`. Raw for one in `tcp`. |
+| Another TCP port | Inspected HTTPS for a `host:port` in `allow`, and never for `unknown`. iron-proxy keeps the port: it connects to `host:8443`, and not to 443. Plain HTTP on another port is not passed. Raw for one in `tcp`. |
 | Anything else | Refused |
 
 ### DNS
@@ -577,6 +723,10 @@ iron-proxy answers every name with its own address and forwards nothing, so a
 lookup cannot carry data out. The container's `--dns` points at the proxy as
 well. Older Docker versions forwarded DNS from internal networks
 ([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/CVE-2024-29018)).
+
+iron-proxy's DNS server answers over UDP only, and for A queries only: an AAAA, TXT or MX query has an empty answer, and none of them is sent on. A test sends random names and checks that its upstream resolver, which
+the proxy uses to connect and not to answer, was asked nothing. Its static `records` answer a name with a
+loopback address (see [Raw TCP](#raw-tcp)), and a name that is in both `allow` and `tcp` is refused at load, because its web traffic would go to the agent's own loopback.
 
 DNS over HTTPS is refused by its content type, `application/dns-message`, and by
 the `/dns-query` path, as well as by a list of known servers.
@@ -591,9 +741,25 @@ An IP address skips DNS, so it is added to the loopback interface itself. The ag
 the right to do that. On Docker, a small container owns the agent's network and gets the address,
 and the agent joins it. On Apple's runtime, the script that locks the routes adds it.
 
-IP addresses worked on Docker 29.10 for Linux, with two on one port, an unlisted one out of reach,
-and the agent unable to add another. Names worked with iron-proxy's DNS, but not in containers.
-Apple's runtime is not tested.
+**How it is built.** `internal/rawtcp` has both halves and the layout they share.
+`rawtcp.LayoutOf` takes the entries of `tcp` in order and gives each name an address in `127.0.1.0/24`
+(the same address for each port of a name), each IP address its own, a static DNS record for each name,
+and a bind for each entry. The number of an entry is its place in the list, from 1. `ccodolo-agent forward
+--proxy <inside address>:7001 <address:port>=<number>...` listens on the binds and, for each connection, opens
+one to the proxy, sends three bytes (`0xC7` and the number) and waits for one byte of answer. The proxy
+connects to that entry's host and joins the two. It never takes an address. A number that is not an entry, a
+connection that sends garbage or nothing, and a name that gives a loopback, link local, unspecified, multicast or
+cloud metadata address (any one of its answers) are refused with no connection made. The proxy connects to the address that it
+checked, and does not look the name up again. An entry that is an IP address is the user's word and is not
+checked. The forwarder fails if any address is taken, and gives back the ones it had, because a forwarder that
+covers some of the entries would send a program to the wrong place. A program in the agent container that listens on
+every address cannot share a `tcp` port. The log has the host, port, bytes each way and time of each connection, and nothing else.
+
+Tested with real sockets on loopback (Linux binds `127.0.1.1` and `127.0.1.2` with no right): two entries on
+one port reach two different receivers, through the real forwarder and the real proxy, by name and by IP address.
+Not tested, because they need a container: adding a listed IP address to the loopback interface (`NET_ADMIN`), the
+holder container, and no route to an unlisted address. Tasks 11 and 12 do those. The spike's Python forwarder had
+worked on Docker 29.10 for Linux and not on Apple's runtime.
 
 ### The Container Runtime's Socket
 
@@ -982,7 +1148,23 @@ memory.
 - Each sidecar gets only its own secrets. The proxy never has the SSH key, and the
   gateway never has an API key.
 - The agent can reach the proxy, DNS and gateway ports. It cannot reach
-  iron-proxy's reload API or metrics.
+  iron-proxy's metrics, which are on loopback in the proxy's container, or the decision service, which is a
+  Unix socket in a tmpfs that nothing else mounts. The proxy has no management API: the config has no
+  `management` block. The proxy's own listeners are on the inside address only, and iron-proxy's are on
+  loopback. A published port is the one listener that is not, and it is refused if the proxy uses the port.
+- **The proxy's container**: not root (65532), `--cap-drop ALL`, a read only root file system, a tmpfs at
+  `/run/ccodolo` (the sockets and the files of iron-proxy, owned by the user, mode 0700) and a memory limit.
+  Ports 53, 80 and 443 need the right to open a low port with no capability: on Docker, the sysctl
+  `net.ipv4.ip_unprivileged_port_start=0`, which a container with a network of its own has by default and a
+  launch sets again. A capability added to a user that is not root does not help on Docker (Docker sets no
+  ambient capabilities). On Apple's runtime this is **not known**: the spike used `NET_BIND_SERVICE`. Task 12 settles it.
+- The proxy's log goes to its standard output, or to `proxy.log` in the directory given with `-log-dir`. Each
+  line is JSON with a `kind`: `decision` (host, port, method, code, rule, time in milliseconds, and
+  `not_fully_checked`), `tcp` (entry, host, port, result, bytes each way, time), `upstream_error` (host, status and the
+  error, from iron-proxy, when a request failed on its way out, such as a refusal by the ranges), `proxy` (its own events)
+  and `iron-proxy` (its own messages). iron-proxy's log is read and the lines about requests are dropped, because
+  they have full URLs. Errors have every URL replaced. No line has a path, a query, a header or a body. A test
+  checks this.
 - The CA is made for each project and trusted only inside its container. It is
   never added to the host.
 - Both run with the same hardening as the agent container.
@@ -1101,7 +1283,20 @@ close the connection.
 
 **Tried for task 06.** The launch steps run against a fake runtime for both Docker and Apple's `container`: the order of the steps, a failure at each step, Ctrl+C at each point, the token and the key in no argv, environment or file, the key cleared after load, the launch lines, and the stale network rule on recorded listings. Real git also runs through the built `ccodolo-agent connect` as the transport, against the gateway in the test. **Not run:** any container, the path through OpenSSH and the SSH config (`scripts/verify.sh container` has the checks), a signature shown as Verified on a real forge, Apple's runtime, and Windows.
 
-**Read, not run.** The statements about iron-proxy come from its source and
+**Tried for task 10.** The pinned iron-proxy release ran as a process on Linux (arm64), with the decision service and
+the proxy sidecar program, against Go test servers on loopback and a Go DNS stub. `scripts/verify.sh proxy` runs it.
+HTTP/1.1, HTTP/2, a WebSocket upgrade, a redirect, server sent events, a reply that starts after 60 seconds, plain
+HTTP, no server name, a different `Host`, a protocol that is not HTTP, HTTPS on another port, a service that refuses,
+hangs, errs, speaks nonsense, is killed or is missing, uploads over 8 MiB, DNS, the refused ranges and a carved out
+address, the listeners, the watchdog, a reload, the log, the secrets, raw TCP through the real forwarder, a published
+port and a real `npm install`. The decision service saw each request before the server did. The detail is in the
+[proxy sidecar section](#what-the-proxy-sidecar-runs). The Go tests are in `internal/proxysidecar`.
+
+**Not run for task 10**: the image build and every container check (`scripts/verify.sh container` has them, and this
+machine has no Docker), ports below 1024 as a user that is not root on any runtime, adding an address to the loopback
+interface, Apple's runtime, IPv6, and an `npm install` through containers.
+
+**Read, not run.** The statements about iron-proxy that the tests do not cover come from its source and
 README. The Strands Decider figures are the project's own.
 
 **Not checked.** What is listed under [Still to Test](#still-to-test), signature

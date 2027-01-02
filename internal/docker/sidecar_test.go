@@ -346,6 +346,9 @@ type fakeCLI struct {
 	hostKey  string
 	id       string
 	loadFail int // the first n loads fail with "not ready"
+	// states, when set, is what each inspect says, one per call; the last one
+	// repeats.
+	states []string
 }
 
 func newFakeCLI(rt Runtime) *fakeCLI {
@@ -384,6 +387,16 @@ func (f *fakeCLI) defaultAnswer(inv Invocation) ([]byte, error) {
 
 func (f *fakeCLI) inspectJSON() []byte {
 	netName, name := SidecarName(RoleNetwork, f.id), SidecarName(RoleGitGateway, f.id)
+	if len(f.states) > 0 {
+		state := f.states[0]
+		if len(f.states) > 1 {
+			f.states = f.states[1:]
+		}
+		if f.rt == RuntimeApple {
+			return []byte(fmt.Sprintf(`[{"id":%q,"configuration":{"id":%q},"status":{"state":%q,"networks":[{"network":%q,"ipv4Address":"192.168.64.3/24"}]}}]`, name, name, state, netName))
+		}
+		return []byte(fmt.Sprintf(`[{"State":{"Status":%q,"Running":%v},"NetworkSettings":{"Networks":{%q:{"IPAddress":"172.19.0.2"}}}}]`, state, state == "running", netName))
+	}
 	if f.rt == RuntimeApple {
 		state := "running"
 		if !f.running {
@@ -1089,5 +1102,71 @@ func TestCheckMountsRefusesAWorkingDirectoryThatHoldsTheSidecarDirectory(t *test
 	_ = os.MkdirAll(filepath.Join(other, ".ccodolo", "projects", "q"), 0o755)
 	if err := CheckMounts(RuntimeDocker, cfg, other, filepath.Join(other, ".ccodolo", "projects", "q")); err != nil {
 		t.Errorf("a launch with no sidecar was stopped: %v", err)
+	}
+}
+
+// The states a container can report. Docker: created, running, paused,
+// restarting, removing, exited, dead (State.Status). Apple: unknown, stopped,
+// running, stopping (RuntimeStatus in ContainerResource/Container/
+// RuntimeStatus.swift, the same at tags 1.2.0 and 1.8.0). A state that leads
+// to running is waited through, and one that does not stops the launch at once.
+func TestSidecarAddressWaitsThroughStatesThatMayStart(t *testing.T) {
+	waits := map[Runtime][]string{
+		RuntimeDocker: {"created", "restarting", "paused"},
+		RuntimeApple:  {"unknown"},
+	}
+	for rt, states := range waits {
+		for _, st := range states {
+			t.Run(string(rt)+"/"+st+" then running", func(t *testing.T) {
+				f := newFakeCLI(rt)
+				f.states = []string{st, st, "running"}
+				addr, err := f.backend().SidecarAddress(context.Background(), "ccodolosc-git-a1b2c3d4", "ccodolosc-net-a1b2c3d4")
+				if err != nil || addr == "" || f.slept != 2 {
+					t.Errorf("addr %q, err %v, waits %d", addr, err, f.slept)
+				}
+			})
+			t.Run(string(rt)+"/"+st+" for ever", func(t *testing.T) {
+				f := newFakeCLI(rt)
+				f.states = []string{st}
+				_, err := f.backend().SidecarAddress(context.Background(), "ccodolosc-git-a1b2c3d4", "ccodolosc-net-a1b2c3d4")
+				if err == nil || !strings.Contains(err.Error(), `last state "`+st+`"`) {
+					t.Errorf("err = %v, want the last state named", err)
+				}
+			})
+		}
+	}
+}
+
+func TestSidecarAddressFailsAtOnceOnAStateThatMeansStopped(t *testing.T) {
+	finals := map[Runtime][]string{
+		RuntimeDocker: {"exited", "dead", "removing"},
+		RuntimeApple:  {"stopped", "stopping"},
+	}
+	for rt, states := range finals {
+		for _, st := range states {
+			t.Run(string(rt)+"/"+st, func(t *testing.T) {
+				f := newFakeCLI(rt)
+				f.states = []string{st}
+				_, err := f.backend().SidecarAddress(context.Background(), "ccodolosc-git-a1b2c3d4", "ccodolosc-net-a1b2c3d4")
+				if err == nil || !strings.Contains(err.Error(), "stopped right after it started") || !strings.Contains(err.Error(), st) {
+					t.Errorf("err = %v", err)
+				}
+				if f.slept != 0 || len(f.calls) != 1 {
+					t.Errorf("it waited: %d waits, %d calls", f.slept, len(f.calls))
+				}
+			})
+		}
+	}
+}
+
+// Load's check that the gateway is still there follows the same rule.
+func TestLoadRetriesWhileTheGatewayIsInAStateThatMayStart(t *testing.T) {
+	for _, rt := range []Runtime{RuntimeDocker, RuntimeApple} {
+		f := newFakeCLI(rt)
+		f.loadFail = 1
+		f.states = []string{map[Runtime]string{RuntimeDocker: "created", RuntimeApple: "unknown"}[rt], "running"}
+		if _, err := f.backend().Load(context.Background(), "ccodolosc-git-a1b2c3d4", gitwire.BinaryPath, []byte("{}")); err != nil {
+			t.Errorf("%s: %v", rt, err)
+		}
 	}
 }

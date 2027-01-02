@@ -117,6 +117,12 @@ ccodolo/
 │   ├── gitrules/                    # Standard library only: Access, KnownForge, NormalizeRepository, CheckRepository. internal/config and the gateway both call it
 │   ├── decisiond/                   # The gRPC decision service for iron-proxy (task 10 imports it, ccodolo does not, so gRPC stays out of its binary). server.go holds the limits, the time limit and the refusal on any error. proto/ is iron-proxy's proto, byte for byte, with its commit, hash and licence. transformv1/ is generated: `go generate ./internal/decisiond`
 │   ├── gitwire/                     # Standard library only: the `load` document and reply, ports, the socket path, the token line format
+│   ├── proxywire/                   # The proxy sidecar's `load` and `reload` documents and replies, ports, paths. No gRPC: the host side builds them
+│   ├── proxysidecar/                # The proxy sidecar program: iron-proxy as a child, its config from Go structs (config.go, golden files in testdata/), the refused ranges and the carve out (denycidrs.go), the lookup that guards a private host (guard.go), the limit on connections (front.go), the log and the filter of iron-proxy's own (logging.go), the watchdog. The tests that need the real iron-proxy are gated on CCODOLO_TEST_IRON_PROXY (`scripts/verify.sh proxy`): iron_*_test.go runs it alone, sidecar_*_test.go runs the whole program, measure_test.go is the npm measurement
+│   ├── ironpin/                     # The one place that says which iron-proxy the sidecar carries: version, commit, image digest, checksums, and whether it forwards the rest of a large body
+│   ├── rawtcp/                      # Raw TCP of `tcp` entries: the layout, the proxy's half (by entry number) and the agent's half (forward). Standard library only
+│   ├── netca/                       # The proxy's CA for a project (made, kept, renewed 30 days before it expires) and the nine certificate variables
+│   ├── lifeline/                    # The lifeline of a sidecar: holds the first connection to port 7000, shared by the gateway and the proxy
 │   ├── fsutil/
 │   │   ├── copy.go                  # CopyDir/CopyFile, mode-preserving
 │   │   ├── copy_test.go
@@ -178,6 +184,7 @@ ccodolo/
 │       └── rewrite_test.go
 ├── sidecar/
 │   └── git-gateway/main.go          # ccodolo-git-gateway: `serve` and `load`. The logic is in internal/gitgateway
+│   └── proxy/main.go                # ccodolo-proxy: `serve`, `load` and `reload`. The logic is in internal/proxysidecar
 ├── embedded/
 │   ├── embed.go                     # go:embed directives
 │   ├── Dockerfile.tmpl              # Templatized Dockerfile
@@ -188,15 +195,17 @@ ccodolo/
 │   ├── PRODUCT.md, DESIGN.md, SECURITY.md  # Principles: read before changing behaviour
 │   └── development/                 # For people changing the code: testing, CI, this map, subsystem notes
 ├── sidecar/
-│   ├── agent-helper/                # ccodolo-agent: version, export, hold, connect (the image's ProxyCommand: sends the token line, joins the streams) and known-hosts (the gateway's host key under the alias ccodolo-gateway), in connect_linux.go. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
-│   └── git-gateway/                 # Dockerfile of the git gateway image: for now only the helper
+│   ├── agent-helper/                # ccodolo-agent: version, export, hold, forward (raw tcp entries by number), connect (the image's ProxyCommand: sends the token line, joins the streams) and known-hosts (the gateway's host key under the alias ccodolo-gateway), in connect_linux.go. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
+│   ├── git-gateway/                 # Dockerfile of the git gateway image: for now only the helper
+│   └── proxy/                       # ccodolo-proxy and its Dockerfile: iron-proxy and its CA bundle from the official image by digest, the licence, the helper
 ├── scripts/
-│   ├── verify.sh                    # Self-verification: quick, agents, container modes (see Go Code Validation)
-│   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev) with the helper
+│   ├── verify.sh                    # Self-verification: quick, agents, container, proxy modes (see Go Code Validation)
+│   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev, ccodolo-proxy:dev) with the helper
 │   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command)
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 │       ├── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
-│       └── gitsession/              # Go helper: keygen, and start (the real StartGit with the real runtime), for the git session checks of verify.sh container
+│       ├── gitsession/              # Go helper: keygen, and start (the real StartGit with the real runtime), for the git session checks of verify.sh container
+│       └── proxycheck/              # Go helper: the load document, the pinned iron-proxy, and the check of the proxy's listeners, for verify.sh proxy and container
 ├── release/
 │   ├── macos-entitlements/          # ccodolo-1password.plist: the one entitlement (disable-library-validation) for the signed macOS 1Password build
 │   └── macos-frameworks/            # Link-time CoreFoundation stub for the darwin/arm64 ccodolo-1password cross-compile

@@ -108,6 +108,15 @@ func Listen(path string) (net.Listener, error) {
 // load stops. A connection that sends nothing in IOTimeout, or too much, is
 // dropped and does not use up the one chance.
 func Serve(ctx context.Context, ln net.Listener, handle Handler) error {
+	return ServeWithReload(ctx, ln, handle, nil)
+}
+
+// ServeWithReload is Serve for a sidecar whose settings can change while it
+// runs. The first document goes to load, and is handled as in Serve. Each
+// later document goes to reload. A reload that fails is answered with its
+// error and does not end ServeWithReload: the sidecar keeps what it had, which
+// is the safe side. A nil reload refuses every later document.
+func ServeWithReload(ctx context.Context, ln net.Listener, handle, reload Handler) error {
 	defer func() { _ = ln.Close() }()
 	go func() {
 		<-ctx.Done()
@@ -122,7 +131,7 @@ func Serve(ctx context.Context, ln net.Listener, handle Handler) error {
 			}
 			return err
 		}
-		used, err := serveOne(conn, handle, loaded)
+		used, err := serveOne(conn, handle, reload, loaded)
 		loaded = loaded || used
 		if err != nil {
 			return err
@@ -131,7 +140,7 @@ func Serve(ctx context.Context, ln net.Listener, handle Handler) error {
 }
 
 // serveOne reports used when handle has run on a whole document.
-func serveOne(conn net.Conn, handle Handler, loaded bool) (used bool, err error) {
+func serveOne(conn net.Conn, handle, reload Handler, loaded bool) (used bool, err error) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(ioTimeout))
 	doc, rerr := io.ReadAll(io.LimitReader(conn, MaxDocument+1))
@@ -143,7 +152,9 @@ func serveOne(conn net.Conn, handle Handler, loaded bool) (used bool, err error)
 	// starts when there is a reply to write, so a load that takes longer than
 	// ioTimeout is still answered.
 	var env envelope
-	if loaded {
+	if loaded && reload != nil {
+		env = answer(reload, doc)
+	} else if loaded {
 		env = envelope{Error: "the settings are already loaded, and a second load is refused"}
 	} else {
 		used = true
@@ -211,4 +222,18 @@ func Send(ctx context.Context, path string, in io.Reader, out io.Writer) error {
 	}
 	_, err = out.Write(append(bytes.TrimSpace(env.Reply), '\n'))
 	return err
+}
+
+// answer runs a handler whose failure does not end the server, and turns its
+// result into the reply.
+func answer(h Handler, doc []byte) envelope {
+	reply, err := h(doc)
+	if err != nil {
+		return envelope{Error: err.Error()}
+	}
+	raw, err := json.Marshal(reply)
+	if err != nil {
+		return envelope{Error: "the reply could not be encoded"}
+	}
+	return envelope{OK: true, Reply: raw}
 }

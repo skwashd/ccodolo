@@ -166,18 +166,25 @@ const (
 func (b Backend) SidecarAddress(ctx context.Context, name, network string) (string, error) {
 	deadline := inspectWait
 	var last error
+	lastState := "unknown"
 	for waited := time.Duration(0); ; waited += inspectEvery {
 		out, err := b.call(ctx, containerInspectArgs(b.Runtime, name), nil)
 		if err == nil {
 			var st containerState
 			if st, err = parseContainerInspect(b.Runtime, out); err == nil {
-				if !st.Running {
-					return "", fmt.Errorf("%s stopped right after it started", name)
+				lastState = st.State
+				switch {
+				case st.stopped():
+					return "", fmt.Errorf("%s stopped right after it started (state %q)", name, st.State)
+				case st.Running:
+					if addr := st.Addresses[network]; addr != "" {
+						return addr, nil
+					}
+					err = fmt.Errorf("%s has no address on %s yet", name, network)
+				default:
+					// created, restarting, paused or unknown: it may still start.
+					err = fmt.Errorf("%s is not running yet", name)
 				}
-				if addr := st.Addresses[network]; addr != "" {
-					return addr, nil
-				}
-				err = fmt.Errorf("%s has no address on %s yet", name, network)
 			}
 		}
 		if ctx.Err() != nil {
@@ -185,7 +192,7 @@ func (b Backend) SidecarAddress(ctx context.Context, name, network string) (stri
 		}
 		last = err
 		if waited >= deadline {
-			return "", fmt.Errorf("finding the address of %s: %w", name, last)
+			return "", fmt.Errorf("finding the address of %s (last state %q): %w", name, lastState, last)
 		}
 		if err := b.Sleep(ctx, inspectEvery); err != nil {
 			return "", err
@@ -218,7 +225,7 @@ func (b Backend) Load(ctx context.Context, name, binary string, doc []byte) ([]b
 			first = err
 		}
 		st, ierr := b.inspectState(ctx, name)
-		if ierr != nil || !st.Running {
+		if ierr != nil || st.stopped() {
 			return nil, fmt.Errorf("the sidecar stopped when it was sent its settings: %w", first)
 		}
 		if waited >= loadWait {

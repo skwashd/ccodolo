@@ -29,6 +29,10 @@ import (
 // containerState is what a launch needs to know about one sidecar.
 type containerState struct {
 	Running bool
+	// State is the runtime's own word: Docker's State.Status (created, running,
+	// paused, restarting, removing, exited, dead) or Apple's RuntimeStatus
+	// (unknown, stopped, running, stopping).
+	State string
 	// Addresses maps a network name to the container's IPv4 address on it,
 	// with no prefix length.
 	Addresses map[string]string
@@ -38,7 +42,8 @@ type containerState struct {
 func parseDockerContainerInspect(out []byte) (containerState, error) {
 	var raw []struct {
 		State struct {
-			Running bool `json:"Running"`
+			Status  string `json:"Status"`
+			Running bool   `json:"Running"`
 		} `json:"State"`
 		NetworkSettings struct {
 			Networks map[string]struct {
@@ -53,6 +58,10 @@ func parseDockerContainerInspect(out []byte) (containerState, error) {
 		return containerState{}, fmt.Errorf("reading the container's details: want one container, got %d", len(raw))
 	}
 	st := containerState{Running: raw[0].State.Running, Addresses: map[string]string{}}
+	st.State = raw[0].State.Status
+	if st.State == "" {
+		st.State = map[bool]string{true: "running", false: "exited"}[st.Running]
+	}
 	for name, n := range raw[0].NetworkSettings.Networks {
 		if n.IPAddress != "" {
 			st.Addresses[name] = n.IPAddress
@@ -132,12 +141,26 @@ func parseAppleContainerInspect(out []byte) (containerState, error) {
 		return containerState{}, fmt.Errorf("reading the container's details: want one container, got %d", len(raw))
 	}
 	st := containerState{Running: raw[0].Status.State == "running", Addresses: map[string]string{}}
+	st.State = raw[0].Status.State
 	for _, a := range raw[0].attachments() {
 		if addr := a.addressOf(); addr != "" && a.Network != "" {
 			st.Addresses[a.Network] = addr
 		}
 	}
 	return st, nil
+}
+
+// stopped reports whether the container is in a state that does not lead to
+// running: Docker's exited, dead and removing, and Apple's stopped and
+// stopping. Every other state (created, restarting, paused, unknown, and a
+// state this code has not heard of) may still become running, so a caller
+// waits through it.
+func (s containerState) stopped() bool {
+	switch s.State {
+	case "exited", "dead", "removing", "stopped", "stopping":
+		return true
+	}
+	return false
 }
 
 // parseContainerInspect picks the parser for rt.

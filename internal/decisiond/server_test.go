@@ -337,3 +337,58 @@ func TestListenUnixClosesItsDirectory(t *testing.T) {
 		t.Fatalf("new directory mode %v", fi.Mode().Perm())
 	}
 }
+
+func TestReviewCanRefuseAnAllowedRequestAndNeverAllowsARefusedOne(t *testing.T) {
+	var reviewed []string
+	var observed []Observation
+	cfg := Config{
+		Policy: policy(t, netpolicy.Input{Unknown: "deny", Allow: []string{"ok.example.com", "private.example.com"}}),
+		Review: func(_ context.Context, d netpolicy.Decision) netpolicy.Decision {
+			reviewed = append(reviewed, d.Host)
+			if d.Host == "private.example.com" {
+				return netpolicy.Decision{Code: netpolicy.CodePrivateAddress, Host: d.Host, Port: d.Port}
+			}
+			// A review that tries to allow is ignored for a refusal, and does nothing for an allowance.
+			return netpolicy.Decision{Allow: true, Code: netpolicy.CodeAllowed}
+		},
+		Observe: func(o Observation) { observed = append(observed, o) },
+	}
+	_, c := start(t, cfg, nil)
+	if out := call(t, c, httpsReq("ok.example.com", "GET", "/x?secret=1", nil)); out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_CONTINUE {
+		t.Errorf("ok.example.com: %v", out)
+	}
+	requireRefusal(t, call(t, c, httpsReq("private.example.com", "GET", "/", nil)), netpolicy.CodePrivateAddress)
+	requireRefusal(t, call(t, c, httpsReq("unlisted.example.com", "GET", "/", nil)), netpolicy.CodeNotAllowed)
+	if len(reviewed) != 2 {
+		t.Errorf("Review ran for %v: it must run for allowed requests only", reviewed)
+	}
+	if len(observed) != 3 {
+		t.Fatalf("observed %d decisions", len(observed))
+	}
+	if observed[1].Decision.Code != netpolicy.CodePrivateAddress || observed[0].Method != "GET" || observed[0].Duration <= 0 {
+		t.Errorf("observations: %+v", observed)
+	}
+}
+
+func TestAReviewThatHangsOrPanicsIsARefusal(t *testing.T) {
+	for name, review := range map[string]func(context.Context, netpolicy.Decision) netpolicy.Decision{
+		"panic": func(context.Context, netpolicy.Decision) netpolicy.Decision { panic("boom") },
+		"hang": func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision {
+			time.Sleep(2 * time.Second)
+			return d
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{
+				Policy:  policy(t, netpolicy.Input{Unknown: "deny", Allow: []string{"ok.example.com"}}),
+				Review:  review,
+				Timeout: 200 * time.Millisecond,
+			}
+			_, c := start(t, cfg, nil)
+			out := call(t, c, httpsReq("ok.example.com", "GET", "/", nil))
+			if out.GetAction() != transformv1.TransformAction_TRANSFORM_ACTION_REJECT {
+				t.Fatalf("a failing review allowed the request: %v", out)
+			}
+		})
+	}
+}

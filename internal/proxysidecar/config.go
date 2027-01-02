@@ -1,0 +1,200 @@
+package proxysidecar
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"strconv"
+
+	"github.com/skwashd/ccodolo/internal/decisiond"
+	"github.com/skwashd/ccodolo/internal/rawtcp"
+)
+
+// IronConfig is the config file of iron-proxy, for the keys that ccodolo
+// writes. Every key was read in internal/config/config.go and the transform in
+// internal/transform/grpc/grpc.go at the pinned version (see IronProxy), and
+// iron-proxy refuses a key it does not know, so a mistake stops it at start.
+//
+// It is written as JSON. iron-proxy reads YAML, and JSON is YAML, so no YAML
+// library is needed here. It holds paths and addresses and no secret: the CA key
+// is a file in a tmpfs, and nothing else is secret.
+type IronConfig struct {
+	DNS        IronDNS         `json:"dns"`
+	Proxy      IronProxyConfig `json:"proxy"`
+	TLS        IronTLS         `json:"tls"`
+	Transforms []IronTransform `json:"transforms"`
+	Metrics    IronMetrics     `json:"metrics"`
+	Log        IronLog         `json:"log"`
+}
+
+// IronDNS is the DNS server. With no passthrough and no upstream resolver, it
+// answers every name with ProxyIP and forwards nothing, so a lookup cannot
+// carry data out. Records are the answers that differ.
+type IronDNS struct {
+	Listen  string `json:"listen"`
+	ProxyIP string `json:"proxy_ip"`
+	// UpstreamResolver is where iron-proxy looks names up when it connects out. It is
+	// set in tests only: the config of a real session leaves it out, and
+	// iron-proxy uses the system resolver.
+	UpstreamResolver string       `json:"upstream_resolver,omitempty"`
+	Records          []IronRecord `json:"records,omitempty"`
+}
+
+// IronRecord is a static DNS record.
+type IronRecord struct {
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+// IronProxyConfig is the "proxy" block.
+type IronProxyConfig struct {
+	HTTPListen          string `json:"http_listen"`
+	HTTPSListen         string `json:"https_listen"`
+	MaxRequestBodyBytes int64  `json:"max_request_body_bytes"`
+	// UpstreamResponseHeaderTimeout is how long iron-proxy waits for the
+	// headers of a reply. The default is 30 seconds, which cuts off a slow model
+	// reply.
+	UpstreamResponseHeaderTimeout string   `json:"upstream_response_header_timeout"`
+	UpstreamDenyCIDRs             []string `json:"upstream_deny_cidrs"`
+}
+
+// IronTLS is the TLS block. The mode is "mitm": it terminates TLS with leaf
+// certificates signed by the CA, so the decision service sees the request.
+type IronTLS struct {
+	Mode                string `json:"mode"`
+	CACert              string `json:"ca_cert"`
+	CAKey               string `json:"ca_key"`
+	CertCacheSize       int    `json:"cert_cache_size"`
+	LeafCertExpiryHours int    `json:"leaf_cert_expiry_hours"`
+}
+
+// IronTransform is one transform of the pipeline.
+type IronTransform struct {
+	Name   string         `json:"name"`
+	Config IronGRPCConfig `json:"config"`
+}
+
+// IronGRPCConfig is the config of the grpc transform.
+type IronGRPCConfig struct {
+	Name            string `json:"name"`
+	Target          string `json:"target"`
+	SendRequestBody bool   `json:"send_request_body"`
+}
+
+// IronMetrics is the metrics listener, which iron-proxy opens on every address
+// when it is not set.
+type IronMetrics struct {
+	Listen string `json:"listen"`
+}
+
+// IronLog is the log block.
+type IronLog struct {
+	Level string `json:"level"`
+}
+
+// Ports are the ports of one proxy. Production uses Default. A test passes
+// others.
+type Ports struct {
+	DNS, HTTP, HTTPS, Lifeline, RawTCP, Metrics int
+	InternalHTTP, InternalHTTPS                 int
+}
+
+// DefaultPorts are the fixed ports of proxywire.
+func DefaultPorts() Ports {
+	return Ports{
+		DNS: 53, HTTP: 80, HTTPS: 443, Lifeline: 7000, RawTCP: rawtcp.Port, Metrics: 9090,
+		InternalHTTP: 7080, InternalHTTPS: 7443,
+	}
+}
+
+// Reserved are the ports that a published port or an inspected port cannot be.
+func (p Ports) Reserved() []int {
+	return []int{p.DNS, p.HTTP, p.HTTPS, p.Lifeline, p.RawTCP, p.Metrics, p.InternalHTTP, p.InternalHTTPS}
+}
+
+// ConfigParams is everything that the config of iron-proxy depends on.
+type ConfigParams struct {
+	InsideIP netip.Addr
+	Ports    Ports
+	// CACert and CAKey are paths of files in the tmpfs.
+	CACert, CAKey string
+	// DecisionSocket is the Unix socket of the decision service.
+	DecisionSocket string
+	Records        []rawtcp.Record
+	// UpstreamResolver is for tests. See IronDNS.
+	UpstreamResolver string
+	// Carved are the addresses of private web hosts that the user listed with
+	// their port. They come out of the refused ranges.
+	Carved []netip.Addr
+}
+
+const (
+	// ResponseHeaderTimeout is iron-proxy's upstream_response_header_timeout.
+	ResponseHeaderTimeout = "10m"
+	// certCacheSize and leafExpiryHours bound the certificates iron-proxy
+	// keeps: one for each host name that the agent contacts, for a day.
+	certCacheSize   = 500
+	leafExpiryHours = 24
+)
+
+// BuildConfig makes the config of iron-proxy. It is pure.
+func BuildConfig(p ConfigParams) IronConfig {
+	inside := p.InsideIP.String()
+	cfg := IronConfig{
+		DNS: IronDNS{
+			Listen:           hostPort(inside, p.Ports.DNS),
+			ProxyIP:          inside,
+			UpstreamResolver: p.UpstreamResolver,
+		},
+		Proxy: IronProxyConfig{
+			// iron-proxy listens on loopback. The proxy's own listeners on the
+			// inside address pass to these, and that is where the limit on
+			// connections is.
+			HTTPListen:                    hostPort("127.0.0.1", p.Ports.InternalHTTP),
+			HTTPSListen:                   hostPort("127.0.0.1", p.Ports.InternalHTTPS),
+			MaxRequestBodyBytes:           decisiond.MaxRequestBodyBytes,
+			UpstreamResponseHeaderTimeout: ResponseHeaderTimeout,
+			UpstreamDenyCIDRs:             DenyCIDRsExcept(p.Carved),
+		},
+		TLS: IronTLS{
+			Mode:                "mitm",
+			CACert:              p.CACert,
+			CAKey:               p.CAKey,
+			CertCacheSize:       certCacheSize,
+			LeafCertExpiryHours: leafExpiryHours,
+		},
+		Transforms: []IronTransform{{
+			Name: "grpc",
+			Config: IronGRPCConfig{
+				Name:   "ccodolo",
+				Target: "unix://" + p.DecisionSocket,
+				// The body is what the git rules and the secret matching read.
+				SendRequestBody: true,
+			},
+		}},
+		// Loopback, because iron-proxy listens on every address when it is
+		// not set. The management API is off when it has no listen address,
+		// and this config has none.
+		Metrics: IronMetrics{Listen: hostPort("127.0.0.1", p.Ports.Metrics)},
+		Log:     IronLog{Level: "info"},
+	}
+	for _, r := range p.Records {
+		cfg.DNS.Records = append(cfg.DNS.Records, IronRecord{Name: r.Name, Type: "A", Value: r.IP})
+	}
+	return cfg
+}
+
+func hostPort(host string, port int) string { return host + ":" + strconv.Itoa(port) }
+
+// Marshal writes the config as indented JSON, with a line feed at the end.
+func (c IronConfig) Marshal() ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(c); err != nil {
+		return nil, fmt.Errorf("encode the iron-proxy config: %w", err)
+	}
+	return buf.Bytes(), nil
+}

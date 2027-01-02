@@ -26,6 +26,8 @@ golangci-lint run --build-tags=secrets_1password ./...
 
 Runs the block above (vet, tests and lint, with and without the tag, and the Windows build). Run it after each change.
 
+`scripts/verify_sh_test.go` is part of it. It checks that every `*_checks` function in `scripts/verify.sh` is called outside a quoted string, and that each `sh -c '...'` body parses with `sh -n`. `bash -n` cannot see a call that was pasted inside a quoted string. `shellcheck` is not run by `quick`.
+
 In Claude Code, a Stop hook (`.claude/hooks/verify.sh`) runs it when Claude stops with uncommitted changes, and sends Claude back once if it fails. It is a reminder, not a gate. Other agents have only the rule in `AGENTS.md`.
 
 ### `agents`
@@ -51,6 +53,14 @@ It installs with `npm install --global=false --location=project --prefix <dir>`,
 ### `container`
 
 Builds an image and runs basic checks inside it. It builds a second image with `[git]` on, from the sidecar images of `scripts/build-sidecars.sh`, and checks that it holds `ccodolo-agent`, that the lifeline holds a connection, that `session.sh` is still PID 1 and that `docker stop` is still fast. It also runs a git session against an sshd container that stands in for the forge: `scripts/verify/gitsession` starts the network and the gateway with the same code a launch uses (the real argv and the real load), and the agent is the project image running `sleep`. It checks that the SSH config is in the image and that `/etc/ssh/ssh_config.d/*.conf` is read (`ssh -G`), a clone, a signed commit and a signed tag that the forge holds, a push to a repository that is only in `fetch` that is refused, a repository that is not listed that is refused, that `docker inspect` of the gateway holds no token or key, that the sidecar is not in the session listing, and that `docker kill` of the agent stops the gateway. `CCODOLO_VERIFY_SLOW=1` adds a pause of 100 seconds, which is longer than the keepalive. It prints NOT RUN when Docker is missing, and **nobody has run it yet**: the checks were written on a machine with no Docker.
+
+It also builds `ccodolo-proxy:dev` and runs it the way a launch will: not root, no capabilities, a read only root file system, a tmpfs, a memory limit, on an internal network, with a held lifeline and an agent container beside it. It checks the label, the licence, the pinned iron-proxy, that the proxy loads its settings and listens on ports 53, 80 and 443 as a user that is not root, that it listens on the inside address and loopback and nowhere else, that the agent cannot reach its metrics or iron-proxy's listeners, that a request for a host that is not allowed is refused with its reason, that `docker inspect` shows no part of the CA key and no mount, and that the proxy stops when the agent's lifeline ends. None of this has run: the machine it was written on has no Docker. Its checks that need a Mac, and a request that is allowed through a container, print NOT RUN.
+
+### `proxy`
+
+`scripts/verify.sh proxy` downloads the pinned iron-proxy release into `~/.cache/ccodolo-verify/iron-proxy` (Linux only), checks the checksums of the archive and of the program against `internal/ironpin`, and runs the Go tests that need it with `CCODOLO_TEST_IRON_PROXY` set to its path. It needs no Docker. Set `CCODOLO_VERIFY_SLOW=1` for the tests that take a minute (a reply that starts after 60 seconds), and `CCODOLO_VERIFY_NPM=1` for a real `npm install` through the sidecar, which prints the peak connections and the bytes. Without the variable, `go test ./internal/proxysidecar` runs the unit tests and prints NOT RUN for the rest. CI runs this mode as the `proxy` job in `validate.yml`, with the slow tests and the npm measurement as the only results that may be NOT RUN.
+
+A new iron-proxy that behaves differently fails these tests on purpose. `ironpin.ForwardsBodyRemainder` is what a bump has to set when a release sends the rest of a large body.
 
 ## Manual Checks
 
@@ -107,6 +117,7 @@ These need a Mac, a Windows machine or a GitHub account, and have not been run b
 - `container network list --format json` and `container inspect <name>` print the shapes that `internal/docker/testdata/sidecar/apple-*.json` hold. If a field is named differently, `sidecar_parse.go` needs a change.
 - The agent reaches the gateway at the address in `CCODOLO_GIT_GATEWAY`, on a network made with `container network create`.
 - Whether the gateway can run with `--read-only` and `--tmpfs /run/ccodolo`, and who owns a tmpfs there. Today the code uses neither.
+- Which states `container inspect` reports while the gateway starts. The code waits through `unknown` and fails at once on `stopped` and `stopping`, from the enum in Apple's `RuntimeStatus.swift` (unknown, stopped, running, stopping). If a healthy gateway is ever reported as stopped, or a started one never reaches `running`, that is the place to look.
 - `container stop` then `container delete --force` leaves nothing behind, and `container network delete` removes the network.
 
 **On Windows.** Launch a project with `[git]` on from Windows Terminal. Type in the agent. Make a commit and push it. Press Ctrl+D, and check that the gateway and the network are gone. Launch again and close the console window: the gateway must stop when the container ends.

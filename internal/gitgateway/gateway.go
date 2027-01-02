@@ -25,6 +25,7 @@ import (
 
 	"github.com/skwashd/ccodolo/internal/ctlsock"
 	"github.com/skwashd/ccodolo/internal/gitwire"
+	"github.com/skwashd/ccodolo/internal/lifeline"
 )
 
 // Options are the parts of a Gateway that tests change. The zero value is the
@@ -79,7 +80,7 @@ type Gateway struct {
 	srvCfg  *ssh.ServerConfig
 	sshLn   net.Listener
 	lifeLn  net.Listener
-	life    net.Conn
+	life    *lifeline.Holder
 	conns   map[net.Conn]struct{}
 	slots   chan struct{}
 	timer   *time.Timer
@@ -119,6 +120,7 @@ func New(o Options) *Gateway {
 	return &Gateway{
 		o:     o,
 		log:   &logger{w: o.Log, now: o.Now},
+		life:  lifeline.New(),
 		conns: make(map[net.Conn]struct{}),
 		slots: make(chan struct{}, maxConns),
 		done:  make(chan struct{}),
@@ -138,9 +140,7 @@ func (g *Gateway) finish(err error) {
 		for c := range g.conns {
 			_ = c.Close()
 		}
-		if g.life != nil {
-			_ = g.life.Close()
-		}
+		g.life.Close()
 		if g.timer != nil {
 			g.timer.Stop()
 		}
@@ -261,50 +261,22 @@ func (g *Gateway) Load(doc []byte) (any, error) {
 	}
 	g.set, g.srvCfg, g.sshLn, g.lifeLn = set, cfg, sshLn, lifeLn
 	g.timer = time.AfterFunc(g.o.LifelineWait, func() {
-		g.mu.Lock()
-		held := g.life != nil
-		g.mu.Unlock()
-		if !held {
+		if !g.life.Held() {
 			g.finish(fmt.Errorf("no lifeline connection arrived in %s", g.o.LifelineWait))
 		}
 	})
 	g.mu.Unlock()
 	go g.acceptSSH(sshLn)
-	go g.acceptLifeline(lifeLn)
+	go func() {
+		// The gateway stops when the held connection ends. See
+		// internal/lifeline for why the port has no token.
+		g.life.Serve(lifeLn)
+	}()
+	go func() {
+		<-g.life.Done()
+		g.finish(nil)
+	}()
 	return gitwire.LoadReply{Version: gitwire.Version, HostKey: set.hostPub, SigningKey: set.signPub}, nil
-}
-
-// acceptLifeline holds the first connection and refuses any other. The
-// gateway stops when the held one closes.
-//
-// There is no token on this port on purpose: see "The Sidecars Are Targets" in
-// docs/development/network-controls.md. The connection is made at container
-// start, before any agent code runs, and the agent holds the session token
-// already, so a token here would not keep it out. Whoever connected first could
-// end the gateway, which only ever removes access.
-func (g *Gateway) acceptLifeline(ln net.Listener) {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		g.mu.Lock()
-		if g.life != nil {
-			g.mu.Unlock()
-			_ = c.Close()
-			continue
-		}
-		g.life = c
-		g.mu.Unlock()
-		if tc, ok := c.(*net.TCPConn); ok {
-			_ = tc.SetKeepAlive(true)
-			_ = tc.SetKeepAlivePeriod(10 * time.Second)
-		}
-		go func() {
-			_, _ = io.Copy(io.Discard, c)
-			g.finish(nil)
-		}()
-	}
 }
 
 func (g *Gateway) acceptSSH(ln net.Listener) {

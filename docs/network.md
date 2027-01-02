@@ -17,6 +17,10 @@ allow or refuse for each request, under [How a Request Is Decided](#how-a-reques
 the refusals and a gRPC call over a socket. They do not cover a launch, a proxy, a certificate or a
 connection, so nothing runs it yet.
 
+The proxy sidecar program is built as well: it runs iron-proxy, the decision service and the raw TCP
+forwarding, and it has an image. It is tested against the real iron-proxy as a process, on Linux. It is not
+launched from ccodolo, and it has not run in a container. See [What Was Tested](#what-was-tested).
+
 ## Turning It On
 
 `unknown` is the switch. It says what happens to a host that no rule names. A
@@ -133,6 +137,24 @@ ccodolo refuses:
 - a wildcard, a preset, or an entry that is also in `allow`.
 
 A web host in `tcp` works, but nothing about it is checked. Put web hosts in `allow`.
+
+### How a tcp Connection Gets There
+
+Every name in the agent's DNS has the proxy's address, so two databases on port 5432 would look the same. So each
+name in `tcp` gets its own loopback address in the agent container (`127.0.1.1`, `127.0.1.2` and so on), and an IP address
+is added to the loopback interface as it is. A small program, `ccodolo-agent forward`, listens there and tells
+the proxy which entry the connection is for, by its number in the list. The proxy connects to that entry's host. It
+takes a number and never an address, so the agent can reach only what is listed.
+
+- **A `tcp` connection is not inspected.** Nothing is read, swapped or judged. The log has the host, the port, the
+  bytes each way and the time.
+- **A name in `tcp` must not lead to this machine, the link local range or a cloud metadata address.** The proxy
+  looks the name up, and refuses the connection if any of its addresses is one of those. An IP address that you list
+  is your word, and is not checked.
+- **A program in the container that listens on every address cannot use the same port as a `tcp` entry.** The
+  forwarder could not listen there, and the session would not start.
+- **A change to `tcp` needs a new session.** A change to `allow` or `deny` does not.
+- A name cannot be in both `allow` and `tcp`: its web traffic would go to the loopback address, not to the proxy.
 
 ## Presets
 
@@ -266,10 +288,12 @@ well as a `POST`. A redirect is a new request to a new host, and is decided agai
 
 ### Large Bodies
 
-The proxy shows the decision service only the first 8 MiB of a request body, and sends the rest
-on without saying so. A body of exactly 8 MiB was probably cut. To a host in `allow` it passes,
-and the log says it was not fully checked, because a Git push or an upload needs that. To any
-other host it is refused, even with `unknown = "allow"`.
+The proxy shows the decision service only the first 8 MiB of a request body. A body of 8 MiB or more
+was probably cut, and the part after the cut was not checked. To a host that is not in `allow` it is
+refused, even with `unknown = "allow"`. To a host in `allow` it should pass, and the log should say it was
+not fully checked, because a Git push or an upload needs that. **That is not so yet:** the iron-proxy that
+this version runs cuts the body there and does not send the rest, so the server would get a shorter body and
+say nothing. So it is refused too, with the code `body_too_large`, until iron-proxy sends the rest.
 
 ### Git over HTTPS
 
@@ -327,6 +351,8 @@ host name that was checked.
 | `ip_address`, `dns_over_https` | An address, or DNS over HTTPS |
 | `git_repository`, `git_request` | A repository that `[git]` does not list, or a Git request that cannot be read |
 | `body_cut` | A body that may have been cut, to a host not in `allow` |
+| `private_address` | A name that leads to the address of a private web host that is listed in `allow` with its port, under another name |
+| `body_too_large` | A request to a host in `allow` whose body is 8 MiB or more, while the proxy it runs on would cut it short without saying so |
 | `internal_error`, `timeout`, `no_decision` | The service failed, took more than 20 seconds, or no check decided. These are refusals. |
 
 The decision service tags an allowed request with `allowed` or `unknown_allowed`, and a refusal with its code.
@@ -372,7 +398,58 @@ ccodolo checks each file on its own for that, because merging would hide it.
 entry of `allow`, `tcp` and `deny` says which file it came from, and shows the global
 value that a project replaced. An entry that both files list shows as `global`.
 
+## Private Web Hosts
+
+The proxy refuses every private address: your local network, this machine, link local, carrier NAT, multicast and
+reserved ranges, and the unique local range for IPv6. A name that resolves to one is refused, whatever the name is.
+That stops the agent from reaching your network through a name that you did not list.
+
+To reach a private web host, write its **port** in `allow`:
+
+```toml
+[network]
+unknown = "deny"
+allow = ["git.corp.example:443"]
+```
+
+- A name in `allow` with no port that resolves to a private address gives a warning at launch, and cannot be reached.
+  Add its port.
+- The proxy looks the name up when it starts, and opens that address for the name. A second name that leads to the same
+  address is refused with the code `private_address`.
+- A name that gives a different answer on each lookup could still reach that one host, by another name, when `unknown`
+  is not `deny`. It cannot reach any other private address.
+- A private host that you add to `allow` after the session has started needs a new session.
+- A private host with a raw connection, such as a database, goes in `tcp` instead.
+
+## Other Ports
+
+`api.example.com:8443` passes inspected HTTPS on that port. The proxy keeps the port: it connects to 8443 and not to 443.
+Plain HTTP on another port is not passed. A published port (`ports`) is for traffic coming in to the agent. It grants
+nothing going out, and a port that the proxy uses itself is refused.
+
+## Limits
+
+iron-proxy has no setting for how many connections or requests it handles, or for the size of a header. So the proxy
+sidecar allows 64 connections at once on its web listeners. Another connection waits two seconds and is then closed.
+A connection that sends nothing in 15 seconds is closed. The container has a memory limit. A request body over 8 MiB is
+refused to a host that is not in `allow`. To a host in `allow` it is refused too, with the code `body_too_large`,
+because the proxy this version runs would otherwise cut it short and say nothing. That will change when iron-proxy
+sends the rest. A reply may take up to ten minutes to start.
+
+One `npm install` of 160 packages used at most 15 connections and 422 requests. The 64 is a first guess from that one
+measurement. Pip, cargo and a git clone have not been measured.
+
+## What Was Tested
+
+The proxy sidecar program ran against the real iron-proxy, on Linux, with Go test servers. That covers HTTP/1.1, HTTP/2,
+WebSocket, redirects, server sent events, a slow reply, large uploads, DNS, the private ranges, a private host and
+another name for it, raw TCP to two hosts on one port, a published port, a reload, and a decision service that
+refuses, hangs, fails or is killed. A real `npm install` worked through it.
+
+Not tested: a container, a launch from ccodolo, ports 53, 80 and 443 as a user that is not root in any runtime, Apple's
+runtime, IPv6, and any agent other than a Go test client. Nothing here limits the agent today.
+
 ## Not in This Version
 
-The proxy, the certificate, the ports, the credential swap, the bad site lists, the budgets and the
-judge are not built. The decision service is built and tested, and nothing starts it. A launch with `[network]` on stops until they are.
+The launch, the credential swap, the bad site lists, the budgets and the judge are not built. A launch with `[network]` on
+stops until they are.

@@ -129,3 +129,55 @@ func TestListenReplacesAStaleSocketButNotAFile(t *testing.T) {
 		t.Error("Listen replaced a file that is not a socket")
 	}
 }
+
+func TestReloadTakesLaterDocumentsAndItsFailureDoesNotEndServe(t *testing.T) {
+	path := tempSock(t)
+	ln, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var loads, reloads []string
+	served := make(chan error, 1)
+	go func() {
+		served <- ServeWithReload(ctx, ln,
+			func(doc []byte) (any, error) { loads = append(loads, string(doc)); return "loaded", nil },
+			func(doc []byte) (any, error) {
+				reloads = append(reloads, string(doc))
+				if strings.Contains(string(doc), "bad") {
+					return nil, errors.New("not that")
+				}
+				return "reloaded", nil
+			})
+	}()
+	var out bytes.Buffer
+	for _, doc := range []string{`{"n":1}`, `{"n":2}`, `{"bad":3}`, `{"n":4}`} {
+		out.Reset()
+		err := Send(ctx, path, strings.NewReader(doc), &out)
+		if strings.Contains(doc, "bad") {
+			if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "not that") {
+				t.Errorf("%s: %v", doc, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", doc, err)
+		}
+	}
+	if len(loads) != 1 || loads[0] != `{"n":1}` {
+		t.Errorf("loads: %v", loads)
+	}
+	if len(reloads) != 3 {
+		t.Errorf("reloads: %v", reloads)
+	}
+	select {
+	case err := <-served:
+		t.Fatalf("Serve ended after a failed reload: %v", err)
+	default:
+	}
+	cancel()
+	if err := <-served; !errors.Is(err, context.Canceled) {
+		t.Errorf("Serve ended with %v, want a cancel", err)
+	}
+}

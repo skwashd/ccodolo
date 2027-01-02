@@ -38,6 +38,7 @@ out_name() {
   case "$1" in
     sidecar/agent-helper) echo ccodolo-agent ;;
     sidecar/git-gateway) echo ccodolo-git-gateway ;;
+    sidecar/proxy) echo ccodolo-proxy ;;
     *) basename "$1" ;;
   esac
 }
@@ -52,6 +53,8 @@ build_image() {
   # An image built from scratch has no directories. This empty one, mode 0700,
   # is what a Dockerfile copies to make /run/ccodolo for the control socket.
   mkdir -m 0700 "$ctx/run-ccodolo"
+  # Files that the image carries as they are: its licences.
+  for f in ${EXTRA_FILES[@]+"${EXTRA_FILES[@]}"}; do cp "$ROOT/$f" "$ctx/$(basename "$f")"; done
   for pkg in "$@"; do
     (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags "-s -w" -o "$ctx/$(out_name "$pkg")" "./$pkg")
   done
@@ -64,11 +67,14 @@ build_image() {
 # is added when there is one: the gateway and the proxy land there in their own tasks.
 gw=(sidecar/agent-helper)
 if compgen -G "$ROOT/sidecar/git-gateway/*.go" >/dev/null; then gw+=(sidecar/git-gateway); fi
+EXTRA_FILES=()
 build_image ccodolo-git-gateway sidecar/git-gateway "${gw[@]}"
 
 if [ -f "$ROOT/sidecar/proxy/Dockerfile" ]; then
   px=(sidecar/agent-helper)
   if compgen -G "$ROOT/sidecar/proxy/*.go" >/dev/null; then px+=(sidecar/proxy); fi
+  # The licence of iron-proxy is the one next to the copy of its proto.
+  EXTRA_FILES=(internal/decisiond/proto/LICENSE.iron-proxy)
   build_image ccodolo-proxy sidecar/proxy "${px[@]}"
 else
   echo "skipped ccodolo-proxy: sidecar/proxy does not exist yet"

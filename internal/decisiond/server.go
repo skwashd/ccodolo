@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,17 @@ type Config struct {
 	DeferConnect bool
 	// Timeout is how long a decision may take. Zero means AnswerTimeout.
 	Timeout time.Duration
+	// Review is called with each decision that allows a request, and may turn it
+	// into a refusal. It is how the proxy sidecar refuses a name that leads to a
+	// private address that the user listed under another name, which a pure
+	// Decide cannot see. It runs inside the time limit, and a panic or a late
+	// answer is a refusal. It must never turn a refusal into an allowance: a
+	// decision that it returns with Allow set is used only when the one it was
+	// given had Allow set.
+	Review func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision
+	// Observe is called after each decision, whatever its answer, for the log.
+	// It must not block.
+	Observe func(Observation)
 }
 
 // Server answers iron-proxy's TransformService from a policy. It decides with
@@ -56,7 +68,12 @@ type Server struct {
 	project      string
 	deferConnect bool
 	timeout      time.Duration
-	state        atomic.Pointer[netpolicy.State]
+	review       func(ctx context.Context, d netpolicy.Decision) netpolicy.Decision
+	observe      func(Observation)
+
+	gmu   sync.Mutex
+	grpc  *grpc.Server
+	state atomic.Pointer[netpolicy.State]
 	// decide is netpolicy.Decide. A test replaces it.
 	decide func(netpolicy.Request, *netpolicy.State) netpolicy.Decision
 }
@@ -70,6 +87,8 @@ func New(cfg Config) (*Server, error) {
 		project:      cfg.Project,
 		deferConnect: cfg.DeferConnect,
 		timeout:      cfg.Timeout,
+		review:       cfg.Review,
+		observe:      cfg.Observe,
 		decide:       netpolicy.Decide,
 	}
 	if s.timeout <= 0 {
@@ -105,7 +124,22 @@ func (s *Server) Register(g grpc.ServiceRegistrar) {
 func (s *Server) Serve(l net.Listener) error {
 	g := grpc.NewServer(grpc.MaxRecvMsgSize(MaxReceiveMessageBytes))
 	s.Register(g)
+	s.gmu.Lock()
+	s.grpc = g
+	s.gmu.Unlock()
 	return g.Serve(l)
+}
+
+// Stop closes the listener and every connection, and answers nothing more.
+// The proxy sidecar calls it when it stops, and a test calls it to stand in for
+// a service that has died.
+func (s *Server) Stop() {
+	s.gmu.Lock()
+	g := s.grpc
+	s.gmu.Unlock()
+	if g != nil {
+		g.Stop()
+	}
 }
 
 // ListenUnix listens on a Unix socket at path, which only its owner can use. The
@@ -127,7 +161,21 @@ func (s *Server) TransformRequest(ctx context.Context, in *transformv1.Transform
 			out, err = s.respond(netpolicy.Decision{Code: netpolicy.CodeInternal}), nil
 		}
 	}()
-	return s.respond(s.within(ctx, toRequest(in))), nil
+	start := time.Now()
+	req := toRequest(in)
+	d := s.within(ctx, req)
+	if s.observe != nil {
+		s.observe(Observation{Decision: d, Method: req.Method, Duration: time.Since(start)})
+	}
+	return s.respond(d), nil
+}
+
+// Observation is what Observe gets: the decision, and the method and time of the
+// request. It has nothing else from the request, so a log of it holds no URL.
+type Observation struct {
+	Decision netpolicy.Decision
+	Method   string
+	Duration time.Duration
 }
 
 // TransformResponse lets every response through. This service decides requests
@@ -151,7 +199,13 @@ func (s *Server) within(ctx context.Context, req netpolicy.Request) netpolicy.De
 				done <- netpolicy.Decision{Code: netpolicy.CodeInternal}
 			}
 		}()
-		done <- s.decide(req, st)
+		d := s.decide(req, st)
+		if d.Allow && s.review != nil {
+			if r := s.review(ctx, d); !r.Allow {
+				d = r
+			}
+		}
+		done <- d
 	}()
 	select {
 	case d := <-done:
