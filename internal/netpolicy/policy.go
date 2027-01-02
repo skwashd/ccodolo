@@ -294,7 +294,7 @@ func Build(in Input) (Policy, error) {
 		}
 	}
 	if !in.Hosts.Observed {
-		p.Warnings = append(p.Warnings, fmt.Sprintf("the hosts that %s contacts have not been observed, so none is allowed for it. It probably cannot reach its model provider: add the hosts to allow", in.Agent))
+		p.Warnings = append(p.Warnings, UnobservedWarning(in.Agent))
 	}
 	p.Deny = deny.list()
 
@@ -556,4 +556,11 @@ func (p Policy) Digest() string {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
+}
+
+// UnobservedWarning is the warning of an agent whose hosts nobody has watched.
+// The launch replaces it with one message that also says which steps were not
+// run, so it needs the text to find it.
+func UnobservedWarning(agent string) string {
+	return fmt.Sprintf("the hosts that %s contacts have not been observed, so none is allowed for it. It probably cannot reach its model provider: add the hosts to allow", agent)
 }

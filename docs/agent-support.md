@@ -33,3 +33,27 @@ so nothing tests them against the real agent.
 | `opencode` | Enforced (tested) | Only `[]`, none of the configured ones listed (or none configured), or all listed (tested); otherwise stops the launch | Stops the launch for a saved `.well-known` login when `mcp` or a list is set (tested with fake account servers). Servers from an organisation account are not limited |
 | `kiro` | Enforced by a covered repository file and a project file (documented, not tested; latest release, not pinned). Stops the launch for repository settings it cannot cover | Stops the launch | A list is not enforced: a notice says so (documented, not tested) |
 | `antigravity` | Same (documented, not tested). Stops the launch for a server that needs a variable | Stops the launch | A list is not enforced: a notice says so (documented, not tested) |
+
+## Under `[network]`
+
+With `[network]` on, an agent reaches only the hosts it is allowed. So each agent needs a list of its own hosts, taken from a real session, and four steps that show it works behind the proxy:
+
+1. Log in as a new user.
+2. Ask one question that reads a file and edits it.
+3. Ask for a web search, and note whether it ran in the container or at the provider.
+4. Leave the session open past the life of the token, then ask again.
+
+Each step is recorded for each runtime and each way of signing in that [Authentication](authentication.md#agent-logins) lists. The record is in `internal/agent/netresults.go`, with the version of the agent and the date for every step that was run. This page repeats none of them, so a version bump does not touch it. The table says what the record holds across all runtimes and ways: Passed if every one passed, Failed if any failed, Not run if every one is not run, and Partly otherwise.
+
+| Agent | Login | Task | Search | Refresh | Hosts |
+|-------|-------|------|--------|---------|-------|
+| `antigravity` | Not run | Not run | Not run | Not run | None |
+| `claude` | Not run | Not run | Not run | Not run | From the spike |
+| `codex` | Not run | Not run | Not run | Not run | None |
+| `copilot` | Not run | Not run | Not run | Not run | None |
+| `kiro` | Not run | Not run | Not run | Not run | None |
+| `opencode` | Not run | Not run | Not run | Not run | None |
+
+Nobody has run a step with a real login yet, so every cell is Not run. The Claude Code host list comes from one login and a short session in the spike, made before this code existed and through another proxy. It is where the hosts came from, and it is not a pass of these steps. The other five agents have no list. With `unknown = "deny"` they can reach nothing, so they will not work until a person records them with `scripts/verify.sh network-agents`: see [Recording an Agent](development/testing.md#recording-an-agent).
+
+An agent with a step that was not run is untested. The launch says so in one warning that names the agent and the steps. A step that failed stops the launch, and says which step, for which way of signing in, with its version and date. Telemetry and update checks are refused unless the agent fails without them.

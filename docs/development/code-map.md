@@ -44,6 +44,7 @@ ccodolo/
 ├── internal/
 │   ├── agent/
 │   │   ├── agent.go                 # Agent enum, metadata registry
+│   │   ├── netresults.go            # what was run for each agent behind [network], and the verdict that a launch reads
 │   │   └── agent_test.go
 │   ├── config/
 │   │   ├── config.go                # TOML struct, Load/Save, merge, validate
@@ -228,7 +229,7 @@ ccodolo/
 │   ├── sidecar-release.sh           # The registry side of a release: lookup of a version tag (index digest), and the check of a released binary against the registry
 │   ├── budgetreport/                # Go program: reads the log of a session and prints what the budget counted for each domain and the spread across sessions, to set the two limits from real use
 │   ├── recordnormal/                # Go program: makes testdata/leak/normal_standin.json with curl and git against public pages. A stand in, not a recording of an agent
-│   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command)
+│   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command). `netagentlog/` turns a session's log into the table of hosts for `verify.sh network-agents`
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 │       ├── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
 │       ├── gitsession/              # Go helper: keygen, and start (the real StartGit with the real runtime), for the git session checks of verify.sh container

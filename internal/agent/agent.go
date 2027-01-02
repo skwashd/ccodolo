@@ -71,6 +71,10 @@ type Meta struct {
 // agent that needs nothing. Task 15 of plans/network-and-git fills them in.
 type NetworkHosts struct {
 	Observed bool
+	// Spike says that the lists come from the spike's session, which was made
+	// before this code and through another proxy, and not from the recording
+	// steps of netresults.go. Observed with no Spike needs results there.
+	Spike bool
 	// Always are the hosts the model and the login need. They are allowed
 	// whenever [network] is on.
 	Always []string
@@ -107,6 +111,7 @@ var registry = map[Agent]Meta{
 		// Contacts" in docs/development/network-controls.md.
 		Network: NetworkHosts{
 			Observed:   true,
+			Spike:      true,
 			Always:     []string{"api.anthropic.com", "platform.claude.com"},
 			Connectors: []string{"mcp-proxy.anthropic.com"},
 			Undecided:  []string{"downloads.claude.ai", "raw.githubusercontent.com", "registry.npmjs.org"},

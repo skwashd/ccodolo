@@ -419,7 +419,7 @@ func runWithNetwork(ctx context.Context, stop context.CancelFunc, rt docker.Runt
 	if nl.lists != nil && nl.lists.stale != "" {
 		fmt.Fprintln(os.Stderr, "Warning:", nl.lists.stale)
 	}
-	for _, w := range nl.warnings {
+	for _, w := range networkAgentWarnings(cfg, rt, nl.warnings) {
 		fmt.Fprintln(os.Stderr, "Warning:", w)
 	}
 	if nl.git != nil {

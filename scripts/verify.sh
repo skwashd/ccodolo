@@ -6,6 +6,9 @@
 #                                --allow-not-run=NAME[,NAME...] makes every other NOT RUN a FAIL (for CI)
 #   scripts/verify.sh container  build an image and run basic checks inside it, with and without a sidecar section,
 #                                and a git session against an sshd container (needs Docker; CCODOLO_VERIFY_SLOW=1 adds the pause check)
+#   scripts/verify.sh network-agents AGENT [--deny] [--hosts=HOST,HOST]
+#                                the recording kit for [network]: a session of one agent, the steps for a person, and
+#                                a table of the hosts it contacted. Needs Docker, a terminal and a login; prints NOT RUN without them
 #   scripts/verify.sh proxy      the tests that run the pinned iron-proxy as a process (downloads it, checks its checksum; no Docker)
 #   scripts/verify.sh apple      [network] on Apple's runtime: the route lock, PID 1 and every exec as coder, the isolation probes,
 #                                tcp entries with one and both sidecars (needs a Mac with Apple Silicon and the container CLI;
@@ -201,6 +204,40 @@ mode_agents() {
   not_run "agents/kiro/git-vars" "Kiro is not pinned and needs a login. Whether its commands get GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and CCODOLO_GIT_GATEWAY was not checked. Steps: sign in, then in a shell with GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=a.b GIT_CONFIG_VALUE_0=c CCODOLO_GIT_GATEWAY=x set, start kiro-cli, ask it to run 'git config --get a.b; env | grep -E \"^(GIT_CONFIG_|CCODOLO_GIT_)\"', and expect c and all four names"
   not_run "agents/antigravity" "Antigravity is not pinned and needs a login: its mcp_config.json was checked with 'antigravity mcp list' (no login), but not the cover, which needs a session. Steps: sign in, set mcp = [] in a project, put a server in the repository's .agents/mcp_config.json, run /mcp in the session"
   not_run "agents/antigravity/git-vars" "Antigravity is not pinned and needs a login. Whether its commands get GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and CCODOLO_GIT_GATEWAY was not checked. Steps: sign in, then in a shell with GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=a.b GIT_CONFIG_VALUE_0=c CCODOLO_GIT_GATEWAY=x set, start antigravity, ask it to run 'git config --get a.b; env | grep -E \"^(GIT_CONFIG_|CCODOLO_GIT_)\"', and expect c and all four names"
+  agents_proxy_checks "$dir"
+}
+
+# agents_proxy_checks DIR: each pinned agent, with the proxy's CA and its web
+# traffic sent through the real iron-proxy to a fake model endpoint. See
+# TestAgentsThroughProxy in internal/proxysidecar. It shows that the agent
+# starts, trusts the CA and completes one request through the proxy, and that
+# every other host it tried was refused. It is not a login, a session or a token
+# refresh, and it cannot see a program that ignores HTTPS_PROXY: the
+# container checks do that. The hosts that were refused are names only, and not
+# a list to copy: the agent had no login.
+agents_proxy_checks() {
+  local dir=$1 bin out status=0 a line
+  if ! command -v go >/dev/null 2>&1; then
+    not_run "agents/through-proxy" "go is needed to run the proxy"
+    return
+  fi
+  if ! bin=$(fetch_iron_proxy 2>"$LOG"); then
+    not_run "agents/through-proxy" "the pinned iron-proxy is not available: $(tr '\n' ' ' <"$LOG")"
+    return
+  fi
+  out=$(cd "$ROOT" && env "CCODOLO_TEST_IRON_PROXY=$bin" "CCODOLO_TEST_AGENT_BIN=$dir/node_modules/.bin" \
+    go test -count=1 -v -timeout 20m -run '^TestAgentsThroughProxy$' ./internal/proxysidecar 2>&1) || status=$?
+  for a in claude codex copilot opencode; do
+    line=$(printf '%s\n' "$out" | sed -n "s/^ *agent_through_test.go:[0-9]*: $a: //p" | head -n1)
+    if printf '%s\n' "$out" | grep -q -- "--- PASS: TestAgentsThroughProxy/$a "; then
+      pass "agents/$a/through-proxy ($line)"
+    elif printf '%s\n' "$out" | grep -q -- "--- SKIP: TestAgentsThroughProxy/$a "; then
+      not_run "agents/$a/through-proxy" "$(printf '%s\n' "$out" | grep -A3 -- "--- SKIP: TestAgentsThroughProxy/$a " | grep 'NOT RUN' | head -n1)"
+    else
+      fail "agents/$a/through-proxy" "go test exit $status"
+      printf '%s\n' "$out" | tail -n 20 | sed 's/^/        /'
+    fi
+  done
 }
 
 # gateway_image_checks: the development gateway image has the interface label,
@@ -2033,13 +2070,117 @@ mode_apple() {
   apple_checks "$tmp"
 }
 
+# network_agents_steps AGENT PASS: what the person does. It prints no secret.
+network_agents_steps() {
+  local a=$1 pass=$2
+  printf '\nRecording %s behind the proxy, pass: %s\n' "$a" "$pass"
+  if [ "$pass" = record ]; then
+    cat <<'EOT'
+This pass runs with unknown = "allow", so nothing is refused and every host is recorded. Do these in order:
+  1. Log in as a new user, with one of the ways in docs/authentication.md. Note which.
+  2. Ask one question that reads a file and edits it. Check the file changed.
+  3. Ask for a web search. Note whether it ran in the container (a command, a fetch) or at the provider.
+  4. Leave the session open past the life of the token, then ask again. Note how long you waited.
+When you leave the agent, the table of hosts and the lines to paste are printed.
+EOT
+  else
+    cat <<'EOT'
+This pass runs with unknown = "deny": every host that is not in allow or in the agent's own list is refused.
+Run the same four steps again: log in as a new user, read and edit a file, search the web, then wait past the token's life and ask again.
+Look for what stops working: a login that does not finish, an answer that never comes, a search with no result, an error that names a host.
+A host is needed only if something stops working while it is refused. Telemetry and update checks stay refused unless the agent fails without them.
+When you leave the agent, the hosts that were refused are printed. If every step passed, nothing else goes in a list.
+EOT
+  fi
+}
+
+# mode_network_agents: the recording kit for [network]. Task 15 of plans/network-and-git.
+# It starts a session of one agent with [network] on, prints the steps for the
+# person, and when the session ends turns the log into a table of host names and
+# counts (scripts/verify/netagentlog). It needs Docker, a terminal and a real login, so
+# anywhere else it prints the steps and NOT RUN with the reason.
+mode_network_agents() {
+  local a=$net_agent_name
+  case " antigravity claude codex copilot kiro opencode " in
+    *" $a "*) ;;
+    *)
+      echo "usage: scripts/verify.sh network-agents antigravity|claude|codex|copilot|kiro|opencode [--deny] [--hosts=HOST,HOST]" >&2
+      exit 2
+      ;;
+  esac
+  network_agents_steps "$a" "$net_pass"
+  local name="network-agents/$a"
+  [ "$net_pass" = deny ] && name="$name/deny"
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    not_run "$name" "Docker is needed, and no Docker server answers here. Nothing was recorded"
+    return
+  fi
+  if [ ! -t 0 ] || [ ! -t 1 ]; then
+    not_run "$name" "a real terminal is needed: the steps need a login by a person. Nothing was recorded"
+    return
+  fi
+  cd "$ROOT" || exit 2
+  local tmp project dir work allow="" h
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  if ! go build -o "$tmp/ccodolo" . >"$LOG" 2>&1; then
+    fail "$name/go build" "build failed"
+    tail -n 20 "$LOG" | sed 's/^/        /'
+    return
+  fi
+  project="netrec-$a"
+  [ "$net_pass" = deny ] && project="$project-deny"
+  dir="$HOME/.ccodolo/projects/$project"
+  work="$CACHE/network-agents/$a"
+  mkdir -p "$dir" "$work" || return
+  [ -f "$work/notes.txt" ] || printf 'ccodolo recording\n' >"$work/notes.txt"
+  # A project of its own: nothing from another project is touched. The agent
+  # key comes before any table.
+  {
+    printf 'agent = "%s"\n\n[network]\n' "$a"
+    if [ "$net_pass" = record ]; then
+      printf 'unknown = "allow"\n'
+    else
+      printf 'unknown = "deny"\n'
+      for h in ${net_hosts//,/ }; do allow="$allow\"$h\", "; done
+      [ -n "$allow" ] && printf 'allow = [%s]\n' "${allow%, }"
+    fi
+  } >"$dir/ccodolo.toml"
+  printf '\nStarting the session. Config: %s/ccodolo.toml\n\n' "$dir"
+  "$tmp/ccodolo" --project "$project" --workdir "$work" --create-new
+  local rc=$?
+  printf '\nThe session ended (exit %s). The hosts it contacted:\n\n' "$rc"
+  if go run ./scripts/verify/netagentlog -agent "$a" -pass "$net_pass" -logs "$dir/sidecar/logs"; then
+    not_run "$name/results" "the steps ran with a login by a person. Paste the lines above into internal/agent/netresults.go and agent.go yourself: nothing was recorded for you"
+  else
+    fail "$name/log" "no table: the session left no log"
+  fi
+}
+
 mode=${1:-}
 [ $# -gt 0 ] && shift
+net_agent_name=""
+net_pass=record
+net_hosts=""
 for arg in "$@"; do
   case "$arg" in
     --allow-not-run=*)
       strict=1
       allowed=${arg#--allow-not-run=}
+      ;;
+    --deny) net_pass=deny ;;
+    --hosts=*) net_hosts=${arg#--hosts=} ;;
+    -*)
+      echo "unknown argument: $arg" >&2
+      exit 2
+      ;;
+    *)
+      if [ "$mode" = network-agents ] && [ -z "$net_agent_name" ]; then
+        net_agent_name=$arg
+      else
+        echo "unknown argument: $arg" >&2
+        exit 2
+      fi
       ;;
     *)
       echo "unknown argument: $arg" >&2
@@ -2054,8 +2195,9 @@ case "$mode" in
   container) mode_container ;;
   proxy) mode_proxy ;;
   apple) mode_apple ;;
+  network-agents) mode_network_agents ;;
   *)
-    echo "usage: scripts/verify.sh quick|agents|container|proxy|apple" >&2
+    echo "usage: scripts/verify.sh quick|agents|container|proxy|apple|network-agents AGENT [--deny] [--hosts=HOST,HOST]" >&2
     exit 2
     ;;
 esac

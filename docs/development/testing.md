@@ -40,6 +40,8 @@ Each check runs three ways: baseline (the unwanted servers must start), with cco
 
 The Claude Code scenario `connectors-list` checks the managed allowlist with dummy servers standing in for claude.ai connectors (no login in CI): Claude Code reads managed settings only from `/etc/claude-code`, so the agent starts in a private mount namespace (`unshare -rm`, else `sudo -n unshare -m`; neither works: NOT RUN) whose `/etc` is a copy holding the file that `Plan` and `Apply` wrote, found through the `mounts` the plan helper prints.
 
+After the helper, it runs each of the four through the real iron-proxy to the fake model endpoint: see [What `scripts/verify.sh agents` Shows Under the Proxy](#what-scriptsverifysh-agents-shows-under-the-proxy). That part downloads the pinned iron-proxy, as `proxy` does, and needs `go`.
+
 Kiro and Antigravity are not covered (they are not pinned and need a login, so the script prints NOT RUN for each; `--allow-not-run=NAME,...` turns every other NOT RUN into a FAIL, which CI uses; the cover is tested with real git in `internal/extensions/cover_git_test.go`, which `quick` runs).
 
 OpenCode installs its plugin package into every `.opencode` directory on its first start, from the npm registry, so the script starts it once with a five minute limit before the checks.
@@ -57,6 +59,10 @@ Builds an image and runs basic checks inside it. It builds a second image with `
 `net_credential_checks` starts a session with a made up credential for `httpbin.org` and checks that the agent holds a placeholder, that the real value is in no `inspect` output, log or environment, that the proxy swaps it (the echo shows the real value), and each refusal. It needs the open internet. A real GitHub token, `git` and `gh` are for a person, below.
 
 It also builds `ccodolo-proxy:dev` and runs it the way a launch will: not root, no capabilities, a read only root file system, a tmpfs, a memory limit, on an internal network, with a held lifeline and an agent container beside it. It checks the label, the licence, the pinned iron-proxy, that the proxy loads its settings and listens on ports 53, 80 and 443 as a user that is not root, that it listens on the inside address and loopback and nowhere else, that the agent cannot reach its metrics or iron-proxy's listeners, that a request for a host that is not allowed is refused with its reason, that `docker inspect` shows no part of the CA key and no mount, and that the proxy stops when the agent's lifeline ends. It then runs the session of a launch with `[network]` (`net_session_checks`, with `scripts/verify/netsession`, which calls the real `StartNetwork`): an image built with the project's CA, the sidecars, an agent that proves its network, the probes of the spike kit (direct TCP, UDP 53 and 443, ICMP, IPv6, cloud metadata, a listener on the host and one in the Docker VM), a request that is refused and one that is allowed, `npm` and git over HTTPS with their presets, a `tcp` session with a holder (an entry by name, an entry by IP address, two on one port, an address that is not listed, the agent unable to add one), a published port from the loopback address and not from another, two sessions at once, the same with `[git]` on, a socket mount refused three ways, and the sidecars stopping when the agent is killed. The budget checks (`net_budget_checks`) run a session with `unknown = "allow"`: a long path that fits, the next that does not and is refused with `budget_spent`, a second registered domain with a budget of its own, a host in `allow` with none, and the budget line in the log. None of it has run either. None of this has run: the machine it was written on has no Docker. Its checks that need a Mac, and a request that is allowed through a container, print NOT RUN.
+
+### `network-agents`
+
+`scripts/verify.sh network-agents AGENT [--deny] [--hosts=HOST,HOST]` is the recording kit for one agent under `[network]`: [Recording an Agent](#recording-an-agent). It needs Docker, a terminal and a login, so it prints the steps and NOT RUN anywhere else. CI does not run it.
 
 ### `proxy`
 
@@ -164,6 +170,49 @@ These need Docker servers that this was never run on, and have not been run by a
 20. On Linux, as your own user, `cat ~/.ccodolo/projects/test-net/sidecar/logs/<session>/proxy.log` must work, and `ls -l` must show a user id that is not yours. As another user, `ls ~/.ccodolo/projects/test-net/sidecar` must fail. Write down what macOS shows.
 
 **On Windows.** Launch a project with `[network]` on from Windows Terminal, and do 4, 5 and 13. Docker Desktop on Windows has not been tried, and the named pipe `\\.\pipe\docker_engine` is refused as a volume.
+
+### Recording an Agent
+
+Nobody has run a step with a real login, so every agent is untested under `[network]`. A person with Docker, a terminal and a login does this once for each agent, each runtime and each way of signing in that [Authentication](../authentication.md#agent-logins) lists. It cannot be done in CI, because a login is needed. Do not use or create a token for a test: log in as the user the agent is for.
+
+**First pass: record.** Replace `AGENT` with `antigravity`, `claude`, `codex`, `copilot`, `kiro` or `opencode`.
+
+```bash
+scripts/verify.sh network-agents AGENT
+```
+
+This starts a session of a project named `netrec-AGENT`, with `unknown = "allow"`, so nothing is refused. Run the four steps in the order the script prints:
+
+1. Log in as a new user. Use a new project directory, so no saved login is there.
+2. Ask one question that reads a file and edits it, and check that the file changed.
+3. Ask for a web search. Note whether it ran in the container (a command, a fetch, a request that shows in the log from the container) or at the provider (no request for the page).
+4. Leave the session open past the life of the token, then ask again. Write down how long you waited. A token that lasts a day cannot be tested in a minute.
+
+When you leave the agent, the script reads the log and prints a table of host names, ports, counts and the reason codes seen, and two snippets. The table has no token, no path and no query value: the log holds none, and the program that prints it prints none.
+
+**Second pass: deny.** Put the hosts that you decided are always needed (the model and the login) in `--hosts`. For an agent that has no list yet this is every host that the first pass showed for the model and the login, and nothing else.
+
+```bash
+scripts/verify.sh network-agents AGENT --deny --hosts=api.example.com,login.example.com
+```
+
+This runs with `unknown = "deny"`. Do the four steps again. Look for what stops working: a login that does not finish, an answer that never comes, a search with no result, an error that names a host. The script prints the hosts that were refused. A host is needed only if something stops working while it is refused.
+
+**Where the results go.**
+
+- The hosts go in `internal/agent/agent.go`, in `Network` of the agent. Paste the first snippet, and move each host into one list: `Always` for the model and the login, `Connectors` for account connectors, `Undecided` for a host that nobody has shown to be needed, and `Never` for one that must never be allowed. Set `Observed` to true only when all four steps have a result.
+- Each step goes in `recorded` in `internal/agent/netresults.go`, one row for each step that you ran, with the runtime, the way of signing in, `Passed` or `Failed`, the version that `AGENT --version` prints, and the date. A search says `Where`: `container` or `provider`. A failure says in `Note` what stopped, and the host. Leave out a step that you did not run.
+- Run `go test ./internal/agent ./internal/doccheck`. The first checks each row. The second compares the table in `docs/agent-support.md` with the record, so update that table in the same commit.
+
+**The rule for a host.** Telemetry and update checks are refused unless the agent fails without them. A host that was seen is not a host that is needed. Do not add a host from memory, from the agent's docs or because it seems likely: it goes in a list only when a recording showed it.
+
+**What the script does without a login.** On a machine with no Docker server, or with no terminal, it prints the steps and NOT RUN with the reason. The table program (`scripts/verify/netagentlog`) is tested with a log that `logline.Writer` wrote, including joined repeat lines, a raw connection, a budget line and escape codes in a host name.
+
+### What `scripts/verify.sh agents` Shows Under the Proxy
+
+For each of the four pinned agents, `TestAgentsThroughProxy` in `internal/proxysidecar` starts the real iron-proxy and the proxy sidecar program on loopback, with a policy whose `allow` holds only a fake model endpoint. It points the agent at that endpoint, gives it the proxy's CA in the nine variables of `netca.Vars`, and sends its web traffic through a small program that hands each `CONNECT` to the proxy's front for that port. This stands in for the DNS redirection of the agent container.
+
+It shows that the agent starts, trusts the proxy's certificate, completes a request to the fake model through the proxy, and that every other host it tried was refused. The hosts it tried are printed in the test log, as names only, and are not a recording: the agent had no login and no model. It is not a login, a session or a token refresh. It cannot see a program that ignores `HTTPS_PROXY`, which goes direct: the container checks cover that.
 
 ### The Apple Runtime Checklist
 

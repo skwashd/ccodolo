@@ -969,8 +969,13 @@ that is never allowed. They are refused whatever `unknown` is, and `internal/age
 records them. For an undecided host, your own `allow` stands: with `@npm`, `registry.npmjs.org`
 is allowed. A telemetry host that you list in `allow` stays denied, and ccodolo prints a
 warning. `mcp-proxy.anthropic.com` is refused the same way when no connector is allowed. The other five
-agents have not been watched, so ccodolo allows nothing for them and prints a warning.
-Add their hosts to `allow` until that is done.
+agents have not been watched, so ccodolo allows nothing for them. With `unknown = "deny"` they can reach nothing, and will not work until a person records them or you add their hosts to `allow`.
+
+### Agents Under the Proxy
+
+Every agent is untested under `[network]`. A launch says so in one warning that names the agent and the steps that were not run: a login as a new user, one question that reads and edits a file, a web search, and a session left open past the life of the token. For the five agents with no list, the same warning says that no host is allowed. The record, the support table and what each cell means are in [Agent Support](agent-support.md#under-network). A step that failed stops the launch and says which one.
+
+The Claude Code list comes from one session in the spike. It is not a pass of those steps. To record an agent, run `scripts/verify.sh network-agents AGENT` and follow [Recording an Agent](development/testing.md#recording-an-agent).
 
 ## Merging Global and Project Config
 
