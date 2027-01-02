@@ -35,6 +35,9 @@ const { spawn, spawnSync } = require('child_process');
 const [binDir, workDir] = process.argv.slice(2);
 const stdioServer = path.join(__dirname, 'mcp-stdio.js');
 const TIMEOUT_MS = 60000;
+// How long the fake model waits before it answers: time for the servers an
+// agent launches to start.
+const MODEL_DELAY_MS = 1000;
 const results = [];
 const planBin = process.argv[4];
 const VERIFY_TOKEN = 'verify-token-' + process.pid;
@@ -57,7 +60,11 @@ function fakeModel() {
       req.on('end', () => bodies.push(b));
       res.statusCode = 400;
       res.setHeader('content-type', 'application/json');
-      res.end('{"error":{"message":"fake","type":"invalid_request_error"}}');
+      // The agent exits as soon as this answer arrives. Answered at once, an
+      // agent on a fast machine exits before a stdio server it has just
+      // launched has written its marker, and a server that started looks like
+      // one that did not.
+      setTimeout(() => res.end('{"error":{"message":"fake","type":"invalid_request_error"}}'), MODEL_DELAY_MS);
     });
     s.bodies = bodies;
     s.listen(0, '127.0.0.1', () => resolve(s));
