@@ -43,3 +43,28 @@ func TestParseHold(t *testing.T) {
 		}
 	}
 }
+
+func TestParseForward(t *testing.T) {
+	got, err := parseForward([]string{"--proxy", "10.0.0.2:7001", "127.0.1.1:5432=1", "10.20.0.15:5432=3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.proxy != "10.0.0.2:7001" || len(got.binds) != 2 || got.binds[1].Listen != "10.20.0.15:5432" || got.binds[1].Number != 3 {
+		t.Errorf("got %+v", got)
+	}
+	for _, in := range [][]string{
+		nil,
+		{"--proxy", "10.0.0.2:7001"},
+		{"127.0.1.1:5432=1"},
+		{"--proxy", "nonsense", "127.0.1.1:5432=1"},
+		{"--proxy", "10.0.0.2:7001", "127.0.1.1:5432"},
+		{"--proxy", "10.0.0.2:7001", "127.0.1.1:5432=0"},
+		{"--proxy", "10.0.0.2:7001", "localhost:5432=1"},
+		{"--proxy", "10.0.0.2:7001", "127.0.1.1:0=1"},
+		{"--proxy", "10.0.0.2:7001", "127.0.1.1:5432=x"},
+	} {
+		if _, err := parseForward(in); err == nil {
+			t.Errorf("%v was accepted", in)
+		}
+	}
+}

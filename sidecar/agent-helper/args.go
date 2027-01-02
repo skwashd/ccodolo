@@ -6,6 +6,7 @@
 //	ccodolo-agent hold [--wait <duration>] <addr>... -- <command>...
 //	ccodolo-agent connect <host> <port>
 //	ccodolo-agent known-hosts
+//	ccodolo-agent forward --proxy <addr:7001> <addr:port>=<entry number>...
 //
 // This file holds what builds on every platform: the arguments. The commands
 // need Linux, and are in main_linux.go.
