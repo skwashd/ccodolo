@@ -57,20 +57,32 @@ func BuildWithHelper(rt Runtime, cfg *config.Config, project, projectPath string
 	return BuildWithHelperAndCA(rt, cfg, project, projectPath, force, helperPath, "")
 }
 
+// dockerfileRenderer picks the render for a launch. Only Apple's runtime with
+// [network] on gets the route lock: the image of Docker, with or without
+// [network], is what it was before the lock existed.
+func dockerfileRenderer(rt Runtime, helperPath, caCertPath string) (func(*config.Config) (string, error), error) {
+	switch {
+	case caCertPath != "" && helperPath == "":
+		return nil, errors.New("the proxy's CA needs the helper that comes with the sidecar images")
+	case caCertPath != "" && rt == RuntimeApple:
+		return RenderDockerfileWithLock, nil
+	case caCertPath != "":
+		return RenderDockerfileWithHelperAndCA, nil
+	case helperPath != "":
+		return RenderDockerfileWithHelper, nil
+	}
+	return RenderDockerfile, nil
+}
+
 // BuildWithHelperAndCA is BuildWithHelper for a launch with [network] on: caCertPath
 // is the host path of the public certificate of the project's CA. It is staged at
 // CAContextPath, hashed into the tag, and added to the image's system store, so a
 // new CA gives a new image. An empty caCertPath is BuildWithHelper. The key is
 // never in the build context.
 func BuildWithHelperAndCA(rt Runtime, cfg *config.Config, project, projectPath string, force bool, helperPath, caCertPath string) (string, error) {
-	render := RenderDockerfile
-	switch {
-	case caCertPath != "" && helperPath == "":
-		return "", errors.New("the proxy's CA needs the helper that comes with the sidecar images")
-	case caCertPath != "":
-		render = RenderDockerfileWithHelperAndCA
-	case helperPath != "":
-		render = RenderDockerfileWithHelper
+	render, err := dockerfileRenderer(rt, helperPath, caCertPath)
+	if err != nil {
+		return "", err
 	}
 	dockerfile, err := render(cfg)
 	if err != nil {

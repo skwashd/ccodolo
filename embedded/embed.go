@@ -18,3 +18,12 @@ var Scripts embed.FS
 //
 //go:embed terminfo
 var Terminfo embed.FS
+
+// LockScript is scripts/lock.sh, the route lock of Apple's runtime.
+func LockScript() []byte {
+	data, err := Scripts.ReadFile("scripts/lock.sh")
+	if err != nil {
+		panic(err) // the file is embedded: this is a build error
+	}
+	return data
+}

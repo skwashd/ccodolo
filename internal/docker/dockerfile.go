@@ -2,6 +2,8 @@ package docker
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -52,6 +54,14 @@ type RenderData struct {
 	// is set only for a launch with [network] on, and the image then adds it to
 	// the system store. Empty leaves the image as it was.
 	ProxyCA string
+
+	// Lock adds the route lock of Apple's runtime: iproute2 and util-linux (for
+	// setpriv), and lock.sh. It is set only for a launch with [network] on Apple's
+	// runtime, so the image of Docker, with or without [network], is as it was.
+	Lock bool
+	// LockSHA256 is the hash of lock.sh, written into the Dockerfile so that a
+	// change to the script gives the image another tag.
+	LockSHA256 string
 }
 
 // resolveTools resolves the final, dependency-ordered, deterministically
@@ -118,6 +128,22 @@ func renderDockerfile(cfg *config.Config, helper bool, opts ...renderOption) (st
 type renderOption func(*RenderData)
 
 func withProxyCA() renderOption { return func(d *RenderData) { d.ProxyCA = CAContextPath } }
+
+func withLock() renderOption {
+	return func(d *RenderData) {
+		sum := sha256.Sum256(embedded.LockScript())
+		d.Lock, d.LockSHA256 = true, hex.EncodeToString(sum[:])
+	}
+}
+
+// lockScriptPath is lock.sh in embedded.Scripts.
+const lockScriptPath = "scripts/lock.sh"
+
+// RenderDockerfileWithLock is RenderDockerfileWithHelperAndCA for Apple's runtime:
+// the image also holds the route lock, which is that runtime's entrypoint.
+func RenderDockerfileWithLock(cfg *config.Config) (string, error) {
+	return renderDockerfile(cfg, true, withProxyCA(), withLock())
+}
 
 // CAContextPath is where the staged public certificate of the proxy's CA sits
 // in the build context. Like the helper, a staged file is hashed into the image

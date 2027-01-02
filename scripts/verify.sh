@@ -26,6 +26,8 @@ allowed=""
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/ccodolo-verify
 LOG=$(mktemp)
+# The image that the lock script's checks run in.
+LOCK_IMAGE=ccodolo-verify-lock
 trap 'rm -f "$LOG"' EXIT
 
 fails=0
@@ -219,6 +221,99 @@ gateway_image_checks() {
     bash -c "c=\$(docker create $img) && trap 'docker rm \$c >/dev/null' EXIT && docker cp \$c:/etc/ssl/certs/ca-certificates.crt - | tar -xO | grep -q 'BEGIN CERTIFICATE'"
   check "container/gateway image exports ccodolo-agent as a launch asks" \
     bash -c "docker run --rm --cap-drop ALL --pull never --network none --security-opt no-new-privileges --read-only --entrypoint /ccodolo-agent $img export | head -c 4 | grep -q ELF"
+}
+
+# lock_run NAME COUNT: runs embedded/scripts/lock.sh in a Docker container with
+# the capabilities that Apple's runtime gives the agent's container (NET_ADMIN, SETUID,
+# SETGID and SETPCAP, as root, in /), on a network with COUNT sleeping containers as the
+# sidecars, and writes to the log what the command sees as coder: its uid, its capability sets and
+# no_new_privs, its routes, and whether it can add a route or an address. This tests the
+# script, and not Apple's runtime: it is how the script is checked on Linux. The image is
+# Debian's, with iproute2 added, as the project image is with [network] on Apple.
+lock_run() {
+  local name=$1 net=ccodolo-verify-lock-$$-$1 base=ccodolo-verify-lock-$$-$1-s i addr
+  shift
+  local args=()
+  docker network create "$net" >/dev/null 2>&1 || return 2
+  for i in $(seq 1 "$1"); do
+    docker run -d --rm --network "$net" --name "$base$i" debian:trixie-slim sleep 120 >/dev/null 2>&1 || {
+      docker network rm "$net" >/dev/null 2>&1
+      return 2
+    }
+    addr=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$base$i")
+    args+=(--sidecar "$addr")
+  done
+  # The checks run as coder, after the lock. $1 is the first sidecar's address.
+  local checks='
+    echo "uid=$(id -u)"
+    grep -E "^(CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/self/status
+    ip -4 route
+    ip -4 -o route | wc -l | sed "s/^/routes=/"
+    if ip route add default via 10.255.255.1 2>/dev/null; then echo "add-route=worked"; else echo "add-route=refused"; fi
+    if ip addr add 10.99.99.99/32 dev lo 2>/dev/null; then echo "add-address=worked"; else echo "add-address=refused"; fi
+    if ip route get 1.1.1.1 >/dev/null 2>&1; then echo "public=reachable"; else echo "public=unreachable"; fi
+    if ip route get "$1" >/dev/null 2>&1; then echo "sidecar=reachable"; else echo "sidecar=unreachable"; fi
+    ip -6 route | wc -l | sed "s/^/ipv6-routes=/"
+  '
+  limit 180 docker run --rm --network "$net" --user root --workdir / --cap-drop ALL \
+    --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
+    --entrypoint /etc/ccodolo/lock.sh "$LOCK_IMAGE" "${args[@]}" --workdir /workspace -- /bin/sh -c "$checks" sh "${args[1]}" >"$LOG" 2>&1
+  local rc=$?
+  for i in $(seq 1 "$1"); do docker rm -f "$base$i" >/dev/null 2>&1; done
+  docker network rm "$net" >/dev/null 2>&1
+  return $rc
+}
+
+# lock_script_checks: the lock script, in a Docker container, with one sidecar and with
+# two. A Linux machine runs it in CI. It tests that the routes, IPv6, the capabilities and
+# no_new_privs are what the script says, and not Apple's runtime.
+lock_script_checks() {
+  local count want
+  # The image is built first, with Docker's own capabilities: apt-get and
+  # useradd cannot run with the four that the lock's container gets. It holds
+  # the script with mode 0755, as the project image does: the file in the
+  # repository is not executable, and root without DAC_OVERRIDE cannot run it.
+  if ! printf 'FROM debian:trixie-slim\nRUN apt-get update -qq && apt-get install -y -qq iproute2 && rm -rf /var/lib/apt/lists/* && useradd -m coder && mkdir -p /workspace\nCOPY --chmod=0755 lock.sh /etc/ccodolo/lock.sh\n' |
+    limit 300 docker build -q -t "$LOCK_IMAGE" -f - "$ROOT/embedded/scripts" >"$LOG" 2>&1; then
+    fail "container/lock script: its image builds" "$(tail -n 5 "$LOG" | tr '\n' ' ')"
+    return
+  fi
+  for count in 1 2; do
+    if ! lock_run "n$count" "$count"; then
+      fail "container/lock script with $count sidecar(s): it ran" "$(tail -n 5 "$LOG" | tr '\n' ' ')"
+      continue
+    fi
+    want="uid=1000 routes=$count add-route=refused add-address=refused public=unreachable sidecar=reachable"
+    for w in $want; do
+      if grep -qx "$w" "$LOG"; then
+        pass "container/lock script with $count sidecar(s): $w"
+      else
+        fail "container/lock script with $count sidecar(s): $w" "$(tr '\n' ' ' <"$LOG" | cut -c1-300)"
+      fi
+    done
+    for set in CapInh CapPrm CapEff CapBnd CapAmb; do
+      if grep -Eq "^$set:[[:space:]]+0000000000000000$" "$LOG"; then
+        pass "container/lock script with $count sidecar(s): $set is empty"
+      else
+        fail "container/lock script with $count sidecar(s): $set is empty" "$(grep "^$set" "$LOG")"
+      fi
+    done
+    if grep -Eq '^NoNewPrivs:[[:space:]]+1$' "$LOG"; then
+      pass "container/lock script with $count sidecar(s): no_new_privs is on"
+    else
+      fail "container/lock script with $count sidecar(s): no_new_privs is on" "$(grep '^NoNewPrivs' "$LOG")"
+    fi
+  done
+  # With no sidecar the script refuses, and the container ends. The message is
+  # checked: a script that could not start at all also exits with an error.
+  if limit 60 docker run --rm --user root --workdir / --cap-drop ALL --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
+    --entrypoint /etc/ccodolo/lock.sh "$LOCK_IMAGE" --workdir / -- /bin/true >"$LOG" 2>&1; then
+    fail "container/lock script refuses with no sidecar" "it exited 0"
+  elif grep -q 'no sidecar address was given' "$LOG"; then
+    pass "container/lock script refuses with no sidecar"
+  else
+    fail "container/lock script refuses with no sidecar" "it failed for another reason: $(tail -n 3 "$LOG" | tr '\n' ' ')"
+  fi
 }
 
 # sidecar_checks TMP: an image built with [git] on holds ccodolo-agent, the
@@ -1156,6 +1251,7 @@ mode_container() {
   # The default image has no sidecar helper and no lifeline.
   check "container/default image is unchanged: no helper, no lifeline, no SSH config of ours" limit 60 docker run --rm --entrypoint sh "$image" -c \
     'test ! -e /usr/local/bin/ccodolo-agent && ! grep -q CCODOLO_LIFELINE /usr/local/bin/ccodolo-startup && test ! -e /etc/ssh/ssh_config.d/00-ccodolo.conf'
+  lock_script_checks
   sidecar_checks "$tmp"
   not_run "container/launch with MCP and plugin limits" "needs a login-free agent run in a container; do it by hand with the steps in docs/development/testing.md"
 }

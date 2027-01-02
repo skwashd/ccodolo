@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/skwashd/ccodolo/embedded"
 )
@@ -22,7 +23,10 @@ func ImageTag(project, agentName, dockerfile string, staged []stagedFile) string
 	h.Write([]byte(dockerfile))
 
 	hashEmbeddedFS(h, embedded.Dotfiles)
-	hashEmbeddedFS(h, embedded.Scripts)
+	// lock.sh is only in the image of Apple's runtime with [network] on, which
+	// hashes it through a line of its Dockerfile (RenderData.LockSHA256). Hashing
+	// it here as well would change the tag of every other image.
+	hashEmbeddedFS(h, embedded.Scripts, lockScriptPath)
 	hashEmbeddedFS(h, embedded.Terminfo)
 
 	// Include staged build-context files (relative path, mode, contents),
@@ -43,9 +47,9 @@ func ImageTag(project, agentName, dockerfile string, staged []stagedFile) string
 // back to back into one stream — leaves the tag unchanged and ImageExists
 // reuses the stale image. Mode is not hashed: embed.FS reports every file as
 // 0444, so it carries no information.
-func hashEmbeddedFS(w io.Writer, fsys fs.FS) {
+func hashEmbeddedFS(w io.Writer, fsys fs.FS, skip ...string) {
 	_ = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || slices.Contains(skip, path) {
 			return err
 		}
 		data, err := fs.ReadFile(fsys, path)

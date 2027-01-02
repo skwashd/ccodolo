@@ -13,6 +13,9 @@ RUN apt update && apt upgrade -y \
     fzf \
     git \
     gpg \
+{{- if .Lock }}
+    iproute2 \
+{{- end }}
     jq \
     libatomic1 \
     less \
@@ -25,6 +28,9 @@ RUN apt update && apt upgrade -y \
     sudo \
     tmux \
     unzip \
+{{- if .Lock }}
+    util-linux \
+{{- end }}
     vim \
     xxd \
     xz-utils \
@@ -96,6 +102,12 @@ RUN update-ca-certificates
 # because they may echo secrets.
 COPY --chmod=0755 scripts/git-hygiene.sh scripts/session.sh /etc/ccodolo/
 COPY --chmod=0644 scripts/tmux.conf /etc/ccodolo/tmux.conf
+{{- if .Lock }}
+# Apple's runtime starts the container as root with this script as the entrypoint,
+# and it ends as coder with no capabilities. See embedded/scripts/lock.sh.
+# lock.sh sha256 {{ .LockSHA256 }}: a change to the script gives the image another tag.
+COPY --chmod=0755 scripts/lock.sh /etc/ccodolo/lock.sh
+{{- end }}
 {{- if .Helper }}
 COPY --chmod=0755 {{ .HelperSource }} /usr/local/bin/ccodolo-agent
 {{- if .SignLink }}
