@@ -1049,9 +1049,12 @@ net_probes() {
 # the agent. A real forge, git and gh are for a person: see the end.
 net_credential_checks() {
   local tmp=$1 nimage=$2
-  local d=$tmp/net-cred agent=ccodolo-verify-net-cred-$$ real
+  local d=$tmp/net-cred agent=ccodolo-verify-net-cred-$$ real held
   real="FAKE-VERIFY-$(date +%s)-$$-0123456789"
-  if ! API_TOKEN=$real net_start "$d" -unknown deny -allow httpbin.org,postman-echo.com -cred API_TOKEN=httpbin.org; then
+  # HELD_TOKEN stands for a secret that [secrets] fetched and that is not a credential: the proxy holds it,
+  # the agent has a replacement token, and the swap is at the hosts of -allow.
+  held="FAKE-HELD-$(date +%s)-$$-9876543210"
+  if ! API_TOKEN=$real HELD_TOKEN=$held net_start "$d" -unknown deny -allow httpbin.org,postman-echo.com -cred API_TOKEN=httpbin.org -secret HELD_TOKEN; then
     fail "container/credentials: the sidecars start with a credential" "netsession start failed"
     return
   fi
@@ -1072,6 +1075,9 @@ net_credential_checks() {
     bash -c "! docker inspect $proxy | grep -qF '$real' && ! docker logs $proxy 2>&1 | grep -qF '$real' && ! grep -rqF '$real' '$d/logs'"
   check "container/credentials: the real value is not in the environment of any process of the agent" \
     bash -c "! docker exec $agent sh -c 'cat /proc/[0-9]*/environ' 2>/dev/null | grep -qaF '$real'"
+  # A secret that is not a credential is held too.
+  check "container/held secrets: the agent has a replacement token of the same length, and neither the real value nor the proxy's copy is in an inspect output, a log or a process environment of the agent" \
+    bash -c "v=\$(docker exec $agent printenv HELD_TOKEN) && test \"\$v\" != '$held' && test \${#v} = ${#held} && ! docker inspect $agent $proxy | grep -qF '$held' && ! docker logs $proxy 2>&1 | grep -qF '$held' && ! grep -rqF '$held' '$d/logs' && ! docker exec $agent sh -c 'cat /proc/[0-9]*/environ' 2>/dev/null | grep -qaF '$held'"
   # The swap, at the host it is for, over TLS.
   net_must_work "credentials: the proxy swaps the placeholder at its host (the echo shows the real value)" \
     "curl -s -m 30 -H \"Authorization: Bearer \$API_TOKEN\" https://httpbin.org/headers | grep -qF '$real'"
@@ -1088,8 +1094,19 @@ net_credential_checks() {
     'test "$(curl -s -m 30 -o /dev/null -D - -H "Authorization: Bearer attacker-key-0123456789" https://httpbin.org/headers | tr -d "\r" | grep -i "^x-ccodolo-denied:" | cut -d" " -f2)" = credential_pinned'
   net_must_work "credentials: another key in x-api-key is refused too" \
     'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" -H "x-api-key: attacker-key-0123456789" https://httpbin.org/headers)" = 403'
+  # The swap of a secret that has no host list of its own: at the hosts that allow names, over TLS, in a header.
+  net_must_work "held secrets: the replacement token is swapped at an allowed host (the echo shows the real value)" \
+    "curl -s -m 30 -H \"Authorization: Bearer \$HELD_TOKEN\" https://postman-echo.com/headers | grep -qF '$held'"
+  net_must_work "held secrets: the replacement token is swapped at the host of a credential too, in a header that is not pinned" \
+    "curl -s -m 30 -H \"X-Held: \$HELD_TOKEN\" https://httpbin.org/headers | grep -qF '$held'"
+  net_must_work "held secrets: the replacement token at a host that is not in allow is refused" \
+    'test "$(curl -s -m 30 -o /dev/null -D - -H "Authorization: Bearer $HELD_TOKEN" https://example.net/ | tr -d "\r" | grep -i "^x-ccodolo-denied:" | cut -d" " -f2)" = secret_leak'
+  net_must_work "held secrets: the replacement token in the query at an allowed host is refused" \
+    'test "$(curl -s -m 30 -o /dev/null -w "%{http_code}" "https://postman-echo.com/get?t=$HELD_TOKEN")" = 403'
+  net_must_work "held secrets: the real value, if the agent had it, is refused at an allowed host" \
+    "test \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $held' https://postman-echo.com/headers)\" = 403"
   check "container/credentials: the log of the proxy has the decisions and not the real value" \
-    bash -c "grep -q secret_leak '$d/logs/proxy.log' && grep -q credential_pinned '$d/logs/proxy.log' && ! grep -qF '$real' '$d/logs/proxy.log'"
+    bash -c "grep -q secret_leak '$d/logs/proxy.log' && grep -q credential_pinned '$d/logs/proxy.log' && ! grep -qF '$real' '$d/logs/proxy.log' && ! grep -qF '$held' '$d/logs/proxy.log'"
   docker kill "$agent" >/dev/null 2>&1
   sleep 5
   docker rm -f "$agent" >/dev/null 2>&1

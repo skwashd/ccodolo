@@ -30,7 +30,12 @@ package netpolicy_test
 //
 //	"secrets": { "<name>": { "credentials": { "GH_TOKEN": { "hosts": [...],
 //	                         "value": "...", "placeholder": "..." } },
-//	                       "passed": { "NPM_TOKEN": "..." } } }
+//	                       "held": { "NPM_TOKEN": { "value": "...", "placeholder": "..." } } } }
+//
+// A held secret is one that [secrets] fetched and that is not a credential: it has no
+// hosts of its own, and its placeholder is swapped at the hosts that the case's policy
+// allows by the user's own entries (netpolicy.SwapPatterns).
+
 //	"state": { "secrets": "<name>" }
 //
 // A value in the file is made up and looks like no provider's token. A request
@@ -305,7 +310,8 @@ func TestLeakSet(t *testing.T) {
 				if !ok {
 					t.Fatalf("no secrets %q", name)
 				}
-				st.Secrets = def.set(t)
+				st.Secrets = def.set(t, st.Policy)
+
 				req = def.expandRequest(t, req)
 			}
 			in := req.request()

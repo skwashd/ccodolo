@@ -95,7 +95,7 @@ func startSidecarWithUpstream(t *testing.T, up **upstream, mk func(port int) sid
 	// certificate first by starting the upstream with a throwaway sidecar
 	// directory, which the sidecar then reuses.
 	dir := shortDir(t)
-	cert := makeUpstreamCert(t, dir, "up.test", "other.test", "private.test", "loop.test", "ten.test", "meta.test", "pub.test", "z.wild.test", "registry.local.test", "localhost")
+	cert := makeUpstreamCert(t, dir, "up.test", "other.test", "private.test", "loop.test", "ten.test", "meta.test", "pub.test", "z.wild.test", "wild.test", "a.b.wild.test", "registry.local.test", "localhost")
 	u := startUpstream(t, cert, h)
 	*up = u
 	o := mk(u.port)

@@ -635,9 +635,10 @@ ordered list of named checks, and a request that no check decides is refused.
    belongs to the proxy sidecar: iron-proxy's `upstream_deny_cidrs`, and the lookup in
    `proxysidecar.Guard`, which gives the code `private_address`. See [Private Addresses](#private-addresses).
 3. **DNS over HTTPS.** It comes before `allow`, so listing a server does not help.
-4. **Known secrets.** The `secrets` check, which is `checkSecrets` in `decide_secrets.go`. Four rules, in this order: the real value of a name
-   in `[network.credentials]`, anywhere, is `secret_leak`; its placeholder anywhere but a header of a request to one of its hosts over TLS is
-   `secret_leak`; the value of another secret that was passed in is `secret_host` unless the host is in `allow`; and a host that has a credential refuses a
+4. **Known secrets.** The `secrets` check, which is `checkSecrets` in `decide_secrets.go`. Four rules, in this order: the real value of any secret that the proxy holds,
+   anywhere, is `secret_leak`; the placeholder of a credential anywhere but a header of a request to one of its hosts over TLS is
+   `secret_leak`; the placeholder of any other secret anywhere but a header of a request over TLS to a host that `netpolicy.SwapPatterns` gives is
+   `secret_leak` too; and a host that has a credential refuses a
    credential that is not our placeholder (`credential_pinned`). See [Credentials](#credentials).
 5. **`deny`**, then the **bad site and repository lists** (`lists`): a host, a URL or a repository that a list names, except the
    agent's own provider hosts. See [Bad Site Lists](#bad-site-lists).
@@ -1056,34 +1057,64 @@ measured here, and `scripts/verify.sh judge` is how it will be.
 
 ## Credentials
 
-The agent gets a placeholder. iron-proxy swaps in the real value, and only for
-the host it belongs to. Task 13 built this, and where this page and
-`plans/network-and-git/13-credentials.md` differed, the task file won.
+The agent gets a placeholder, and the proxy holds the real value. iron-proxy swaps it in, and only
+where it belongs. Task 13 built this, and where this page and
+`plans/network-and-git/13-credentials.md` differed, the task file won. The maintainer then decided, on
+27 December 2026, that **every value that `[secrets]` fetches is held by the proxy**, whether or not it is
+in `[network.credentials]`. The page says what is built now.
 
-The user names each one, with its hosts:
+The user names a credential with its hosts:
 
 ```text
 [network.credentials]
 GH_TOKEN = ["github.com", "api.github.com"]
 ```
 
-The value comes from `[secrets]`, or from the host's environment. ccodolo never decides by
+| Where the value comes from | In the container | The proxy |
+|----------------------------|------------------|-----------|
+| A name in `[network.credentials]`: from `[secrets]`, or else the host's environment | A placeholder | Swaps it at the listed hosts, pins them, refuses it elsewhere |
+| Any other variable of `[secrets]` | A replacement token, which this page also calls a placeholder | Swaps it at `netpolicy.SwapPatterns` of the policy, pins nothing, refuses it elsewhere |
+| `passthrough_vars` | The real value | Given none and searches for none |
+| `[environment]` | The literal text | Nothing |
+
+ccodolo never decides by
 itself that a variable is a credential, and there is no list of well known names: only the
-prefixes of tokens, for the shape of a placeholder. `passthrough_vars` still puts the real
-value in the container, and the proxy refuses it at any host that is not in `allow`. The same
-name in both stops the launch, because one asks for the real value and the other for a
-placeholder.
+prefixes of tokens, for the shape of a placeholder. A name in `passthrough_vars` that `[secrets]` also fetches stops the
+launch, and so does one in `[network.credentials]`, because one asks for the real value and the other for a placeholder. `secrets.CheckConflicts` stops the first
+(it always did, with or without `[network]`), and `config.validateCredentialClashes` the second.
 
 - A leaked placeholder is worth nothing.
 - A placeholder sent to the wrong host is a near certain sign of a leak. It is
-  refused and shown in the dashboard.
+  refused and shown in the dashboard. The same is said for a placeholder where it is not swapped, which is harmless
+  in itself and means that the request will not work.
+- The real value of a secret that the proxy holds, seen in a request, got out some other way: `secret_leak` anywhere.
+
+### What the Launch Decides
+
+`netcred.Collect` takes the fetched secrets, the credentials and `passthrough_vars`, and returns the bundle, or an error that names variables and never a value. Decisions, each with a reason:
+
+- **A short value stops the launch.** Under 8 characters, a token that is safe to search for cannot be made, and the alternative, to hand the agent the real value with a warning, hides the most
+  important property (the agent never holds a fetched secret) in a line of output. A short secret from a provider is plausible (a region, a port), and the message says to move it to `[environment]`.
+- **An `AWS_` name from `[secrets]` stops the launch.** The AWS tools sign each request with the key, and send the signature. A token would fail every signed request, quietly and far from the cause.
+  `[network.credentials]` already refused the prefix. The message says to use `passthrough_vars`, which is the honest cost: the real value in the container, with no protection. Passing it through with a warning was the other option, and was
+  not chosen for the reason above.
+- **A value that is an empty string is left alone.** There is nothing to hold.
+- **A credential and any other variable with the same value stop the launch.** A credential is swapped only at its hosts, and another name for the same value would be swapped at every allowed host.
+  A `passthrough_vars` value that equals a held value would hand the agent the real one.
+- **More than `MaxSecrets` (64) secrets stop the launch.** `netpolicy.NewSecretSet` runs on the host before any container, as it does in the proxy, and names the secrets over the limit.
+- **Hosts of a secret with no list.** The user's own rules, which the policy records as the reasons `allow` and `@preset` of each rule. The agent's own hosts and those of `mcp` servers are left out unless the user also wrote them. A key for the
+  agent's own provider in `[secrets]` is then not swapped at the provider, which the launch lines and the docs say. The reason: the user did not choose those hosts, and some are for telemetry or updates. A rule with port 80 is plain HTTP and is named as unswappable.
+  The patterns are fixed at load, as the credentials are: a reload does not change them.
+- **Startup hooks** (`StartupHook` and `StartupHookVars` in `internal/tool/tool.go`) get the variables of the container, which hold the tokens. One catalog tool has a hook that uses a secret: `acli`, which logs in to Jira with `JIRA_TOKEN`. The
+  hook stores the token, and later requests carry it in an HTTP Basic header, which the swap decodes. Not run against a real Jira.
 
 ### Where Each Piece Is
 
 | Piece | Where |
 |-------|-------|
 | The placeholder, the choice of values, the launch lines | `internal/netcred`. Pure, with an injectable source of randomness. |
-| The value of each name, and the list that the agent gets | `cmd/netlaunch.go`. `startNetwork` calls `netcred.Collect`, and `runWithNetwork` gives the agent `nl.agentVars`, which is `Bundle.AgentVars` of the fetched secrets. |
+| The value of each name, and the list that the agent gets | `cmd/netlaunch.go`. `startNetwork` calls `netcred.Collect`, and `runWithNetwork` gives the agent `nl.agentVars`, which is `Bundle.AgentVars` of the fetched secrets: each is a token. |
+| The hosts of a secret with no list of its own | `netpolicy.SwapPatterns` and `SecretSet.swapsAt`, in `swaphosts.go`. `proxysidecar.planSwaps` gives the same patterns to iron-proxy as rules with `ports`. |
 | The wire | `proxywire.SecretValue` in `LoadRequest.Secrets`, made by `EncodeLoadSecrets`. `CheckSecrets` is the check of names that both sides run. |
 | The set that is searched | `netpolicy.SecretSet`, a field of `State`. It lives in the proxy sidecar's memory and is built from the load document. `decisiond.Config.Secrets` carries it. |
 | The check | `checkSecrets` in `internal/netpolicy/decide_secrets.go`, in the place that task 09 left for it, before `deny`. |
@@ -1098,7 +1129,8 @@ by the tests in `internal/proxysidecar/iron_secrets_test.go` against the real bi
 |----------|--------|
 | What does `replace` match? | The text `proxy_value`, in every header when `match_headers` is empty. `match_path`, `match_query` and `match_body` are off by default, and ccodolo leaves them off. |
 | Does it decode HTTP Basic? | Yes, for the `Authorization` header only: when the value starts with exactly `Basic ` and the rest decodes as standard padded base64, it decodes it, replaces in the text, and encodes it again. An unpadded value, or Basic in another header, is not decoded, so a placeholder inside it is not found and not swapped. |
-| Can it be limited to hosts? | Yes, with `rules`: a `host` (a glob, matched without the port and ignoring case) and `require_tls`. No `ports` is set, so a host matches on any port that the proxy accepts. |
+| Can it be limited to hosts? | Yes, with `rules`: a `host` (a glob, matched without the port and ignoring case), `require_tls` and `ports`. A credential's rule sets no `ports`, so a host matches on any port that the proxy accepts. The rule of a secret with no list of its own sets the port of the entry of `allow`. |
+| Does a glob match a wildcard of `allow`? | `*.example.com` matches any subdomain at any depth **and `example.com`**, which an entry of `allow` does not. The decision service refuses the placeholder at a host that no entry names, before iron-proxy sees it, so the extra reach is closed there. `TestIron_HeldSwapGlobReachesTheApexToo` pins what iron-proxy does. Every form of `allow` can be written as a rule, except an entry with port 80, which is plain HTTP and is named at launch. |
 | Does it act on plain HTTP? | Not with `require_tls: true`, which ccodolo sets on every rule. A test sends the placeholder over plain HTTP and the server gets it unchanged. |
 | Where is the real value read from? | A `source` of type `env` (a variable of iron-proxy's own environment) or `file`. Both are read lazily, at the first request that needs the value, and kept: a file cannot be deleted at a time that is known. |
 | What if no placeholder is there? | Nothing happens when `require` is off, and ccodolo leaves it off, because a public request with no credential has to pass. |
@@ -1167,8 +1199,9 @@ brotli or zstd would need a package: the standard library has neither and no dep
 **The size of the search table.** It was about 23 pattern bytes for each byte of a value, with a full row of the table for each. A credential of 1 KB (and a placeholder as long) needed 10 MB, 10 KB needed 106 MB, and 50 KB needed 530 MB, which killed the proxy during `load`.
 Now a value of more than `WindowBytes` (64) is searched for by a window of 64 bytes from its middle, in every form, so the table is about 0.5 MB whatever the length (0.56, 0.52 and 0.62 MB for the same three). Every form of a value
 contains the same form of a window of it, so a request with the whole value, in any form, has the window and is found: the forms are made a byte at a time (escapes, hex), or for base64 at all three alignments with the edge characters dropped. A request with only the window is
-found too, which is a leak of a part. The middle is used because the start and end of a key file are the same in every key. At most `MaxSecrets` (64) values are searched for, credentials first. A passed in value over that is dropped, and the set is refused if it needs
-more than `MaxTableBytes` (96 MiB) or has more than 64 credentials. The launch builds the same set on the host, before any container, and names each shortened and each dropped variable.
+found too, which is a leak of a part. The middle is used because the start and end of a key file are the same in every key. At most `MaxSecrets` (64) secrets are held, each searched for as its value and as its placeholder, and
+more is an error that names the ones over: a secret that is left out could be sent anywhere, or have a placeholder that nothing refuses. 64 secrets of 50 KB each need a table of 23 MiB, and the set is refused if it needs
+more than `MaxTableBytes` (96 MiB). The launch builds the same set on the host, before any container, and names each shortened variable.
 
 
 Performance, in `BenchmarkSearch5MB` and `BenchmarkDecide5MBBody`, on one Linux arm64 machine with 8 secrets (4 credentials, with a placeholder each, and 4 more):
@@ -1180,12 +1213,13 @@ returns the variable and the place of each match. Both take the set that the pro
 
 ### The Four Rules
 
-In `checkSecrets`, in this order. A real credential value is checked before a placeholder, and both before a passed through value, so the code is the most serious.
+In `checkSecrets`, in this order. A real value is checked before a placeholder, so the code is the most serious.
 
-1. The real value of a credential, anywhere: `secret_leak`. The agent never has it.
-2. A placeholder: passes when every place it was found is a header value, the host is one of its own, and the request is over TLS. Otherwise `secret_leak`. A
+1. The real value of any secret that the proxy holds, a credential or not, anywhere: `secret_leak`. The agent never has it.
+2. A placeholder of a credential: passes when every place it was found is a header value, the host is one of its own, and the request is over TLS. Otherwise `secret_leak`. A
    placeholder in a header in a form that iron-proxy does not swap (base64 of it, outside Basic) passes too, because it is in a header at its own host and harmless.
-3. A value passed in that is not a credential: `secret_host` unless the host is in `allow` (not `unknown = "allow"`). It does not ask the user to allow the host.
+3. A placeholder of any other secret: the same, with `swapsAt(host, port)` in place of the credential's own host. Not pinned. There is no code for a value that was passed in: the agent has no real value to send
+   anywhere, and `passthrough_vars` is not searched for, so no case needs one. A request over plain HTTP is refused by the port check before this rule, as `plain_http`, so the rule never sees it.
 4. Pinning, for a host that is in the hosts of any credential. Headers: `authorization`, `proxy-authorization`, `x-api-key`, `private-token` and `cookie`, from the
    task, and `x-goog-api-key`, `api-key`, `x-auth-token` and `x-access-token`, which a provider reads in the same way. Each non empty value must contain a placeholder of the
    host, and what is left after taking the placeholder out must be nothing, a word such as `Bearer`, for HTTP Basic a user name of up to 64 plain characters with an
@@ -1193,6 +1227,8 @@ In `checkSecrets`, in this order. A real credential value is checked before a pl
    because our placeholder is never swapped in a query. A request with no credential passes.
 
 A reload may not change the credentials: the swap in iron-proxy and the set were made from them at load. An attempt is refused, and the proxy keeps what it has.
+The hosts of a secret with no list of its own are fixed at load too, from the policy of the load document. A reload that adds a host to `allow` is accepted, and the host
+is allowed, but a token sent there is refused as `secret_leak`, because iron-proxy was not set up to swap there. The docs tell the user to start a session.
 A policy that lists a credential for a host and a `State` that has no set refuses the requests to that host with `internal_error`, so a bug cannot turn pinning off.
 
 ### Gaps

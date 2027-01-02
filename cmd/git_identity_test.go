@@ -84,6 +84,24 @@ func TestGitIdentityVarsCheck(t *testing.T) {
 	if err := checkGitIdentityVars(&config.Config{PassthroughVars: []string{"EMAIL"}}, other, hostValue); err != nil {
 		t.Errorf("no section: %v", err)
 	}
+	// With [network] on, a secret reaches the container as a replacement token, so
+	// the same address is refused too, and so is a name in [network.credentials].
+	held := gitCfg(nil, nil)
+	held.Network = &config.NetworkConfig{Unknown: "deny"}
+	err = checkGitIdentityVars(held, same, hostValue)
+	if err == nil || !strings.Contains(err.Error(), "replacement token") || strings.Contains(err.Error(), "dave@example.com") {
+		t.Errorf("a held secret: %v", err)
+	}
+	held.Network.Credentials = map[string][]string{"GIT_COMMITTER_EMAIL": {"example.com"}}
+	if err := checkGitIdentityVars(held, nil, hostValue); err == nil || !strings.Contains(err.Error(), "[network.credentials]") {
+		t.Errorf("a credential: %v", err)
+	}
+	// Signing off: nothing is refused for the address, so nothing stops here.
+	unsigned := gitCfg(boolPtr(false), nil)
+	unsigned.Network = &config.NetworkConfig{Unknown: "deny"}
+	if err := checkGitIdentityVars(unsigned, same, hostValue); err != nil {
+		t.Errorf("signing off: %v", err)
+	}
 }
 
 // With [git] off, a launch is what it was: the same environment and the same

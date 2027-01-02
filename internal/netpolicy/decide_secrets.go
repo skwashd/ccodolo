@@ -68,7 +68,7 @@ type secretHits struct {
 // secret to a place it was not meant for, and a request to the host of a
 // credential that carries another credential. It has four rules:
 //
-//  1. The real value of a name in [network.credentials], in any form and in any
+//  1. The real value of any secret that the proxy holds, in any form and in any
 //     place, is refused for any host. The agent never has it, so a request
 //     that does was made by something that read it from the proxy or the user's
 //     machine: it is marked as a likely leak.
@@ -76,8 +76,9 @@ type secretHits struct {
 //     own hosts, over TLS, passes. Anywhere else it is refused and marked as a
 //     likely leak: another host, the URL, a header name, the body, or plain
 //     HTTP. iron-proxy swaps it in a header only.
-//  3. The value of any other secret, passed in by the user, is refused unless
-//     the host is in allow.
+//  3. The placeholder of a secret that [secrets] fetched and that is not a
+//     credential follows the same rule, with the hosts that SwapPatterns gives
+//     in place of the credential's own, and with no pinning: no host is its own.
 //  4. Pinning. A request to a host that has a credential must not carry any
 //     other credential in a header that carries one, or in a query key that
 //     names one. A request with no credential passes.
@@ -106,27 +107,22 @@ func checkSecrets(c *Call) *Decision {
 	for _, e := range found {
 		en := set.entries[e]
 		switch en.kind {
-		case kindCredentialValue:
+		case kindValue:
 			return &Decision{Code: CodeSecretLeak, Secret: en.name}
 		case kindPlaceholder:
 			if h.other[e] || !set.ownsHost(en.cred, c.Host) || !c.TLS {
 				return &Decision{Code: CodeSecretLeak, Secret: en.name}
 			}
+		case kindHeldPlaceholder:
+			// Harmless where it is not swapped, since the agent has nothing real to send,
+			// but the request will not work, and it may be a probe for where the
+			// swap happens. The answer is the same as for a credential's.
+			if h.other[e] || !c.TLS || !set.swapsAt(c.Host, c.Port) {
+				return &Decision{Code: CodeSecretLeak, Secret: en.name}
+			}
 		}
 	}
-	_, allowedHost := c.State.Policy.Allowed(c.Host, c.Port)
-	var passed []string
-	for _, e := range found {
-		if en := set.entries[e]; en.kind == kindPassedThrough && !allowedHost && !slices.Contains(passed, en.name) {
-			passed = append(passed, en.name)
-		}
-	}
-	if len(passed) > 0 {
-		// Adding the host to allow does make the request pass, so the refusal says
-		// so, and it names the variables (never a value) so that the user can see
-		// which setting matched. Variables with the same value are named together.
-		return &Decision{Code: CodeSecretHost, Secret: strings.Join(passed, ","), Hint: true}
-	}
+
 	// Rule 4.
 	if creds := set.credentialsFor(c.Host); len(creds) > 0 {
 		if d := set.pin(c, creds); d != nil {

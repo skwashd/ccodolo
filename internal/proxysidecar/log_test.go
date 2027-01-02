@@ -133,7 +133,7 @@ func TestServerNameReadsARealClientHello(t *testing.T) {
 // in its middle is too. The value is 24 bytes, so that its base64 has no padding.
 func TestLogRedactsEveryFormOfASecret(t *testing.T) {
 	v := []byte("sk-live-0123456789abcdef")
-	set, err := netpolicy.NewSecretSet([]netpolicy.SecretInput{{Name: "API_KEY", Value: v}})
+	set, err := netpolicy.NewSecretSet([]netpolicy.SecretInput{{Name: "API_KEY", Value: v, Placeholder: []byte("PLACEHOLDER-api-key-zxcvbnm")}})
 	if err != nil {
 		t.Fatal(err)
 	}

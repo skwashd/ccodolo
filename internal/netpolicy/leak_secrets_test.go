@@ -23,22 +23,28 @@ type leakCredential struct {
 	Placeholder string   `json:"placeholder"`
 }
 
-type leakSecrets struct {
-	Credentials map[string]leakCredential `json:"credentials"`
-	Passed      map[string]string         `json:"passed"`
+type leakHeld struct {
+	Value       string `json:"value"`
+	Placeholder string `json:"placeholder"`
 }
 
-// set builds the SecretSet that the definition describes.
-func (ls leakSecrets) set(t *testing.T) *netpolicy.SecretSet {
+type leakSecrets struct {
+	Credentials map[string]leakCredential `json:"credentials"`
+	Held        map[string]leakHeld       `json:"held"`
+}
+
+// set builds the SecretSet that the definition describes, for the policy of the case.
+func (ls leakSecrets) set(t *testing.T, p *netpolicy.Policy) *netpolicy.SecretSet {
 	t.Helper()
 	var in []netpolicy.SecretInput
 	for name, c := range ls.Credentials {
 		in = append(in, netpolicy.SecretInput{Name: name, Credential: true, Hosts: c.Hosts, Value: []byte(c.Value), Placeholder: []byte(c.Placeholder)})
 	}
-	for name, v := range ls.Passed {
-		in = append(in, netpolicy.SecretInput{Name: name, Value: []byte(v)})
+	for name, h := range ls.Held {
+		in = append(in, netpolicy.SecretInput{Name: name, Value: []byte(h.Value), Placeholder: []byte(h.Placeholder)})
 	}
-	s, err := netpolicy.NewSecretSet(in)
+	swap, _ := netpolicy.SwapPatterns(p)
+	s, err := netpolicy.NewSecretSet(in, netpolicy.WithSwapPatterns(swap))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +64,13 @@ func (ls leakSecrets) expand(t *testing.T, s string) string {
 			if parts[1] != "" {
 				v = c.Placeholder
 			}
-		} else if p, ok := ls.Passed[parts[3]]; ok && parts[1] == "" {
-			v = p
+		} else if h, ok := ls.Held[parts[3]]; ok {
+			v = h.Value
+			if parts[1] != "" {
+				v = h.Placeholder
+			}
 		} else {
+
 			t.Fatalf("no secret %q for %s", parts[3], m)
 		}
 		b := []byte(v)

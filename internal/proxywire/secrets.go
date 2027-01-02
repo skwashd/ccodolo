@@ -17,14 +17,18 @@ import (
 // the host clears afterwards.
 //
 // A credential is a name in [network.credentials]. Its hosts are in the policy,
-// and only there. A secret that is not a credential is a value that the user
-// passed in through passthrough_vars or [secrets], which the agent also holds.
+// and only there, and they are pinned to it. Every other secret is a value that
+// [secrets] fetched: the proxy holds it, the agent has a placeholder in its
+// place, and the proxy swaps it at the hosts that the user allowed
+// (netpolicy.SwapPatterns). The values of passthrough_vars are not here: the
+// agent holds the real ones and the proxy does not look for them.
 type SecretValue struct {
 	Name       string `json:"name"`
 	Credential bool   `json:"credential,omitempty"`
 	// Value is the real value, in base64 on the wire.
 	Value []byte `json:"value"`
-	// Placeholder is what the agent holds in its place. It is not secret.
+	// Placeholder is what the agent holds in its place. It is not secret. Every secret
+	// has one.
 	Placeholder []byte `json:"placeholder,omitempty"`
 }
 
@@ -97,9 +101,9 @@ func Clear(secrets []SecretValue) {
 }
 
 // CheckSecrets is the refusals of "load" that depend on the policy and the
-// names of the secrets, and not on a value: every credential of the policy has
-// a secret of that name, with a placeholder, and no secret says it is a
-// credential that the policy does not list. It names variables only. The proxy
+// names of the secrets, and not on a value: every secret has a placeholder,
+// every credential of the policy has a secret of that name, and no secret says
+// it is a credential that the policy does not list. It names variables only. The proxy
 // calls it when it loads, and the host calls it before the sidecars start.
 func CheckSecrets(pol *netpolicy.Policy, secrets []SecretValue) error {
 	creds := map[string]bool{}
@@ -112,11 +116,11 @@ func CheckSecrets(pol *netpolicy.Policy, secrets []SecretValue) error {
 			return fmt.Errorf("the secret %s is in the settings twice", s.Name)
 		}
 		seen[s.Name] = true
+		if len(s.Placeholder) == 0 {
+			return fmt.Errorf("the secret %s has no placeholder, and the agent must not be given the real value", s.Name)
+		}
 		if s.Credential {
 			creds[s.Name] = true
-			if len(s.Placeholder) == 0 {
-				return fmt.Errorf("the credential %s has no placeholder", s.Name)
-			}
 		}
 	}
 	var names []string

@@ -88,21 +88,36 @@ A secret may not have the same name as:
   another `--secrets` source.
 
 The error names each secret, the source it came from, and what it conflicts
-with. Rename or remove one of the two. A secret that has the same name as a
+with. Rename or remove one of the two. With [`[network]`](network.md) on, the message for `passthrough_vars` also says what each one asks for.
+A secret that has the same name as a
 host variable which is *not* in `passthrough_vars` is fine: the container
-gets the secret.
+gets the secret, or a replacement token for it when `[network]` is on.
 
-## A Secret That the Agent Does Not Get
+## With `[network]` On, the Agent Does Not Get the Value
 
-With [`[network]`](network.md) on, a name in [`[network.credentials]`](network.md#credentials) changes what the
-container receives. The container gets a placeholder under that name, and not the value that the source fetched. The
-real value goes to the proxy sidecar and nowhere else, and the proxy swaps it in at the hosts you list.
-A secret that is not in `[network.credentials]` is set in the container as above.
+With [`[network]`](network.md) on, **no variable from `[secrets]` reaches the container with its real value.** The container gets a replacement
+token under the same name, and the real value goes to the proxy sidecar and nowhere else. The proxy swaps the real value in, in a request header, over HTTPS:
+
+- for a name in [`[network.credentials]`](network.md#credentials), at the hosts that you list for it, and those hosts are pinned to it;
+- for every other variable, at the hosts that you listed in `allow` (an entry or a preset), and nowhere else. The agent's own hosts and the hosts of `mcp` servers
+  count only if you listed them too. A key for the agent's own provider that you fetch here is not swapped at that provider until you add its host to `allow`, or name the key in `[network.credentials]`.
+
+`passthrough_vars` and `[environment]` are not changed by `[network]`: the container gets the real value, and the proxy does not look for it.
+
+Because the container holds a token, a secret that the agent uses for anything but a header sent to an allowed host stops working: a value in a request body or query, a
+database password on a `tcp` entry, a key that a program signs requests with (AWS), an SSH key, a value that a program reads and does not send. [What Stops Working](network.md#what-stops-working)
+has the list and what to do. In short, a value that is not a secret goes in `[environment]`, and a value that the agent must hold for real goes in `passthrough_vars`, and not in `[secrets]`.
+
+The launch stops, before any container starts, and names the variable, when:
+
+- a variable from `[secrets]` has a value under 8 characters. It cannot be given a token that no other text could be mistaken for, and the agent must not get the real value quietly. Move a setting such as a port to `[environment]`;
+- a variable from `[secrets]` has a name that starts with `AWS_`. The AWS tools sign each request and do not send the key, so a token would fail every call. Use `passthrough_vars` for it, and take it out of the source;
+- the same name is a secret and in `passthrough_vars` (this stops the launch without `[network]` too): one asks for the real value and the other for a token;
+- there are more than 64 secrets, which is as many as the proxy holds.
 
 The value of a credential comes from `[secrets]` first, and then from the environment of the shell that runs ccodolo.
-A credential with no value, or one under 8 characters, stops the launch and names the variable. With `[network]` on, the proxy
-also looks for every other secret, and every `passthrough_vars` value, in the traffic. It refuses them at a host that is not in
-`allow`. Values under 8 characters are skipped, and the launch says which.
+A credential with no value, or one under 8 characters, stops the launch and names the variable. A variable that has an empty value is left as it is.
+A value that lives only in your secrets provider and that the agent has to hold as it is has no way in with `[network]` on: [What Stops Working](network.md#what-stops-working) says what to do instead.
 
 ## Some Names Are Not Allowed
 
@@ -185,6 +200,9 @@ a browser sign in. The variable names are in
 listing its own Environment in its `[secrets]`: a project value overrides a
 global one of the same name. This needs the `ccodolo-1password` build.
 Untested: no real 1Password app was used with an agent's token.
+
+With [`[network]`](network.md) on, the agent holds a token and not the login, and the proxy swaps the login in at the hosts that you listed in `allow`. The agent's own
+provider is not one of them until you list it, so add the provider's host to `allow`, or name the variable in `[network.credentials]` with the provider's host, which also pins it. Untested with a real login.
 
 ## Bitwarden Is Not Supported
 

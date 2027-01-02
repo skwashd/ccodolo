@@ -92,15 +92,18 @@ func TestCredentialFromSecretsIsAPlaceholderInTheAgentAndRealOnlyInTheLoad(t *te
 	if len(got) != 1 || got[0].Value == real || len(got[0].Value) != len(real) || !strings.HasPrefix(got[0].Value, "ghp_") || got[0].Source != "1password:acct/env" {
 		t.Fatalf("GH_TOKEN for the agent = %+v", got)
 	}
-	if len(f.runVars) != 2 || f.runVars[1].Value != "an-ordinary-secret-value" {
+	// The other secret is a replacement token too: every secret that [secrets] fetched is
+	// held by the proxy when [network] is on, whether or not it is a credential.
+	if len(f.runVars) != 2 || f.runVars[1].Name != "OTHER_SECRET" || f.runVars[1].Value == "an-ordinary-secret-value" ||
+		len(f.runVars[1].Value) != len("an-ordinary-secret-value") {
 		t.Errorf("vars = %+v", f.runVars)
 	}
 
-	// The real value is in no argument, environment, mount or other standard input,
-	// and not in the agent's variables.
+	// The real value of either secret is in no argument, environment, mount or other
+	// standard input, and not in the agent's variables.
 	for i, where := range everywhereExceptTheLoad(f) {
-		if strings.Contains(where, real) {
-			t.Errorf("the real value is in place %d: %.80s", i, where)
+		if strings.Contains(where, real) || strings.Contains(where, "an-ordinary-secret-value") {
+			t.Errorf("a real value is in place %d: %.80s", i, where)
 		}
 	}
 	// It is in the standard input of the proxy's load, in base64, with the placeholder
@@ -123,8 +126,10 @@ func TestCredentialFromSecretsIsAPlaceholderInTheAgentAndRealOnlyInTheLoad(t *te
 	if !strings.Contains(string(doc.Policy), `"credentials"`) || strings.Contains(string(doc.Policy), real) {
 		t.Errorf("policy = %s", doc.Policy)
 	}
-	// The other secret goes to the proxy too, as a value that was passed in.
-	if len(doc.Secrets) != 2 || doc.Secrets[1].Name != "OTHER_SECRET" || doc.Secrets[1].Credential {
+	// The other secret goes to the proxy too, with no hosts of its own, and the agent's
+	// replacement token is the placeholder that the proxy was given.
+	if len(doc.Secrets) != 2 || doc.Secrets[1].Name != "OTHER_SECRET" || doc.Secrets[1].Credential ||
+		string(doc.Secrets[1].Value) != "an-ordinary-secret-value" || string(doc.Secrets[1].Placeholder) != f.runVars[1].Value {
 		t.Errorf("secrets = %+v", doc.Secrets)
 	}
 
@@ -132,7 +137,8 @@ func TestCredentialFromSecretsIsAPlaceholderInTheAgentAndRealOnlyInTheLoad(t *te
 	for _, w := range []string{
 		"GH_TOKEN is a placeholder in the container", "api.github.com, github.com",
 		"Warning: GH_TOKEN starts with ghp_", "fine grained",
-		"The proxy looks for the values of OTHER_SECRET, from passthrough_vars or [secrets]",
+		"OTHER_SECRET from [secrets] is held by the proxy, and the container has a replacement token for it",
+		"in a request header, over HTTPS, at the hosts that you listed in allow (api.github.com:443, github.com:443)",
 	} {
 		if !strings.Contains(stderr, w) {
 			t.Errorf("stderr lacks %q:\n%s", w, stderr)
@@ -216,13 +222,15 @@ func TestCredentialThatIsTooShortStopsAndNamesNoValue(t *testing.T) {
 	}
 }
 
-// With no [network.credentials], what a launch with passthrough_vars and
-// [secrets] hands the agent is what it was: the same variables with the same
-// values, and the load document is the one it was, with no credential.
-func TestPassthroughVarsAndSecretsAreAsTheyWereWithoutCredentials(t *testing.T) {
+// With [network] on and no [network.credentials], a secret that [secrets] fetched is a
+// replacement token in the container and the real value is with the proxy only.
+// passthrough_vars is as it always was: the real value in the container, by name, and
+// the proxy is given none of it and does not look for it.
+func TestFetchedSecretsAreHeldAndPassthroughVarsAreAsTheyWere(t *testing.T) {
 	t.Setenv("NPM_TOKEN", "an-npm-token-value-123")
 	t.Setenv("SHORT", "abc1234")
-	f := setupNet(t, "passthrough_vars = [\"NPM_TOKEN\", \"SHORT\"]\n"+secretsGlobal, projectClaude+netDeny)
+	t.Setenv("AWS_REGION", "ap-southeast-2")
+	f := setupNet(t, "passthrough_vars = [\"NPM_TOKEN\", \"SHORT\", \"AWS_REGION\", \"UNSET_ONE\"]\n"+secretsGlobal, projectClaude+netDeny)
 	fetched := []secrets.Var{{Name: "API_KEY", Value: "an-api-key-value-456", Source: "1password:acct/env"}}
 	f.rec.resolved = fetched
 	var err error
@@ -230,36 +238,138 @@ func TestPassthroughVarsAndSecretsAreAsTheyWereWithoutCredentials(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The same list, the same values.
-	if len(f.runVars) != 1 || f.runVars[0] != fetched[0] {
-		t.Errorf("vars = %+v, want %+v", f.runVars, fetched)
+	// The agent has a token of the same length and no real value.
+	if len(f.runVars) != 1 || f.runVars[0].Name != "API_KEY" || f.runVars[0].Source != fetched[0].Source ||
+		f.runVars[0].Value == fetched[0].Value || len(f.runVars[0].Value) != len(fetched[0].Value) {
+		t.Errorf("vars = %+v, want a replacement for %+v", f.runVars, fetched)
 	}
-	// The real value of NPM_TOKEN is still handed on by name, as passthrough_vars always did.
-	if !slices.Equal(f.runCfg.PassthroughVars, []string{"NPM_TOKEN", "SHORT"}) {
+	// The real value of passthrough_vars is still handed on by name, as it always was.
+	if !slices.Equal(f.runCfg.PassthroughVars, []string{"NPM_TOKEN", "SHORT", "AWS_REGION", "UNSET_ONE"}) {
 		t.Errorf("passthrough_vars = %v", f.runCfg.PassthroughVars)
 	}
-	// The proxy looks for the values that were passed in, and there are no credentials.
+	// The proxy is given the fetched secret and none of passthrough_vars.
 	doc := f.proxyLoad(t)
-	var names []string
-	for _, s := range doc.Secrets {
-		if s.Credential || len(s.Placeholder) != 0 {
-			t.Errorf("a credential in the load: %+v", s)
+	if len(doc.Secrets) != 1 || doc.Secrets[0].Name != "API_KEY" || doc.Secrets[0].Credential || string(doc.Secrets[0].Placeholder) != f.runVars[0].Value {
+		t.Errorf("the proxy was given %+v", doc.Secrets)
+	}
+	for _, c := range f.net.calls {
+		for _, v := range []string{"an-npm-token-value-123", "abc1234", "ap-southeast-2"} {
+			if bytes.Contains(c.Stdin, []byte(v)) || strings.Contains(strings.Join(c.Args, " "), v) {
+				t.Errorf("the proxy side was given the value of a passthrough_vars entry: %s", c.Args)
+			}
 		}
-		names = append(names, s.Name)
 	}
-	if !slices.Equal(names, []string{"API_KEY", "NPM_TOKEN"}) {
-		t.Errorf("the proxy was given %v", names)
-	}
-	if strings.Contains(string(f.net.calls[len(f.net.calls)-1].Stdin), "placeholder") {
-		t.Error("a placeholder in a launch with no credentials")
-	}
-	for _, w := range []string{"Warning: SHORT is shorter than 8 characters", "The proxy looks for the values of API_KEY, NPM_TOKEN, from passthrough_vars or [secrets]", "The agent's own provider ("} {
+	for _, w := range []string{
+		"API_KEY from [secrets] is held by the proxy", "The agent's own provider (",
+		"AWS_REGION, NPM_TOKEN, SHORT from passthrough_vars are in the container as the real values, and the proxy does not look for them",
+	} {
 		if !strings.Contains(stderr, w) {
 			t.Errorf("stderr lacks %q:\n%s", w, stderr)
 		}
 	}
-	if strings.Contains(stderr, "is a placeholder in the container") {
-		t.Error("the lines talk about credentials, and there are none")
+	if strings.Contains(stderr, "UNSET_ONE") || strings.Contains(stderr, "is a placeholder in the container") {
+		t.Errorf("stderr is wrong:\n%s", stderr)
+	}
+	for _, v := range []string{"an-npm-token-value-123", "an-api-key-value-456"} {
+		if strings.Contains(stderr, v) {
+			t.Errorf("a value is in the lines")
+		}
+	}
+}
+
+// A name that passthrough_vars and [secrets] both supply asks for the real value in the container
+// and for a replacement token. The launch stops before any container, and the message names the
+// variable, both sources and what to do. Without [network] the same name has always stopped
+// the launch, with the shorter message that it has always had.
+func TestAPassthroughNameThatIsAlsoAFetchedSecretStopsBeforeAnyContainer(t *testing.T) {
+	t.Setenv("API_KEY", "an-api-key-value-456")
+	f := setupNet(t, "passthrough_vars = [\"API_KEY\"]\n"+secretsGlobal, projectClaude+netDeny)
+	f.rec.resolved = []secrets.Var{{Name: "API_KEY", Value: "an-api-key-value-456", Source: "1password:acct/env"}}
+	err := f.launch()
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, w := range []string{`"API_KEY"`, "1password:acct/env", "passthrough_vars (global config)", "real value in the container", "replacement token", "Remove"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("err lacks %q: %v", w, err)
+		}
+	}
+	if strings.Contains(err.Error(), "an-api-key-value-456") {
+		t.Error("the error shows the value")
+	}
+	for _, c := range f.rec.calls {
+		if c == "run" || c == "net" || c == "proxy" {
+			t.Errorf("%q started", c)
+		}
+	}
+	if len(f.net.calls) != 0 {
+		t.Errorf("the runtime was called: %v", f.net.calls)
+	}
+
+	// Without [network] the launch stops too, with the old message.
+	f = setupNet(t, "passthrough_vars = [\"API_KEY\"]\n"+secretsGlobal, projectClaude)
+	f.rec.resolved = []secrets.Var{{Name: "API_KEY", Value: "an-api-key-value-456", Source: "1password:acct/env"}}
+	err = f.launch()
+	if err == nil || !strings.Contains(err.Error(), `secret "API_KEY" from 1password:acct/env conflicts with passthrough_vars`) || strings.Contains(err.Error(), "replacement token") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A fetched secret under 8 characters cannot get a safe replacement token, and the real value
+// must not be passed through quietly, so the launch stops before any container.
+func TestAShortFetchedSecretStopsBeforeAnyContainer(t *testing.T) {
+	f := setupNet(t, secretsGlobal, projectClaude+netDeny)
+	f.rec.resolved = []secrets.Var{{Name: "DB_PORT", Value: "5432", Source: "1password:acct/env"}, {Name: "API_KEY", Value: "an-api-key-value-456"}}
+	err := f.launch()
+	if err == nil || !strings.Contains(err.Error(), "DB_PORT") || !strings.Contains(err.Error(), "[environment]") || strings.Contains(err.Error(), "5432") || strings.Contains(err.Error(), "API_KEY") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, c := range f.rec.calls {
+		if c == "run" || c == "net" || c == "proxy" {
+			t.Errorf("%q started", c)
+		}
+	}
+	if len(f.net.calls) != 0 {
+		t.Errorf("the runtime was called: %v", f.net.calls)
+	}
+}
+
+// An AWS key signs requests and is never sent, so a replacement token would break every
+// call. The launch stops and points to passthrough_vars.
+func TestAnAWSSecretStopsBeforeAnyContainer(t *testing.T) {
+	f := setupNet(t, secretsGlobal, projectClaude+netDeny)
+	f.rec.resolved = []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-secret-key-value-0123456789"}}
+	err := f.launch()
+	if err == nil || !strings.Contains(err.Error(), "AWS_SECRET_ACCESS_KEY") || !strings.Contains(err.Error(), "passthrough_vars") || strings.Contains(err.Error(), "aws-secret-key-value") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.net.calls) != 0 {
+		t.Errorf("the runtime was called: %v", f.net.calls)
+	}
+}
+
+// With [network] off, nothing changes: a secret and passthrough_vars put the real value in the
+// container, the same list and the same names, and no sidecar is started.
+func TestWithoutNetworkSecretsAndPassthroughVarsAreRealValuesAsBefore(t *testing.T) {
+	t.Setenv("NPM_TOKEN", "an-npm-token-value-123")
+	f := setupNet(t, "passthrough_vars = [\"NPM_TOKEN\"]\n"+secretsGlobal, projectClaude)
+	fetched := []secrets.Var{
+		{Name: "API_KEY", Value: "an-api-key-value-456", Source: "1password:acct/env"},
+		{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-secret-key-value-0123456789", Source: "1password:acct/env"},
+		{Name: "PORT", Value: "80", Source: "1password:acct/env"},
+	}
+	f.rec.resolved = fetched
+	if err := f.launch(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.rec.runVars, fetched) {
+		t.Errorf("vars = %+v, want %+v", f.rec.runVars, fetched)
+	}
+	if f.rec.runCfg == nil || !slices.Equal(f.rec.runCfg.PassthroughVars, []string{"NPM_TOKEN"}) {
+		t.Errorf("passthrough_vars = %+v", f.rec.runCfg)
+	}
+	if len(f.net.calls) != 0 {
+		t.Errorf("the runtime was called with [network] off: %v", f.net.calls)
 	}
 }
 
@@ -331,21 +441,30 @@ func TestServerVariableThatIsACredentialDoesNotWarn(t *testing.T) {
 	}
 }
 
-// [environment] values are in the config file in plain text, and are not searched
-// for: only passthrough_vars and [secrets] values are.
-func TestEnvironmentValuesAreNotSearchedFor(t *testing.T) {
-	f := setupNet(t, "", projectClaude+"\n[environment]\nAWS_REGION = \"ap-southeast-2\"\n"+netDeny)
+// [environment] values are in the config file in plain text, and are not secrets: the container
+// has them as they are, and the proxy is given none and does not search for them.
+func TestEnvironmentValuesAreNotSecrets(t *testing.T) {
+	f := setupNet(t, "", projectClaude+"\n[environment]\nAWS_REGION = \"ap-southeast-2\"\nPORT = \"80\"\n"+netDeny)
 	if err := f.launch(); err != nil {
 		t.Fatal(err)
 	}
 	if doc := f.proxyLoad(t); len(doc.Secrets) != 0 {
 		t.Errorf("the proxy was given %+v", doc.Secrets)
 	}
+	if f.runCfg.Environment["AWS_REGION"] != "ap-southeast-2" || f.runCfg.Environment["PORT"] != "80" {
+		t.Errorf("environment = %v", f.runCfg.Environment)
+	}
+	for _, c := range f.net.calls {
+		if bytes.Contains(c.Stdin, []byte("ap-southeast-2")) {
+			t.Errorf("a setting in [environment] went to the proxy side: %s", c.Args)
+		}
+	}
 }
 
-// A long value is shortened, and values over the limit are dropped, and the launch
-// says so by name. The check is the code that the proxy runs, on the host.
-func TestLongAndTooManyValuesAreNamedAtLaunch(t *testing.T) {
+// A long value is shortened and the launch says so by name. The check is the code
+// that the proxy runs, on the host. passthrough_vars is not searched for at all, however
+// many there are.
+func TestLongValuesAreNamedAtLaunchAndPassthroughVarsAreNotCounted(t *testing.T) {
 	long := strings.Repeat("Ab3-", 1500)
 	t.Setenv("GH_TOKEN", long)
 	var names []string
@@ -363,12 +482,29 @@ func TestLongAndTooManyValuesAreNamedAtLaunch(t *testing.T) {
 	if !strings.Contains(out, "GH_TOKEN is long, so the proxy looks for a window of 64 bytes") {
 		t.Errorf("no line for the long value:\n%s", out)
 	}
-	// 1 credential, so 63 passed in values are searched for and 7 are not.
-	if !strings.Contains(out, "Warning: PASS_63, PASS_64, PASS_65, PASS_66, PASS_67, PASS_68, PASS_69 are not searched for") {
-		t.Errorf("no line for the dropped values:\n%s", out)
+	if doc := f.proxyLoad(t); len(doc.Secrets) != 1 {
+		t.Errorf("the proxy was given %d secrets, and 70 passthrough_vars are not its business", len(doc.Secrets))
 	}
-	if strings.Contains(out, long[:40]) || strings.Contains(out, "a-passed-in-value") {
-		t.Errorf("a value is in the lines")
+	if strings.Contains(out, long[:40]) || strings.Contains(out, "a-passed-in-value") || strings.Contains(out, "are not searched for") {
+		t.Errorf("the lines are wrong:\n%s", out)
+	}
+}
+
+// More secrets than the proxy can hold stop the launch before any container, and the error
+// names the ones that are over.
+func TestTooManyFetchedSecretsStopTheLaunchByName(t *testing.T) {
+	f := setupNet(t, secretsGlobal, projectClaude+netDeny)
+	var vars []secrets.Var
+	for i := 0; i < 66; i++ {
+		vars = append(vars, secrets.Var{Name: fmt.Sprintf("SECRET_%02d", i), Value: fmt.Sprintf("a-secret-value-number-%02d-xxxx", i), Source: "1password:acct/env"})
+	}
+	f.rec.resolved = vars
+	err := f.launch()
+	if err == nil || !strings.Contains(err.Error(), "66 secrets") || !strings.Contains(err.Error(), "at most 64") || !strings.Contains(err.Error(), "SECRET_64, SECRET_65") || strings.Contains(err.Error(), "a-secret-value") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.net.calls) != 0 {
+		t.Errorf("the runtime was called: %v", f.net.calls)
 	}
 }
 
@@ -382,7 +518,7 @@ func TestTooManyCredentialsStopTheLaunchBeforeTheSidecars(t *testing.T) {
 	}
 	f := setupNet(t, "", projectClaude+"\n[network]\nunknown = \"deny\"\nallow = [\"github.com\"]\n\n[network.credentials]\n"+creds.String())
 	err := f.launch()
-	if err == nil || !strings.Contains(err.Error(), "65 credentials") {
+	if err == nil || !strings.Contains(err.Error(), "65 secrets") {
 		t.Fatalf("err = %v", err)
 	}
 	for _, c := range f.rec.calls {

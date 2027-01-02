@@ -1,9 +1,11 @@
 package netcred
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/skwashd/ccodolo/internal/secrets"
 )
@@ -17,23 +19,24 @@ type Secret struct {
 	Name string
 	// Value is the real value, as bytes that Wipe clears.
 	Value []byte
-	// Credential is true for a name in [network.credentials]. Placeholder is the
-	// text that the agent gets, and Hosts are where the proxy swaps it.
-	Credential  bool
+	// Placeholder is the text that the agent gets in its place. Every secret that
+	// the proxy holds has one.
 	Placeholder []byte
-	Hosts       []string
+	// Credential is true for a name in [network.credentials]: Hosts are where the
+	// proxy swaps it, and those hosts are pinned. Any other secret is one that
+	// [secrets] fetched, and has no hosts of its own: it is swapped at the hosts
+	// that the policy's allow names for the user (netpolicy.SwapPatterns).
+	Credential bool
+	Hosts      []string
 }
 
 // Bundle is what the launch works out about the values: which go to the proxy,
-// and what the agent holds in place of the credentials. It holds real values,
-// so it is wiped when the load document has been sent.
+// and what the agent holds in place of each. It holds real values, so it is
+// wiped when the load document has been sent.
 type Bundle struct {
-	// Secrets are the credentials, sorted by name, and then the values that were
-	// passed in, sorted by name. Values under MinValueLen are not in it.
+	// Secrets are the credentials, sorted by name, and then the other secrets
+	// that [secrets] fetched, sorted by name. The proxy holds every one of them.
 	Secrets []Secret
-	// Ignored are the names of the passed in values that were too short to
-	// search for.
-	Ignored []string
 	// Classic are the names of the credentials whose value starts with "ghp_".
 	Classic []string
 }
@@ -62,20 +65,52 @@ func (b *Bundle) Credentials() map[string][]string {
 	return out
 }
 
+// HeldNames are the names of the secrets that [secrets] fetched, that are not
+// credentials, and that the proxy holds with no hosts of their own.
+func (b *Bundle) HeldNames() []string {
+	var out []string
+	for _, s := range b.Secrets {
+		if !s.Credential {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+// SignedPrefix is the start of the name of a variable that a program uses to sign
+// requests, and never sends: the AWS tools. A replacement token cannot stand in for
+// one, because the signature is made from the token before the proxy sees the request.
+const SignedPrefix = "AWS_"
+
+// ErrSigned is what a fetched secret with a name that starts with SignedPrefix gets.
+var ErrSigned = errors.New("AWS tools sign each request with the key and do not send it, so a replacement token cannot stand in for it and every signed request would fail")
+
 // Collect works out what goes to the proxy.
 //
 //   - credentials maps each name in [network.credentials] to its hosts.
-//   - passthrough are the names in passthrough_vars.
+//   - passthrough are the names in passthrough_vars. Their values stay in the
+//     container, are not given to the proxy and are not searched for. They are
+//     here only to be compared with the secrets that the proxy holds.
 //   - vars are the secrets that were fetched, and getenv reads the host's
 //     environment. A credential's value is the secret of that name, and else the
 //     host's variable. A name in credentials that has neither is an error, and
 //     config.CheckCredentialValues should have said so before this.
-//   - The values that go in alongside are every secret that is not a credential,
-//     and every name in passthrough that is set and is not a credential.
+//   - Every other fetched secret that has a value is held by the proxy too, with a
+//     placeholder in the container in its place. One with a value shorter than
+//     MinValueLen cannot have a safe placeholder, so the launch stops, and so it does
+//     for one whose name starts with SignedPrefix. A secret with an empty value has
+//     nothing to hold and is left as it is.
+//   - A passthrough name whose value is the same as the value of a secret that the
+//     proxy holds would hand the agent the real value, so the launch stops.
 //
-// Errors name a variable and never show a value.
+// Errors name variables and never show a value.
 func Collect(credentials map[string][]string, passthrough []string, vars []secrets.Var, getenv func(string) string, src Source) (*Bundle, error) {
 	values := map[string][]byte{}
+	clearValues := func() {
+		for _, v := range values {
+			clear(v)
+		}
+	}
 	var names []string
 	for name := range credentials {
 		names = append(names, name)
@@ -84,19 +119,80 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 	for _, name := range names {
 		v, ok := lookup(name, vars, getenv)
 		if !ok || v == "" {
-			return nil, fmt.Errorf("%s has no value to swap", name)
+			return nil, fmt.Errorf("[network.credentials] %s has no value to swap", name)
 		}
 		if len(v) < MinValueLen {
-			return nil, fmt.Errorf("%s: %w", name, ErrShort)
+			return nil, fmt.Errorf("[network.credentials] %s: %w", name, ErrShort)
 		}
 		values[name] = []byte(v)
 	}
+	// The secrets that [secrets] fetched and that are not credentials.
+	var heldNames, short, signed []string
+	for _, v := range vars {
+		if _, isCred := credentials[v.Name]; isCred || v.Value == "" {
+			continue
+		}
+		if slices.Contains(heldNames, v.Name) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(v.Name, SignedPrefix):
+			signed = append(signed, v.Name)
+		case len(v.Value) < MinValueLen:
+			short = append(short, v.Name)
+		default:
+			heldNames = append(heldNames, v.Name)
+			values[v.Name] = []byte(v.Value)
+		}
+	}
+	if len(signed) > 0 {
+		slices.Sort(signed)
+		clearValues()
+		return nil, fmt.Errorf("[secrets] has %s: %w. Put %s in passthrough_vars instead, and take %s out of the secrets source: the container then holds the real value, as it does without [network], and the proxy gives it no protection. A setting such as AWS_REGION can go in [environment]",
+			strings.Join(signed, ", "), ErrSigned, pronoun(len(signed), "it", "them"), pronoun(len(signed), "it", "them"))
+	}
+	if len(short) > 0 {
+		slices.Sort(short)
+		clearValues()
+		return nil, fmt.Errorf("[secrets] has %s, with a value shorter than %d characters. %s too short to be given a replacement token that no other text could be mistaken for, and the real value must not go into the container. If %s not a secret, such as a port or a region, put %s in [environment] and take %s out of the secrets source. Otherwise give it a longer value",
+			strings.Join(short, ", "), MinValueLen, pronoun(len(short), "It is", "They are"), pronoun(len(short), "it is", "they are"), pronoun(len(short), "it", "them"), pronoun(len(short), "it", "them"))
+	}
+	slices.Sort(heldNames)
+	// A credential is swapped only at its own hosts. Another secret with the same value
+	// is swapped at every host that allow names, so the credential's limit would mean
+	// nothing. Stop, and name both.
+	for _, h := range heldNames {
+		for _, c := range names {
+			if string(values[c]) == string(values[h]) {
+				clearValues()
+				return nil, fmt.Errorf("[network.credentials] %s and %s from [secrets] have the same value. %s is swapped only at its own hosts, and %s at every host in allow, so the first limit would mean nothing: remove one of them", c, h, c, h)
+			}
+		}
+	}
 	phs, err := Distinct(values, src)
 	if err != nil {
-		for _, v := range values {
-			clear(v)
-		}
+		clearValues()
 		return nil, err
+	}
+	// A passthrough value that is also a secret that the proxy holds hands the agent
+	// the real value. Stop here, on the host, and name both. The values are compared
+	// and never shown. A name that is a credential is stopped by the config, and one
+	// that is a fetched secret when the secrets are fetched, so this is for another
+	// name with the same value.
+	for _, n := range passthrough {
+		pv := getenv(n)
+		if pv == "" {
+			continue
+		}
+		if _, isCred := credentials[n]; isCred {
+			continue
+		}
+		for _, held := range slices.Sorted(maps.Keys(values)) {
+			if held != n && string(values[held]) == pv {
+				clearValues()
+				return nil, fmt.Errorf("%s is in passthrough_vars and has the same value as %s, which the proxy holds. passthrough_vars puts the real value in the container, which would hand the agent what %s keeps from it: remove one of them", n, held, held)
+			}
+		}
 	}
 	b := &Bundle{}
 	for _, name := range names {
@@ -108,47 +204,17 @@ func Collect(credentials map[string][]string, passthrough []string, vars []secre
 			b.Classic = append(b.Classic, name)
 		}
 	}
-	// The values that were passed in.
-	passed := map[string]string{}
-	for _, v := range vars {
-		if _, isCred := credentials[v.Name]; !isCred && v.Value != "" {
-			passed[v.Name] = v.Value
-		}
-	}
-	for _, name := range passthrough {
-		if _, isCred := credentials[name]; isCred {
-			continue
-		}
-		if v := getenv(name); v != "" {
-			passed[name] = v
-		}
-	}
-	// A credential and a passed in value with the same bytes contradict each other:
-	// one asks for a placeholder and the other hands the agent the real value. Stop
-	// here, on the host, and name both. The values are compared and never shown.
-	for _, n := range slices.Sorted(maps.Keys(passed)) {
-		for _, c := range names {
-			if string(values[c]) == passed[n] {
-				for _, v := range values {
-					clear(v)
-				}
-				return nil, fmt.Errorf("%s is in [network.credentials] and %s is passed through with the same value. One would give the agent a placeholder and the other the real value: remove one of them", c, n)
-			}
-		}
-	}
-	pnames := make([]string, 0, len(passed))
-	for n := range passed {
-		pnames = append(pnames, n)
-	}
-	slices.Sort(pnames)
-	for _, n := range pnames {
-		if len(passed[n]) < MinValueLen {
-			b.Ignored = append(b.Ignored, n)
-			continue
-		}
-		b.Secrets = append(b.Secrets, Secret{Name: n, Value: []byte(passed[n])})
+	for _, name := range heldNames {
+		b.Secrets = append(b.Secrets, Secret{Name: name, Value: values[name], Placeholder: phs[name]})
 	}
 	return b, nil
+}
+
+func pronoun(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func lookup(name string, vars []secrets.Var, getenv func(string) string) (string, bool) {
@@ -164,25 +230,24 @@ func lookup(name string, vars []secrets.Var, getenv func(string) string) (string
 }
 
 // AgentVars returns the variables that the agent container gets: vars, with the
-// value of each credential replaced by its placeholder, and a variable added for
-// each credential that came from the host's environment. The placeholder is
-// not a secret. The real value of a credential is in none of them, whatever it
-// came from, and the result is what is handed to the runtime's CLI. With no
-// credentials it is vars itself.
+// value of each secret that the proxy holds replaced by its placeholder, and a
+// variable added for each credential that came from the host's environment. The
+// placeholder is not a secret. The real value of a secret that the proxy holds is
+// in none of them, whatever it came from, and the result is what is handed to the
+// runtime's CLI. A variable with an empty value is left as it is. With nothing held
+// it is vars itself.
 func (b *Bundle) AgentVars(vars []secrets.Var) []secrets.Var {
-	creds := map[string]string{}
+	held := map[string]string{}
 	for _, s := range b.Secrets {
-		if s.Credential {
-			creds[s.Name] = string(s.Placeholder)
-		}
+		held[s.Name] = string(s.Placeholder)
 	}
-	if len(creds) == 0 {
+	if len(held) == 0 {
 		return vars
 	}
-	out := make([]secrets.Var, 0, len(vars)+len(creds))
+	out := make([]secrets.Var, 0, len(vars)+len(held))
 	done := map[string]bool{}
 	for _, v := range vars {
-		if ph, ok := creds[v.Name]; ok {
+		if ph, ok := held[v.Name]; ok {
 			if done[v.Name] {
 				continue
 			}
@@ -194,18 +259,6 @@ func (b *Bundle) AgentVars(vars []secrets.Var) []secrets.Var {
 	for _, s := range b.Secrets {
 		if s.Credential && !done[s.Name] {
 			out = append(out, secrets.Var{Name: s.Name, Value: string(s.Placeholder), Source: SourceName})
-		}
-	}
-	return out
-}
-
-// PassedNames are the names of the values that were passed in and are searched
-// for: not the credentials, and not the ones that were too short.
-func (b *Bundle) PassedNames() []string {
-	var out []string
-	for _, s := range b.Secrets {
-		if !s.Credential {
-			out = append(out, s.Name)
 		}
 	}
 	return out

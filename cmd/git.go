@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/gitenv"
 	"github.com/skwashd/ccodolo/internal/secrets"
@@ -27,6 +30,17 @@ func checkGitIdentityVars(cfg *config.Config, secretVars []secrets.Var, hostValu
 		return nil
 	}
 	email := cfg.Git.Email
+	if cfg.NetworkEnabled() {
+		// With [network] on the container does not get the value of a secret or of a
+		// credential. It gets a replacement token, which is no address, so the same
+		// address as [git] email is refused as well.
+		held := append(secrets.Names(secretVars), cfg.Network.CredentialNames()...)
+		for _, name := range gitenv.IdentityVars {
+			if slices.Contains(held, name) {
+				return fmt.Errorf("%s is a secret or is in [network.credentials]. With [network] on, the container gets a replacement token in its place, which is not [git] email, and with signing on the gateway signs only for [git] email, so every commit would be refused. An address is not a secret: take %s out of the secrets source and out of [network.credentials]. ccodolo already gives git the address of [git] email", name, name)
+			}
+		}
+	}
 	if err := gitenv.CheckNames("passthrough_vars", cfg.PassthroughVars, func(name string) bool {
 		v := hostValue(name)
 		return v != "" && v != email

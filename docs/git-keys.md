@@ -384,7 +384,10 @@ refused. ccodolo does not trim it for you. Remove the extra characters.
 
 A launch stops, and names the variable and not its value, when
 `GIT_COMMITTER_EMAIL` is set to another address in `[environment]`,
-in `passthrough_vars` or by a secret. Every commit would be refused. This check
+in `passthrough_vars` or by a secret. Every commit would be refused. With
+`[network]` on, it also stops when `GIT_COMMITTER_EMAIL` is a secret or is in
+`[network.credentials]`, whatever its value: the container would get a replacement
+token and not the address. This check
 applies only when `sign` is on. `EMAIL` is not checked: git reads it only when
 `user.email` is not set, and ccodolo always sets it.
 

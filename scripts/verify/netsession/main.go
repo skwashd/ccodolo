@@ -23,6 +23,9 @@
 //	    -cred NAME=host+host a name in [network.credentials]. The real value is read from the
 //	                       environment variable NAME, as a launch reads it, and goes to the proxy
 //	                       only. agent.env gets the placeholder. Repeat the flag for more.
+//	    -secret NAME       a secret that [secrets] fetched, which is not a credential: its value is read
+//	                       from the environment variable NAME and goes to the proxy only, and agent.env
+//	                       gets a replacement token. It is swapped at the hosts that -allow names.
 //	    -list-host a,b -list-url x/y,z/w   bad site and repository lists, as a launch keeps them: written to DIR/cache,
 //	                       mounted into the proxy writable and into the gateway read only. A URL is a key
 //	                       (host/path). The hosts of the policy's [[git.hosts]] are the gateway's -host.
@@ -59,6 +62,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/proxywire"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
+	"github.com/skwashd/ccodolo/internal/secrets"
 )
 
 func main() {
@@ -108,6 +112,8 @@ func start(args []string) error {
 	judgeKeyEnv := fs.String("judge-key-env", "", "the variable that holds the judge's key")
 	var creds credFlags
 	fs.Var(&creds, "cred", "NAME=host+host, a credential: the value is read from the variable NAME")
+	var fetched nameFlags
+	fs.Var(&fetched, "secret", "NAME, a secret that [secrets] fetched: the value is read from the variable NAME")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -153,7 +159,11 @@ func start(args []string) error {
 		portMaps = append(portMaps, docker.PortMap{Host: p.Host, Container: p.Container})
 		published = append(published, p.Container)
 	}
-	bundle, err := netcred.Collect(creds.m, nil, nil, os.Getenv, netcred.DefaultSource)
+	var vars []secrets.Var
+	for _, n := range fetched {
+		vars = append(vars, secrets.Var{Name: n, Value: os.Getenv(n), Source: "netsession"})
+	}
+	bundle, err := netcred.Collect(creds.m, nil, vars, os.Getenv, netcred.DefaultSource)
 	if err != nil {
 		return err
 	}
@@ -260,7 +270,7 @@ func start(args []string) error {
 	for _, v := range extras.Secrets {
 		lines = append(lines, v.Name+"="+v.Value)
 	}
-	for _, v := range bundle.AgentVars(nil) {
+	for _, v := range bundle.AgentVars(vars) {
 		lines = append(lines, v.Name+"="+v.Value)
 	}
 	for _, name := range netca.Vars() {
@@ -294,6 +304,19 @@ func start(args []string) error {
 	for _, w := range s.ProxyReply.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", w)
 	}
+	return nil
+}
+
+// nameFlags is the repeated -secret flag: a variable name.
+type nameFlags []string
+
+func (n *nameFlags) String() string { return strings.Join(*n, ",") }
+
+func (n *nameFlags) Set(v string) error {
+	if v == "" {
+		return fmt.Errorf("-secret wants a variable name")
+	}
+	*n = append(*n, v)
 	return nil
 }
 

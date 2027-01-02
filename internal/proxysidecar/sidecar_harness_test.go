@@ -93,7 +93,7 @@ func startSidecar(t *testing.T, o sidecarOpts) *sidecar {
 	s.dns = startTestDNS(t, testNames)
 	ca, pool := mustTLSCA(t)
 	s.pool = pool
-	s.up = makeUpstreamCert(t, s.dir, "up.test", "other.test", "private.test", "loop.test", "ten.test", "meta.test", "pub.test", "z.wild.test", "registry.local.test", "localhost")
+	s.up = makeUpstreamCert(t, s.dir, "up.test", "other.test", "private.test", "loop.test", "ten.test", "meta.test", "pub.test", "z.wild.test", "wild.test", "a.b.wild.test", "registry.local.test", "localhost")
 	s.ports = Ports{
 		DNS: freeUDPPort(t), HTTP: freeTCPPort(t), HTTPS: freeTCPPort(t), Lifeline: freeTCPPort(t), RawTCP: freeTCPPort(t),
 		Metrics: freeTCPPort(t), InternalHTTP: freeTCPPort(t), InternalHTTPS: freeTCPPort(t),

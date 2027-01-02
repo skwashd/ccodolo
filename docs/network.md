@@ -92,9 +92,10 @@ agent's container does. If the holder stops first, the agent has no network.
 - **A `tcp` connection is not inspected.** Only the entries that you list can be reached, and what goes over them is
   not read.
 - **Apple's runtime is not ready, and its limit is weaker.** A launch there stops. See [Apple's Runtime](#apples-runtime).
-- **A credential is swapped only for a name you list.** A token in `passthrough_vars` or `[secrets]` is the real one,
-  and the proxy only refuses it at a host that is not in `allow`. A session that signed in through a browser holds a token
-  that the proxy cannot pin. See [Credentials](#credentials).
+- **A secret from `[secrets]` is a replacement token in the container.** The proxy holds the real value and swaps it in a
+  header, over HTTPS, at the hosts that you listed in `allow`, or at the hosts of its own if you name it in `[network.credentials]`.
+  A value in `passthrough_vars` is the real one, and the proxy does not look for it. A session that signed in through a browser holds
+  a token that the proxy cannot pin. A secret that is used for anything but a header sent to an allowed host stops working. See [Credentials](#credentials).
 - A host that you allow can still receive anything that the agent sends it. The limit is on where, not on what.
 
 [Security](SECURITY.md#what-network-protects) says the same in one place.
@@ -149,8 +150,9 @@ One line says that `[network]` is experimental. Then one says how unknown hosts 
 allowed, with each `tcp` entry named and marked as not inspected. With `unknown = "allow"` it says plainly that nearly
 everything is allowed, and that a budget is the only limit on how much text the agent can send to such a host. With `[network]` and no `[git]`, it says that git over SSH needs `[git]`. The warnings of the
 policy and of the proxy follow. With `[network.credentials]`, a line says which names are placeholders and for which hosts. With
-or without it, a line says whether the agent's own provider is pinned. A classic GitHub token and a value that is too short get a warning,
-and a line counts the values from `passthrough_vars` and `[secrets]` that the proxy looks for. With `unknown = "judge"` a line gives the judge's address and
+or without it, a line says whether the agent's own provider is pinned. A classic GitHub token gets a warning. With secrets from `[secrets]`, a line names
+the ones that the proxy holds and the hosts that it swaps them at, and a warning says when there is no such host or an entry of `allow` is plain HTTP. With
+`passthrough_vars`, a line names the variables that have a value and says that the proxy does not look for them. With `unknown = "judge"` a line gives the judge's address and
 threshold and says that a wrong judge will let some leaks through, and a second line says so when the judge is not on this machine or a private network, because whoever runs it sees the URLs and bodies.
 With `blocklists`, lines say how many lists, hosts, URLs and repositories were loaded and their version, whether they are for the web and Git or for Git alone, which repositories in `fetch` or `push` are on a list, and a warning when an earlier copy was used because a fetch failed.
 
@@ -336,45 +338,59 @@ the comment says which. A project that needs another host adds it to `allow`.
 
 ## Credentials
 
-`[network.credentials]` names variables that the agent gets as placeholders. The proxy swaps in
-the real value, and only at the hosts you list. The agent never holds the real value.
+With `[network]` on, the agent never holds a secret that `[secrets]` fetched. It gets a replacement token, a random text of the
+same length, and the real value goes to the proxy sidecar and nowhere else. The proxy swaps the real value in, and only in a
+request header, over HTTPS, at the hosts that it is meant for. Which hosts depends on whether you name the secret in
+`[network.credentials]`.
 
 ```toml
 [network]
 unknown = "deny"
-allow = ["@github"]
+allow = ["@github", "@npm"]
 
 [network.credentials]
 GH_TOKEN = ["github.com", "api.github.com"]
 ```
 
-ccodolo never decides by itself that a variable is a credential. It has no list of well known names.
-You name each one, with its hosts.
+ccodolo never decides by itself that a variable is a credential. It has no list of well known names. A name in
+`[network.credentials]` is one that you give a host list, and the swap is then limited to those hosts and they are pinned. Every
+other variable that `[secrets]` fetches is held and swapped at the hosts that you listed in `allow`, and nothing is pinned.
 
-| Where the name is | In the container | What the proxy does |
-|-------------------|------------------|---------------------|
-| `[network.credentials]` | A placeholder | Swaps it at its hosts, pins those hosts, and refuses it anywhere else |
-| `passthrough_vars` or `[secrets]` only | The real value, as before | Refuses it at any host that is not in `allow` |
-| Both `[network.credentials]` and `passthrough_vars` or `[environment]` | | The launch stops |
+| Where the value comes from | In the container | What the proxy does |
+|----------------------------|------------------|---------------------|
+| A name in `[network.credentials]`, from `[secrets]` or from your shell | A placeholder | Swaps it at the hosts listed for the name, pins those hosts, and refuses it anywhere else |
+| Any other variable of `[secrets]` | A replacement token | Swaps it at the hosts that you listed in `allow`, does not pin them, and refuses it anywhere else |
+| `passthrough_vars` | The real value, as before | Nothing. It is not given the value and does not look for it |
+| `[environment]` | The text in `ccodolo.toml`, as before | Nothing. A setting in a config file is not a secret |
+| A name in both `[network.credentials]` and `passthrough_vars` or `[environment]` | | The launch stops |
+| A name in both `passthrough_vars` and `[secrets]` | | The launch stops, with or without `[network]` |
 
-The value comes from [`[secrets]`](secrets.md), or from the environment of the shell that runs ccodolo
-when no secret has that name. Either way the agent gets the placeholder, and the real value goes to the
-proxy and nowhere else. A secret that is also in `[network.credentials]` is left out of the variables that
-the agent gets. ccodolo stops the launch, and names the variable, when:
+Without `[network]` nothing here applies: `[secrets]` and `passthrough_vars` put the real value in the container, as they always did.
 
-- the same name is in `passthrough_vars` or `[environment]`. One asks for the real value in
+The value of a credential comes from [`[secrets]`](secrets.md), or from the environment of the shell that runs ccodolo when no
+secret has that name. Either way the agent gets the placeholder, and the real value goes to the proxy and nowhere else. ccodolo
+stops the launch, before any container starts, and names the variable, when:
+
+- the same name is in `passthrough_vars` or `[environment]` and in `[network.credentials]`. One asks for the real value in
   the container and the other for a placeholder. The message names both files, and says to
   remove one. It is checked after the merge, so a global `passthrough_vars` entry counts.
+- the same name is in `passthrough_vars` and is a secret that `[secrets]` fetched. One asks for the real value in the container
+  and the other for a replacement token. The message names both and says to remove one. Without `[network]` this has always stopped the launch too.
+- a `passthrough_vars` variable has the same value as a secret that the proxy holds, under another name. It would hand the agent the real value.
+- a credential and another secret have the same value. A credential is swapped only at its own hosts, and the other at every host in `allow`, so the limit
+  of the first would mean nothing.
 - a host is not covered by `allow`, by a preset, or by the hosts of the agent and of the
   servers in `mcp`. A host that `deny` removes is not covered.
 - a host is a wildcard, a preset, an IP address or has a port.
-- a name starts with `AWS_`. AWS keys sign each request and are not sent as they are, so a
-  placeholder cannot stand in for one.
+- a name in `[network.credentials]` starts with `AWS_`, or a secret from `[secrets]` does. AWS keys sign each request and are not sent as
+  they are, so a replacement token cannot stand in for one: see [What Stops Working](#what-stops-working).
 - a name has no hosts.
 - a name has no value, or an empty one, in the secrets or the environment. The message holds names and
   never values.
-- a value is shorter than 8 characters. It is too short to tell from other text. The message names the
-  variable only.
+- a value is shorter than 8 characters, in `[network.credentials]` or in `[secrets]`. It is too short to be given a token that no other
+  text could be mistaken for, and the agent must not get the real value instead. The message names the variable only. If it is a setting and not a
+  secret, such as a port or a region, move it to `[environment]` and take it out of the secrets source.
+- there are more than 64 secrets in all. The proxy searches for every one of them, and cannot hold more. The message names the ones that are over.
 - the proxy refuses the settings. The launch stops before the agent starts, and never goes on without the swap.
 
 A project's hosts for a name replace the global ones. A project removes a global credential
@@ -398,9 +414,61 @@ An empty list in the global file, or in a project when the global file has no cr
 that name, stops ccodolo with a message. `dump` shows the removal as a comment. An error
 never shows a credential name that is not a valid variable name, in case it is a pasted token.
 
+### Secrets Without a Host List
+
+A secret from `[secrets]` that you do not name in `[network.credentials]` has no hosts of its own. Its replacement token is swapped
+at the hosts that **you** listed: every rule of `allow` that you wrote, by an entry or by a preset, and nowhere else.
+
+- **The agent's own hosts and the hosts of `mcp` servers are not among them**, unless you also listed the same host in `allow`. ccodolo adds those
+  hosts itself, and a real secret should go only where you chose to send it. The cost is that a key for the agent's own provider, held
+  in `[secrets]`, is not swapped at that provider until you add its host to `allow` or name the key in `[network.credentials]`
+  (which also pins the host: this is what the launch lines recommend for the provider).
+- **Over HTTPS only.** An entry with port 80 is plain HTTP, where nothing is swapped. The launch warns by name, and a token sent there is refused.
+- **The port is the entry's.** `api.example.com:8443` swaps at port 8443 only. An entry with no port swaps at 443.
+- **A wildcard works.** `*.example.com` is written for iron-proxy as the glob of the same text. iron-proxy reads that as every subdomain at any
+  depth **and the domain itself**, which is one more than `allow` names. The decision service runs before the swap and refuses the token at a host that
+  no entry names, so the domain itself gets nothing unless an entry lists it. This was run against the real iron-proxy.
+- **Only in a header.** iron-proxy's `secrets` transform swaps in every request header, and decodes HTTP Basic, as it does for a credential. It can also swap in
+  the body, the path and the query when its config asks, and ccodolo leaves those off. A token anywhere but a header is refused.
+- **Not pinned.** No host is the secret's own, so another key at those hosts is not refused for it.
+- **Fixed when the session starts.** The hosts are those of `allow` at launch. A host that you add with `ccodolo net allow` while the session runs is
+  allowed, and a token sent to it is refused as `secret_leak`, because the proxy was not set up to swap there. Start a new session.
+
+A token that turns up where it is not swapped (a host outside those, plain HTTP, a header name, the path, the query or the body) does no harm in itself, since the agent has
+nothing real to send. The request will not work, though, and may be a way to find out where a secret is swapped. So the proxy refuses it with `secret_leak`, and the
+agent gets a clear answer. The real value of any secret that the proxy holds, in any form and anywhere in a request, is refused with the same code: the agent never has it, so seeing it
+means that it got out some other way.
+
+### What Stops Working
+
+A secret that is not sent as a header to a host that you allowed stops working, because the container holds a replacement token and not the value. Specifically:
+
+- **A value sent in a request body or a query.** iron-proxy swaps headers only, here. A login form, an OAuth token request with a client secret in the body,
+  or an API key in `?key=`: the token is refused with `secret_leak`.
+- **A value used on a `tcp` entry.** A database password goes to a server that the proxy does not read, so nothing is swapped. The database sees the token and refuses it.
+- **A key that a program uses to sign requests.** The AWS tools sign each request with the secret key and send the signature, so the signature is made from the token and the server refuses it.
+  A name that starts with `AWS_` in `[secrets]` stops the launch for this reason, and so does it in `[network.credentials]`. For a key that must work, put its name in
+  `passthrough_vars` and take it out of the secrets source: the container then holds the real value, as it does without `[network]`, and the proxy gives it no protection. Other signers
+  (a cloud tool that signs with a service account key, a webhook signature) are not on the list that stops a launch, and fail the same way.
+- **An SSH key, a certificate, or a file.** A private key in an environment variable is not a header. The token is not a key. `[git]` is the way to give the agent a signing and
+  pushing key without the agent holding it.
+- **A value that the agent reads and does not send.** A tool that decrypts with a password, builds a URL from a value, or compares it with something else gets the token.
+- **A value that a startup hook reads at container start.** The hook gets the replacement token. The catalog tool `acli` logs in to Jira at
+  start from `JIRA_TOKEN`, `JIRA_SITE` and `JIRA_USER`: with a secret in `JIRA_TOKEN`, `acli` stores the token, and sends it in an HTTP Basic header to Jira over HTTPS. That works if the Jira host is in `allow`
+  and the swap decodes Basic as above. `JIRA_SITE` and `JIRA_USER` are settings and not secrets, so give them in `[environment]` and not in `[secrets]`, where a short value stops the launch and a long one is a token that Jira will not accept. This was not run against a real Jira.
+  A custom tool whose hook uses a secret another way fails as above.
+
+What to do for each of these: if the value is not secret, put it in `[environment]`. If it is, and the agent must hold it, name it in `passthrough_vars`. That gives the
+agent the real value and the proxy gives it no protection: any process in the container can read it and send it to any host that the policy lets through.
+
+**There is a gap.** A value that lives only in your secrets provider, and that the agent must hold for real, has no way into the container with `[network]` on. `[secrets]` hands over a
+replacement token for each variable, there is no key to hand one over as it is, and a name that is in `[secrets]` and in `passthrough_vars` stops the launch. The ways round it are to put
+that one value in an Environment that you do not list in `[secrets]`, and run ccodolo under the provider's own tool so that the value is in your shell (`op run`, or `bws run` for Bitwarden), with the name in
+`passthrough_vars`. Neither is tested here.
+
 ### The Placeholder
 
-The placeholder is random, new for each session, and as long as the real value. It keeps a known prefix, because
+A placeholder, or a replacement token for a secret that is not a credential, is random, new for each session, and as long as the real value. It keeps a known prefix, because
 some tools check one before they send a token: `github_pat_`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `glpat-`, `sk-ant-` and
 `npm_`. The rest is letters and digits only. A value that starts with no known prefix gets a placeholder with none. A value
 that is too short to hold its prefix and 8 random characters gets a placeholder with no prefix, and a value of hex digits
@@ -411,25 +479,20 @@ each provider. A placeholder is not secret: the agent holds it and the proxy's c
 ### What the Proxy Does With It
 
 Before `deny` and `allow`, the proxy searches the host name, the URL, every header name and value, and the body, for the real
-value and the placeholder of each credential, and for each value that you passed through. It looks for each in all its forms,
+value and the placeholder of each secret that it holds. It looks for each in all its forms,
 in one pass: as it is, URL encoded, in base64 in both alphabets at all three alignments, and in hex in both cases. It decodes
 percent escapes in the request, up to three times, and searches again, so any mix of escaped and plain characters is found. A
-gzip or deflate body is unpacked first, up to 32 MiB, a chunk at a time. A secret that a body hides in a coding that is not read (brotli, zstd, any other) is not found: the body is searched as it is, the log says that it was unreadable, and it passes for a host in `allow` and is refused (`body_unreadable`) for any other. A value longer than 64 bytes is searched for by a window of 64 bytes from its middle, which a request with the whole value always has, and at most 64 values are searched for (credentials first, and the launch names any that are left out).
+gzip or deflate body is unpacked first, up to 32 MiB, a chunk at a time. A secret that a body hides in a coding that is not read (brotli, zstd, any other) is not found: the body is searched as it is, the log says that it was unreadable, and it passes for a host in `allow` and is refused (`body_unreadable`) for any other. A value longer than 64 bytes is searched for by a window of 64 bytes from its middle, which a request with the whole value always has. The proxy holds at most 64 secrets, and the launch stops, naming the ones over, when there are more. 64 secrets of 50 KB each need a search table of about 23 MiB (the limit is 96 MiB), which a test checks.
 
 - A placeholder in a header of a request to its own host, over TLS, passes. The proxy swaps it, in any header, and decodes
   HTTP Basic, which git over HTTPS uses.
-- A placeholder anywhere else is refused, even for a host in `allow`, and is logged as a likely leak (`secret_leak`). That is another
-  host, the URL, a header name, the body, or plain HTTP. The real value of a name in `[network.credentials]` is refused anywhere, with
-  the same code, because the agent never has it.
-- The value of any other variable or secret that you passed in is refused (`secret_host`) unless the host is in `allow`. It is still
-  in the container, so this is a net and not a wall. The refusal names the variable, never the value, and says to ask the user to run
-  `ccodolo net allow`, because adding the host does make the request pass. The launch lists these variables by name.
-- A value under 8 characters is not searched for, and the launch says so, by name.
-
-**ccodolo cannot tell a token from a setting.** Every value in `passthrough_vars` and `[secrets]` is searched for, whatever the variable is for.
-A value such as `AWS_REGION=ap-southeast-2` is a setting, and it matches any host name that contains it: a request to
-`s3.ap-southeast-2.amazonaws.com` is refused with `secret_host` when that host is not in `allow`. Either add the host to `allow`, or move
-the setting to `[environment]`. Values in `[environment]` are in `ccodolo.toml` in plain text and are not searched for.
+- The replacement token of a secret that is not a credential does the same at the hosts that [Secrets Without a Host List](#secrets-without-a-host-list) gives.
+- A placeholder or a replacement token anywhere else is refused, even for a host in `allow`, and is logged as a likely leak (`secret_leak`). That is another
+  host, the URL, a header name, the body, or plain HTTP.
+- The real value of any secret that the proxy holds is refused anywhere, in any form, with the same code, because the agent never has it.
+- A value in `passthrough_vars` is not searched for, whatever it is. `AWS_REGION=ap-southeast-2` is an ordinary setting, and a request to `s3.ap-southeast-2.amazonaws.com` is not
+  affected by it. ccodolo cannot tell a token from a setting, so it does not guess: a secret is something that you fetch with `[secrets]`. A value in `passthrough_vars`
+  and a value in `[environment]` are as exposed to the agent as they are without `[network]`.
 
 ### Pinning
 
@@ -447,9 +510,10 @@ stops working through the proxy, because it is not your placeholder.
 
 ### What a Launch Says
 
-A launch lists each credential and its hosts, says whether the agent's own provider is pinned, and warns about a classic GitHub
-token and about a value too short to search for. A classic token starts with `ghp_`. The launch reads that prefix and never prints
-the value.
+A launch lists each credential and its hosts, names the secrets of `[secrets]` that the proxy holds and the hosts that it swaps them at, names the
+variables of `passthrough_vars` that have a value and says that the proxy does not look for them, says whether the agent's own provider is pinned, and warns about
+a classic GitHub token. A classic token starts with `ghp_`. A warning also says when `allow` names no host where a token can be swapped, and for each entry of `allow`
+that is plain HTTP. The launch reads the prefix of a token and never prints a value.
 
 ### A Token for GitHub
 
@@ -514,7 +578,10 @@ login of any of the six agents.
   test keeps that as a known gap. Text that a server echoes back, such as a service that returns the headers it got, hands the agent the real
   value, because the proxy does not read responses.
 - **A user name in HTTP Basic.** Only its length and characters are checked, so a long one could carry a key next to your placeholder.
-- **An AWS key.** It signs each request, so a placeholder cannot stand in for it.
+- **An AWS key.** It signs each request, so a placeholder cannot stand in for it. A name that starts with `AWS_` stops the launch in `[secrets]` and in `[network.credentials]`, and
+  in `passthrough_vars` it is the real value in the container, with no protection.
+- **A value in `passthrough_vars`.** The agent holds it, and the proxy does not look for it.
+- **A host that you allow during a session.** A secret without a host list of its own is not swapped there until a new session.
 - **A browser login.** See [Pinning](#pinning).
 - **base64 in lines.** A value split by line breaks, as in a MIME message, is not found.
 
@@ -762,8 +829,8 @@ this domain since the last request that was let through to it, and each line aft
 repeats its headers shows the judge its headers once. Both are decided in the one call of `Decide`, from the same charge, and cannot disagree. A header whose name looks like a credential has its value left out of the question, and the budget charges it in full.
 
 The judge is asked after the secret search, so it sees placeholders and never a real credential of
-[`[network.credentials]`](#credentials). A value that you passed in with `passthrough_vars` or `[secrets]` is not shown either, and a request that holds one goes
-to a host in `allow` only. **A remote judge sees the URLs and bodies that it is asked about.** The agent writes them, and they can hold what it read. ccodolo says so at launch when the judge is not on this machine or a private network.
+[`[network.credentials]`](#credentials) and never the real value of a secret from `[secrets]`. A value in `passthrough_vars` is in the agent's container, so the proxy cannot keep it
+from the judge. **A remote judge sees the URLs and bodies that it is asked about.** The agent writes them, and they can hold what it read. ccodolo says so at launch when the judge is not on this machine or a private network.
 
 ### What the Judge Does Not See
 
@@ -917,8 +984,8 @@ Ask the user to run: ccodolo net allow --project triage example.com
 
 The second line is there only when adding the host to `allow` would let the request pass. It is
 not there for a `deny` rule, a host or repository on a list, an IP address, DNS over HTTPS, a port that is never allowed, a Git
-repository, a body that was cut, a placeholder or a credential that is not yours. It is there for `secret_host`. The text never repeats anything from the request except the
-host name that was checked. The name of a variable is in the log, and in the text of `secret_host` only. A value is in neither.
+repository, a body that was cut, a placeholder or a credential that is not yours. The text never repeats anything from the request except the
+host name that was checked. The name of a variable is in the log only. A value is in neither.
 
 | Code | Why |
 |------|-----|
@@ -939,8 +1006,7 @@ host name that was checked. The name of a variable is in the log, and in the tex
 | `git_repository`, `git_request` | A repository that `[git]` does not list, or a Git request that cannot be read |
 | `body_cut` | A body that may have been cut, to a host not in `allow` |
 | `body_unreadable` | A body in a coding that the proxy cannot read (not gzip or deflate), or that did not unpack, to a host not in `allow`. To a host in `allow` it passes, and the log says so |
-| `secret_leak` | A placeholder where it does not belong, or the real value of a credential anywhere. This is logged as a likely leak. A body that does not unpack within 32 MiB, or is in a coding that is not read, is treated as `body_cut`. |
-| `secret_host` | A value from `passthrough_vars` or `[secrets]`, sent to a host that is not in `allow`. The text names the variable and says to ask the user to run `ccodolo net allow` |
+| `secret_leak` | The real value of any secret that the proxy holds, anywhere, or a placeholder where it is not swapped: another host, the URL, a header name, the body, or plain HTTP. This is logged as a likely leak. A body that does not unpack within 32 MiB, or is in a coding that is not read, is treated as `body_cut`. |
 | `credential_pinned` | A key, token or cookie that is not your placeholder, sent to a host that has a credential |
 | `private_address` | A name that leads to the address of a private web host that is listed in `allow` with its port, under another name |
 | `body_too_large` | A request to a host in `allow` whose body is 8 MiB or more, while the proxy it runs on would cut it short without saying so |
@@ -1188,6 +1254,10 @@ The credential swap was run against the real iron-proxy too, with made up values
 any other header goes out as the real value to a listed host over TLS; HTTP Basic is decoded; an unlisted host gets the placeholder and never the
 real value; plain HTTP is never swapped; the path, the query and the body are not swapped; the decision service sees the placeholder, and its log has no
 real value. A real `git` ran `ls-remote`, `clone` and `push` over HTTPS through the proxy with a placeholder token, and the test server got the real one.
+A secret with no host list of its own was run against the real iron-proxy as well: its token is swapped at a host and port of the `allow` entries over TLS, not at
+another host or port, not over plain HTTP, and not in the path, the query or the body; a wildcard rule swaps at any depth and, wider than `allow`, at the domain itself,
+which the decision service refuses first; and the decision service sees the token only. A launch of the whole sidecar checked the same with the load document that a launch makes. Not tested:
+a real container (`scripts/verify.sh container` has the checks and needs Docker), a real secrets provider, and a real Jira with `acli`.
 A real value in the URL was refused before the server saw it. The search is tested with every form at every offset inside random bytes, and a 5 MB body
 is searched in about 12 ms on one machine (Linux, arm64), and decided in about 25 ms.
 

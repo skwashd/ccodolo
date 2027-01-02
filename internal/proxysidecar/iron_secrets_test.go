@@ -283,11 +283,16 @@ func decodeBasic(v string) string {
 func realSecrets() []proxywire.SecretValue {
 	return []proxywire.SecretValue{
 		{Name: "GH_TOKEN", Credential: true, Value: []byte(testReal), Placeholder: []byte(testPH)},
-		{Name: "NPM_TOKEN", Value: []byte("PASSEDVALUE-9a8b7c6d5e4f")},
+		{Name: "NPM_TOKEN", Value: []byte(testPassed), Placeholder: []byte(testHeldPH)},
 	}
 }
 
-const testPassed = "PASSEDVALUE-9a8b7c6d5e4f"
+// testPassed is the real value of NPM_TOKEN, a secret that [secrets] fetched and that is not a
+// credential, and testHeldPH is the placeholder that the agent holds for it.
+const (
+	testPassed = "PASSEDVALUE-9a8b7c6d5e4f"
+	testHeldPH = "PLACEHOLDER-HELD-POIUYTREWQ"
+)
 
 func secretSidecar(t *testing.T, h http.HandlerFunc, secrets []proxywire.SecretValue) (*sidecar, *upstream) {
 	t.Helper()
@@ -335,8 +340,18 @@ func TestSidecar_CredentialsReachTheServerOnlyAsIntended(t *testing.T) {
 		{"real value at another host", "POST", otherURL + "/", nil, testReal, want{403, "secret_leak", "-"}},
 		{"an attacker's key", "GET", upURL + "/", map[string]string{"Authorization": "Bearer attackerkey-0123456789"}, "", want{403, "credential_pinned", "-"}},
 		{"an attacker's key in x-api-key", "GET", upURL + "/", map[string]string{"X-Api-Key": "attackerkey-0123456789"}, "", want{403, "credential_pinned", "-"}},
-		{"passed through value at an allowed host", "GET", otherURL + "/", map[string]string{"Authorization": "Bearer " + testPassed}, "", want{200, "", "Bearer " + testPassed}},
-		{"passed through value at a host not in allow", "GET", wildURL + "/", map[string]string{"Authorization": "Bearer " + testPassed}, "", want{403, "secret_host", "-"}},
+		// A secret with no host list of its own is swapped at the hosts that allow names, over TLS,
+		// in a header, and nowhere else. It is not pinned: no host is its own.
+		{"held placeholder at an allowed host", "GET", otherURL + "/", map[string]string{"Authorization": "Bearer " + testHeldPH}, "", want{200, "", "Bearer " + testPassed}},
+		{"held placeholder in another header at an allowed host", "GET", otherURL + "/x", map[string]string{"Authorization": "Bearer " + testHeldPH, "X-Other": testHeldPH}, "", want{200, "", "Bearer " + testPassed}},
+		{"held placeholder as basic at an allowed host", "GET", otherURL + "/b", map[string]string{"Authorization": b64basic("u:" + testHeldPH)}, "", want{200, "", b64basic("u:" + testPassed)}},
+		{"held placeholder at the credential's host, in a header that is not pinned", "GET", upURL + "/h", map[string]string{"X-Other": testHeldPH}, "", want{200, "", ""}},
+		{"held placeholder at a host not in allow", "GET", wildURL + "/", map[string]string{"Authorization": "Bearer " + testHeldPH}, "", want{403, "secret_leak", "-"}},
+		{"held placeholder in the body at an allowed host", "POST", otherURL + "/", nil, "x=" + testHeldPH, want{403, "secret_leak", "-"}},
+		{"held placeholder in the query at an allowed host", "GET", otherURL + "/?k=" + testHeldPH, nil, "", want{403, "secret_leak", "-"}},
+		{"held placeholder in the path at an allowed host", "GET", otherURL + "/p/" + testHeldPH, nil, "", want{403, "secret_leak", "-"}},
+		{"held real value at an allowed host", "GET", otherURL + "/", map[string]string{"Authorization": "Bearer " + testPassed}, "", want{403, "secret_leak", "-"}},
+		{"held real value at a host not in allow", "GET", wildURL + "/", map[string]string{"Authorization": "Bearer " + testPassed}, "", want{403, "secret_leak", "-"}},
 	}
 	for _, tc := range cases {
 		resp, _ := doWith(t, c, tc.method, tc.url, tc.id, tc.hdr, tc.body)
@@ -367,7 +382,7 @@ func TestSidecar_CredentialsReachTheServerOnlyAsIntended(t *testing.T) {
 			t.Errorf("the log holds a secret:\n%s", log)
 		}
 	}
-	for _, want := range []string{`"code":"secret_leak"`, `"code":"credential_pinned"`, `"code":"secret_host"`, `"secret":"GH_TOKEN"`} {
+	for _, want := range []string{`"code":"secret_leak"`, `"code":"credential_pinned"`, `"secret":"GH_TOKEN"`, `"secret":"NPM_TOKEN"`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the log lacks %s", want)
 		}
@@ -407,8 +422,12 @@ func TestSidecar_TheRealValueIsInTheChildEnvironmentAndCoreDumpsAreOff(t *testin
 	if !bytes.Contains(env, []byte(SwapVar(0)+"="+testReal)) {
 		t.Errorf("the child's environment does not have the real value under %s", SwapVar(0))
 	}
-	if bytes.Contains(env, []byte("GH_TOKEN")) || bytes.Contains(env, []byte(testPassed)) {
-		t.Errorf("the child's environment has more than the credentials: %q", env)
+	// The other secret is in the child's environment too, under a variable of its own.
+	if !bytes.Contains(env, []byte(SwapVar(1)+"="+testPassed)) {
+		t.Errorf("the child's environment does not have the held secret under %s", SwapVar(1))
+	}
+	if bytes.Contains(env, []byte("GH_TOKEN")) || bytes.Contains(env, []byte("NPM_TOKEN")) {
+		t.Errorf("the child's environment has the names of the user's variables: %q", env)
 	}
 	limits, _ := os.ReadFile(fmt.Sprintf("/proc/%d/limits", pid))
 	found := false
@@ -438,6 +457,8 @@ func TestSidecar_LoadRefusesSecretsThatDoNotFit(t *testing.T) {
 		"a short credential":                    {[]proxywire.SecretValue{{Name: "GH_TOKEN", Credential: true, Value: []byte("short"), Placeholder: []byte(testPH)}}, "GH_TOKEN"},
 		"a credential the policy does not have": {append(realSecrets(), proxywire.SecretValue{Name: "OTHER", Credential: true, Value: []byte(testPassed), Placeholder: []byte("PLACEHOLDER-OTHER-AAAA")}), "OTHER"},
 		"no placeholder":                        {[]proxywire.SecretValue{{Name: "GH_TOKEN", Credential: true, Value: []byte(testReal)}}, "GH_TOKEN"},
+		"a held secret with no placeholder":     {[]proxywire.SecretValue{realSecrets()[0], {Name: "NPM_TOKEN", Value: []byte(testPassed)}}, "NPM_TOKEN"},
+		"a short held secret":                   {[]proxywire.SecretValue{realSecrets()[0], {Name: "NPM_TOKEN", Value: []byte("short"), Placeholder: []byte(testHeldPH)}}, "NPM_TOKEN"},
 	} {
 		var up *upstream
 		s := startSidecarWithUpstream(t, &up, func(port int) sidecarOpts {

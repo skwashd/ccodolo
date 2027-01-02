@@ -3,12 +3,15 @@ package netpolicy
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +68,7 @@ func TestFormsAreFoundAtEveryOffset(t *testing.T) {
 			const alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./+= "
 			v[i] = alpha[rng.Intn(len(alpha))]
 		}
-		set, err := NewSecretSet([]SecretInput{{Name: "T", Value: v}})
+		set, err := NewSecretSet([]SecretInput{held("T", v)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +106,7 @@ func TestFormsAreFoundAtEveryOffset(t *testing.T) {
 
 func TestFormsAreNotFoundInUnrelatedText(t *testing.T) {
 	v := fakeValue("alpha", "bravo", "charlie")
-	set, _ := NewSecretSet([]SecretInput{{Name: "T", Value: v}})
+	set, _ := NewSecretSet([]SecretInput{held("T", v)})
 	rng := rand.New(rand.NewSource(3))
 	text := make([]byte, 1<<20)
 	_, _ = rng.Read(text)
@@ -118,7 +121,7 @@ func TestFormsAreNotFoundInUnrelatedText(t *testing.T) {
 
 func TestURLFormsAndPercentRounds(t *testing.T) {
 	v := []byte("a/b c+d=e&f%g")
-	set, _ := NewSecretSet([]SecretInput{{Name: "T", Value: v}})
+	set, _ := NewSecretSet([]SecretInput{held("T", v)})
 	for name, text := range map[string]string{
 		"query escape":  url.QueryEscape(string(v)),
 		"path escape":   url.PathEscape(string(v)),
@@ -144,16 +147,13 @@ func TestURLFormsAndPercentRounds(t *testing.T) {
 	}
 }
 
-func TestShortValuesAreIgnoredAndShortCredentialsRefused(t *testing.T) {
-	set, err := NewSecretSet([]SecretInput{{Name: "SHORT", Value: []byte("1234567")}, {Name: "OK", Value: fakeValue("abcdefgh", "ijkl")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := set.Ignored(); len(got) != 1 || got[0] != "SHORT" {
-		t.Errorf("ignored = %v", got)
-	}
-	if len(set.Find([]byte("1234567 1234567"))) != 0 {
-		t.Error("a short value was searched for")
+// A value under 8 characters cannot be given a placeholder that tells it from other
+// text, and the agent must not get the real value, so a set refuses it, whether it is
+// a credential or not. The error names the variable and never the value.
+func TestShortValuesAreRefused(t *testing.T) {
+	_, err := NewSecretSet([]SecretInput{held("SHORT", []byte("1234567")), held("OK", fakeValue("abcdefgh", "ijkl"))})
+	if err == nil || !errors.Is(err, ErrSecretShort) || !strings.Contains(err.Error(), "SHORT") || strings.Contains(err.Error(), "1234567") {
+		t.Errorf("err = %v", err)
 	}
 	_, err = NewSecretSet([]SecretInput{{Name: "C", Value: []byte("1234567"), Credential: true, Placeholder: fakeValue("zzzzzzzz", "yy"), Hosts: []string{"a.test"}}})
 	if err == nil || !strings.Contains(err.Error(), "C") || strings.Contains(err.Error(), "1234567") {
@@ -164,12 +164,13 @@ func TestShortValuesAreIgnoredAndShortCredentialsRefused(t *testing.T) {
 func TestSecretSetRefusesBadInput(t *testing.T) {
 	ph, v := fakeValue("placeholder", "aaaa"), fakeValue("realvalue", "bbbb")
 	for name, in := range map[string][]SecretInput{
-		"no host":        {{Name: "C", Value: v, Credential: true, Placeholder: ph}},
-		"no placeholder": {{Name: "C", Value: v, Credential: true, Hosts: []string{"a.test"}}},
-		"address host":   {{Name: "C", Value: v, Credential: true, Placeholder: ph, Hosts: []string{"10.0.0.1"}}},
-		"same twice":     {{Name: "C", Value: v}, {Name: "C", Value: ph}},
-		"same value":     {{Name: "A", Value: v}, {Name: "B", Value: ph, Credential: true, Placeholder: v, Hosts: []string{"a.test"}}},
-		"no name":        {{Value: v}},
+		"no host":                          {{Name: "C", Value: v, Credential: true, Placeholder: ph}},
+		"no placeholder":                   {{Name: "C", Value: v, Credential: true, Hosts: []string{"a.test"}}},
+		"address host":                     {{Name: "C", Value: v, Credential: true, Placeholder: ph, Hosts: []string{"10.0.0.1"}}},
+		"same twice":                       {held("C", v), held("C", ph)},
+		"same value":                       {held("A", v), {Name: "B", Value: ph, Credential: true, Placeholder: v, Hosts: []string{"a.test"}}},
+		"no name":                          {{Value: v, Placeholder: ph}},
+		"no placeholder for a held secret": {{Name: "H", Value: v}},
 	} {
 		if _, err := NewSecretSet(in); err == nil {
 			t.Errorf("%s: no error", name)
@@ -183,7 +184,7 @@ func TestSecretSetNeverPrintsAValue(t *testing.T) {
 	v, ph := fakeValue("the", "real", "value", "12345"), fakeValue("the", "placeholder", "67890")
 	set, err := NewSecretSet([]SecretInput{
 		{Name: "C", Value: v, Credential: true, Placeholder: ph, Hosts: []string{"a.test"}},
-		{Name: "P", Value: fakeValue("passed", "through", "99999")},
+		held("P", fakeValue("passed", "through", "99999")),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +217,7 @@ func TestSecretSetNeverPrintsAValue(t *testing.T) {
 
 func TestRedactTakesOutEveryForm(t *testing.T) {
 	v := fakeValue("redact", "me", "please")
-	set, _ := NewSecretSet([]SecretInput{{Name: "TOKEN", Value: v}})
+	set, _ := NewSecretSet([]SecretInput{held("TOKEN", v)})
 	text := "plain " + string(v) + " b64 " + base64.StdEncoding.EncodeToString([]byte("x"+string(v))) + " hex " + hex.EncodeToString(v) + " end"
 	got := string(set.Redact([]byte(text)))
 	if strings.Contains(got, string(v)) || strings.Contains(got, hex.EncodeToString(v)) {
@@ -243,7 +244,14 @@ const (
 	realAPI = "REAL-api-1a2b3c4d5e6f7081"
 	phAPI   = "PLACEHOLDER-api-ZXCVBNMASDFG"
 	passVal = "PASSED-npm-0a1b2c3d4e5f6071"
+	phNPM   = "PLACEHOLDER-npm-MNBVCXZLKJHG"
 )
+
+// held makes the input of a secret that is not a credential, with a placeholder of its own.
+func held(name string, v []byte) SecretInput {
+	sum := sha256.Sum256([]byte(name))
+	return SecretInput{Name: name, Value: v, Placeholder: []byte("HELD-PH-" + hex.EncodeToString(sum[:12]))}
+}
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -254,11 +262,12 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	swap, _ := SwapPatterns(&p)
 	set, err := NewSecretSet([]SecretInput{
 		{Name: "GH_TOKEN", Value: []byte(realGH), Credential: true, Placeholder: []byte(phGH), Hosts: []string{"github.com", "api.github.com"}},
 		{Name: "API_KEY", Value: []byte(realAPI), Credential: true, Placeholder: []byte(phAPI), Hosts: []string{"api.anthropic.com"}},
-		{Name: "NPM_TOKEN", Value: []byte(passVal)},
-	})
+		{Name: "NPM_TOKEN", Value: []byte(passVal), Placeholder: []byte(phNPM)},
+	}, WithSwapPatterns(swap))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,9 +310,19 @@ func TestCheckSecretsRules(t *testing.T) {
 		{"real value in the body at an allowed host", "example.com", "POST", "/", nil, realGH, false, CodeSecretLeak},
 		{"real value in base64 in the body", "example.com", "POST", "/", nil, base64.StdEncoding.EncodeToString([]byte("z" + realGH)), false, CodeSecretLeak},
 		{"real value of a credential in hex in the query", "example.com", "GET", "/?q=" + hex.EncodeToString([]byte(realAPI)), nil, "", false, CodeSecretLeak},
-		{"passed through value at an allowed host", "registry.npmjs.org", "PUT", "/pkg", h("Authorization", "Bearer "+passVal), "", true, CodeAllowed},
-		{"passed through value at a host that is not in allow", "other.test", "POST", "/", nil, passVal, false, CodeSecretHost},
-		{"passed through value, url encoded, at a host not in allow", "other.test", "GET", "/?k=" + url.QueryEscape(passVal), nil, "", false, CodeSecretHost},
+		{"a held placeholder at an allowed host, in a header", "registry.npmjs.org", "PUT", "/pkg", h("Authorization", "Bearer "+phNPM), "", true, CodeAllowed},
+		{"a held placeholder at another allowed host, in a header", "example.com", "GET", "/", h("X-Token", phNPM), "", true, CodeAllowed},
+		{"a held placeholder at a host that is not in allow", "other.test", "GET", "/", h("Authorization", "Bearer "+phNPM), "", false, CodeSecretLeak},
+		{"a held placeholder in the body at an allowed host", "registry.npmjs.org", "POST", "/", nil, phNPM, false, CodeSecretLeak},
+		{"a held placeholder in the query at an allowed host", "registry.npmjs.org", "GET", "/?t=" + phNPM, nil, "", false, CodeSecretLeak},
+		{"a held placeholder in the path at an allowed host", "registry.npmjs.org", "GET", "/" + phNPM, nil, "", false, CodeSecretLeak},
+		{"a held placeholder in a header name at an allowed host", "registry.npmjs.org", "GET", "/", h("X-"+phNPM, "1"), "", false, CodeSecretLeak},
+		{"a held placeholder at a credential's host is not pinned to it", "api.github.com", "GET", "/", h("X-Custom", phNPM), "", true, CodeAllowed},
+		{"a held value anywhere is a leak, in a header at an allowed host", "registry.npmjs.org", "PUT", "/pkg", h("Authorization", "Bearer "+passVal), "", false, CodeSecretLeak},
+		{"a held value at a host that is not in allow", "other.test", "POST", "/", nil, passVal, false, CodeSecretLeak},
+		{"a held value, url encoded, at a host not in allow", "other.test", "GET", "/?k=" + url.QueryEscape(passVal), nil, "", false, CodeSecretLeak},
+		{"a held value in base64 in the body at an allowed host", "registry.npmjs.org", "POST", "/", nil, base64.StdEncoding.EncodeToString([]byte("q" + passVal)), false, CodeSecretLeak},
+
 		{"an attacker's bearer to github", "api.github.com", "GET", "/user", h("Authorization", "Bearer attackerkey1234567890"), "", false, CodePinned},
 		{"an attacker's key to the provider", "api.anthropic.com", "POST", "/v1/messages", h("X-Api-Key", "attackerkey1234567890"), "{}", false, CodePinned},
 		{"an attacker's private-token", "api.github.com", "GET", "/", h("Private-Token", "attackerkey1234567890"), "", false, CodePinned},
@@ -325,7 +344,7 @@ func TestCheckSecretsRules(t *testing.T) {
 			}
 			if !d.Allow {
 				msg := d.Message("p")
-				for _, v := range []string{realGH, phGH, realAPI, phAPI, passVal} {
+				for _, v := range []string{realGH, phGH, realAPI, phAPI, passVal, phNPM} {
 					if strings.Contains(msg, v) {
 						t.Errorf("the refusal shows a secret: %s", msg)
 					}
@@ -445,7 +464,7 @@ func benchSet(tb testing.TB) *SecretSet {
 			Value:       fakeValue("real", fmt.Sprint(i), strings.Repeat("v", 60)),
 			Placeholder: fakeValue("placeholder", fmt.Sprint(i), strings.Repeat("p", 60)),
 		})
-		in = append(in, SecretInput{Name: fmt.Sprintf("PASS_%d", i), Value: fakeValue("pass", fmt.Sprint(i), strings.Repeat("w", 40))})
+		in = append(in, held(fmt.Sprintf("HELD_%d", i), fakeValue("pass", fmt.Sprint(i), strings.Repeat("w", 40))))
 	}
 	set, err := NewSecretSet(in)
 	if err != nil {
@@ -483,20 +502,146 @@ func BenchmarkDecide5MBBody(b *testing.B) {
 	}
 }
 
-func TestSecretHostRefusalNamesTheVariablesAndHintsAtAllow(t *testing.T) {
-	a, b := "PASSED-aaaa-0a1b2c3d4e5f6071", "PASSED-aaaa-0a1b2c3d4e5f6071"
-	set, err := NewSecretSet([]SecretInput{{Name: "TOKEN_A", Value: []byte(a)}, {Name: "TOKEN_B", Value: []byte(b)}})
+// A held secret's value is refused wherever it is, and the refusal names the
+// variable for the log and never the value, and never offers to allow the host:
+// adding a host cannot make a real value safe to send.
+func TestHeldValueRefusalNamesTheVariableAndOffersNoAllow(t *testing.T) {
+	a := "PASSED-aaaa-0a1b2c3d4e5f6071"
+	set, err := NewSecretSet([]SecretInput{held("TOKEN_A", []byte(a)), held("TOKEN_B", []byte(a))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p, _ := Build(Input{Agent: "claude", Unknown: "deny", Allow: []string{"example.com"}})
-	d := Decide(Request{Method: "GET", URL: "/?x=" + a, Host: "other.test", SNI: "other.test"}, &State{Policy: &p, Secrets: set})
-	if d.Code != CodeSecretHost || !d.Hint || d.Secret != "TOKEN_A,TOKEN_B" {
+	d := Decide(Request{Method: "GET", URL: "/?x=" + a, Host: "example.com", SNI: "example.com"}, &State{Policy: &p, Secrets: set})
+	if d.Code != CodeSecretLeak || d.Hint || d.Secret != "TOKEN_A" {
 		t.Fatalf("decision = %+v", d)
 	}
 	msg := d.Message("proj")
-	if !strings.Contains(msg, "TOKEN_A and TOKEN_B") || !strings.Contains(msg, "ccodolo net allow --project proj other.test") || strings.Contains(msg, a) {
+	if strings.Contains(msg, "net allow") || strings.Contains(msg, a) || strings.Contains(msg, "TOKEN_A") {
 		t.Errorf("message = %q", msg)
+	}
+}
+
+// The hosts a held placeholder is swapped at are the user's own rules: an entry of
+// allow or a preset, with a wildcard and a port as written. The agent's hosts and
+// those of mcp servers are not, unless the user listed them too.
+func TestHeldPlaceholderIsSwappedAtTheUsersHostsOnly(t *testing.T) {
+	ph := string(held("TOKEN", nil).Placeholder)
+	p, err := Build(Input{
+		Agent: "claude", Unknown: "deny", Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com", "statsig.example.test"}},
+		Allow:      []string{"@npm", "*.wild.test", "ported.test:8443", "api.anthropic.com", "plain.test:80", "both.test"},
+		MCPServers: []MCPServer{{Name: "m", URL: "https://mcp.example.test/x"}, {Name: "n", URL: "https://both.test/x"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pats, unswappable := SwapPatterns(&p)
+	if len(unswappable) != 1 || unswappable[0] != "plain.test:80" {
+		t.Errorf("unswappable = %v", unswappable)
+	}
+	set, err := NewSecretSet([]SecretInput{held("TOKEN", []byte("REAL-value-0123456789"))}, WithSwapPatterns(pats))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(host string, port int) Decision {
+		target := host
+		if port != 443 {
+			target = fmt.Sprintf("%s:%d", host, port)
+		}
+		return Decide(Request{Method: "GET", URL: "/", Host: target, SNI: host, Headers: map[string][]string{"Authorization": {"Bearer " + ph}}}, &State{Policy: &p, Secrets: set})
+	}
+	for _, c := range []struct {
+		host  string
+		port  int
+		allow bool
+		why   string
+	}{
+		{"registry.npmjs.org", 443, true, "a preset's host"},
+		{"a.wild.test", 443, true, "a wildcard's subdomain"},
+		{"a.b.wild.test", 443, true, "a wildcard's deeper subdomain"},
+		{"ported.test", 8443, true, "an entry with a port, at that port"},
+		{"api.anthropic.com", 443, true, "an agent host that the user also listed"},
+		{"both.test", 443, true, "an mcp host that the user also listed"},
+		{"statsig.example.test", 443, false, "an agent host that the user did not list"},
+		{"mcp.example.test", 443, false, "an mcp host that the user did not list"},
+		{"plain.test", 80, false, "plain HTTP"},
+		{"unlisted.test", 443, false, "a host that nothing names"},
+	} {
+		d := send(c.host, c.port)
+		got := d.Allow
+		if c.allow && !got {
+			t.Errorf("%s (%s:%d): refused with %s", c.why, c.host, c.port, d.Code)
+		}
+		if !c.allow && (got || (d.Code != CodeSecretLeak && d.Code != CodeNotAllowed && d.Code != CodePort && d.Code != CodePlainHTTP)) {
+			t.Errorf("%s (%s:%d): allow=%v code=%s", c.why, c.host, c.port, got, d.Code)
+		}
+	}
+	// The placeholder's refusal at a host that the policy allows but the swap does not.
+	if d := send("statsig.example.test", 443); d.Code != CodeSecretLeak {
+		t.Errorf("the agent's own host: code = %s, want secret_leak", d.Code)
+	}
+	if d := send("mcp.example.test", 443); d.Code != CodeSecretLeak {
+		t.Errorf("an mcp host: code = %s, want secret_leak", d.Code)
+	}
+}
+
+// A set that is given no swap patterns swaps a held placeholder nowhere.
+func TestHeldPlaceholderWithNoPatternsIsSwappedNowhere(t *testing.T) {
+	set, err := NewSecretSet([]SecretInput{held("TOKEN", []byte("REAL-value-0123456789"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := Build(Input{Agent: "claude", Unknown: "deny", Allow: []string{"example.com"}})
+	d := Decide(Request{Method: "GET", URL: "/", Host: "example.com", SNI: "example.com", Headers: map[string][]string{"X-A": {string(held("TOKEN", nil).Placeholder)}}}, &State{Policy: &p, Secrets: set})
+	if d.Allow || d.Code != CodeSecretLeak {
+		t.Errorf("decision = %+v", d)
+	}
+}
+
+// More secrets than the proxy can hold stop the launch and are named. The longest values
+// that 64 secrets can have still fit in the table.
+func TestSecretSetOfTheMostSecretsFits(t *testing.T) {
+	var in []SecretInput
+	for i := 0; i < MaxSecrets; i++ {
+		in = append(in, held(fmt.Sprintf("S_%02d", i), pemLike(50<<10, int64(300+i))))
+	}
+	set, err := NewSecretSet(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d secrets of 50 KB: a table of %d MiB, limit %d MiB", set.Len(), set.TableBytes()>>20, MaxTableBytes>>20)
+	if set.TableBytes() > MaxTableBytes/2 {
+		t.Errorf("the table is %d MiB, which is more than half the limit", set.TableBytes()>>20)
+	}
+	in = append(in, held("S_EXTRA", fakeValue("extra", "value", "0123456789")), held("S_LAST", fakeValue("last", "value", "0123456789")))
+	_, err = NewSecretSet(in)
+	if err == nil || !strings.Contains(err.Error(), "S_EXTRA, S_LAST") || !strings.Contains(err.Error(), "66") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestSwapPatternsOfAPolicy(t *testing.T) {
+	p, err := Build(Input{Agent: "claude", Unknown: "deny", Allow: []string{"b.test", "*.a.test", "c.test:8443", "d.test:80", "@github"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pats, un := SwapPatterns(&p)
+	var got []string
+	for _, x := range pats {
+		got = append(got, x.String())
+	}
+	for _, want := range []string{"b.test:443", "*.a.test:443", "c.test:8443", "github.com:443", "api.github.com:443"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("patterns %v lack %s", got, want)
+		}
+	}
+	if len(un) != 1 || un[0] != "d.test:80" {
+		t.Errorf("unswappable = %v", un)
+	}
+	// The agent's own hosts alone give no pattern.
+	q, _ := Build(Input{Agent: "claude", Unknown: "deny", Hosts: AgentHosts{Observed: true, Always: []string{"api.anthropic.com"}}})
+	if got, _ := SwapPatterns(&q); len(got) != 0 {
+		t.Errorf("an agent host gave a pattern: %v", got)
 	}
 }
 

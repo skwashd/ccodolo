@@ -171,7 +171,7 @@ func TestCollectAndAgentVars(t *testing.T) {
 		[]string{"NPM_TOKEN", "UNSET", "SHORT", "GH_TOKEN"},
 		[]secrets.Var{
 			{Name: "GH_TOKEN", Value: string(ghp), Source: "1password:x"},
-			{Name: "FROM_SECRETS", Value: "a-long-enough-value"}, {Name: "TINY", Value: "abc"},
+			{Name: "FROM_SECRETS", Value: "a-long-enough-value"}, {Name: "EMPTY", Value: ""},
 		},
 		env(map[string]string{"ANTHROPIC_API_KEY": string(key), "NPM_TOKEN": "npm-long-enough-value", "SHORT": "1234567", "GH_TOKEN": "ignored-host-value-xxxxxxxxxx"}),
 		seq(1))
@@ -184,12 +184,13 @@ func TestCollectAndAgentVars(t *testing.T) {
 	for _, s := range b.Secrets {
 		names = append(names, fmt.Sprintf("%s:%v", s.Name, s.Credential))
 	}
-	want := "ANTHROPIC_API_KEY:true GH_TOKEN:true FROM_SECRETS:false NPM_TOKEN:false"
+	// The values of passthrough_vars are not here: the proxy does not hold them.
+	want := "ANTHROPIC_API_KEY:true GH_TOKEN:true FROM_SECRETS:false"
 	if strings.Join(names, " ") != want {
 		t.Errorf("secrets = %v, want %s", names, want)
 	}
-	if strings.Join(b.Ignored, ",") != "SHORT,TINY" {
-		t.Errorf("ignored = %v", b.Ignored)
+	if strings.Join(b.HeldNames(), ",") != "FROM_SECRETS" {
+		t.Errorf("held = %v", b.HeldNames())
 	}
 	if strings.Join(b.Classic, ",") != "GH_TOKEN" {
 		t.Errorf("classic = %v", b.Classic)
@@ -199,24 +200,32 @@ func TestCollectAndAgentVars(t *testing.T) {
 		if s.Name == "GH_TOKEN" && !bytes.Equal(s.Value, ghp) {
 			t.Error("GH_TOKEN did not take the secret's value")
 		}
+		if len(s.Placeholder) != len(s.Value) || bytes.Equal(s.Placeholder, s.Value) {
+			t.Errorf("%s: placeholder length %d, value %d", s.Name, len(s.Placeholder), len(s.Value))
+		}
 	}
 
-	vars := []secrets.Var{{Name: "GH_TOKEN", Value: string(ghp), Source: "1password:x"}, {Name: "FROM_SECRETS", Value: "a-long-enough-value"}}
+	vars := []secrets.Var{{Name: "GH_TOKEN", Value: string(ghp), Source: "1password:x"}, {Name: "FROM_SECRETS", Value: "a-long-enough-value"}, {Name: "EMPTY"}}
 	got := b.AgentVars(vars)
 	byName := map[string]string{}
 	for _, v := range got {
 		byName[v.Name] = v.Value
 	}
-	if len(got) != 3 {
+	if len(got) != 4 {
 		t.Fatalf("got %d variables: %v", len(got), got)
 	}
 	for _, v := range got {
-		if v.Value == string(ghp) || v.Value == string(key) {
+		if v.Value == string(ghp) || v.Value == string(key) || v.Value == "a-long-enough-value" {
 			t.Errorf("%s still has its real value", v.Name)
 		}
 	}
-	if byName["FROM_SECRETS"] != "a-long-enough-value" {
-		t.Error("a secret that is not a credential changed")
+	// A secret that [secrets] fetched gets a placeholder as a credential does, and an
+	// empty one has nothing to hide and is left as it is.
+	if len(byName["FROM_SECRETS"]) != len("a-long-enough-value") || byName["FROM_SECRETS"] == "a-long-enough-value" {
+		t.Errorf("FROM_SECRETS = %q", byName["FROM_SECRETS"])
+	}
+	if v, ok := byName["EMPTY"]; !ok || v != "" {
+		t.Errorf("EMPTY = %q, %v", v, ok)
 	}
 	if len(byName["GH_TOKEN"]) != len(ghp) || !strings.HasPrefix(byName["GH_TOKEN"], "ghp_") {
 		t.Errorf("GH_TOKEN placeholder = %q", byName["GH_TOKEN"])
@@ -230,18 +239,30 @@ func TestCollectAndAgentVars(t *testing.T) {
 	}
 }
 
-func TestAgentVarsWithNoCredentialsIsTheSameList(t *testing.T) {
-	b, err := Collect(nil, []string{"NPM_TOKEN"}, []secrets.Var{{Name: "S", Value: "long-enough-value"}}, env(map[string]string{"NPM_TOKEN": "npm-long-enough-value"}), seq(1))
+// passthrough_vars is the real value in the container, and the proxy holds none of it.
+func TestPassthroughValuesAreNotHeldAndNothingChangesForThem(t *testing.T) {
+	b, err := Collect(nil, []string{"NPM_TOKEN", "AWS_REGION"}, nil, env(map[string]string{"NPM_TOKEN": "npm-long-enough-value", "AWS_REGION": "ap-southeast-2"}), seq(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	vars := []secrets.Var{{Name: "S", Value: "long-enough-value"}}
+	if len(b.Secrets) != 0 {
+		t.Errorf("the proxy would hold %d values from passthrough_vars", len(b.Secrets))
+	}
+	vars := []secrets.Var{}
+	if got := b.AgentVars(vars); len(got) != 0 {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestAgentVarsWithNothingHeldIsTheSameList(t *testing.T) {
+	b, err := Collect(nil, nil, nil, env(nil), seq(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := []secrets.Var{{Name: "EMPTY"}}
 	got := b.AgentVars(vars)
 	if len(got) != 1 || got[0] != vars[0] {
 		t.Errorf("got %v", got)
-	}
-	if len(b.Secrets) != 2 {
-		t.Errorf("the values that were passed in are not searched for: %v", len(b.Secrets))
 	}
 }
 
@@ -253,6 +274,47 @@ func TestCollectErrorsNameTheVariableOnly(t *testing.T) {
 	_, err = Collect(map[string][]string{"TINY": {"a.test"}}, nil, []secrets.Var{{Name: "TINY", Value: "abc1234"}}, env(nil), seq(1))
 	if err == nil || !strings.Contains(err.Error(), "TINY") || strings.Contains(err.Error(), "abc1234") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A fetched secret under 8 characters cannot get a placeholder that no other text could
+// be mistaken for, and the real value must not go into the container, so the launch stops
+// and names each such secret, with a way out, and no value.
+func TestCollectStopsForAShortFetchedSecret(t *testing.T) {
+	_, err := Collect(nil, nil, []secrets.Var{{Name: "PORT", Value: "8080"}, {Name: "OK", Value: "long-enough-value"}, {Name: "ZONE", Value: "a1b2c3d"}}, env(nil), seq(1))
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, want := range []string{"PORT, ZONE", "[secrets]", "[environment]", "shorter than 8"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+	for _, no := range []string{"8080", "a1b2c3d", "long-enough-value"} {
+		if strings.Contains(err.Error(), no) {
+			t.Errorf("the error shows a value: %v", err)
+		}
+	}
+}
+
+// A signing key cannot be swapped, because the signature is made before the proxy sees the
+// request. The launch stops, and says what to do instead.
+func TestCollectStopsForAnAWSSecret(t *testing.T) {
+	_, err := Collect(nil, nil, []secrets.Var{{Name: "AWS_SECRET_ACCESS_KEY", Value: "aws-long-enough-value-0123"}, {Name: "AWS_REGION", Value: "ap-southeast-2"}}, env(nil), seq(1))
+	if err == nil || !errors.Is(err, ErrSigned) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{"AWS_REGION, AWS_SECRET_ACCESS_KEY", "passthrough_vars", "[environment]"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "aws-long-enough") || strings.Contains(err.Error(), "ap-southeast-2") {
+		t.Errorf("the error shows a value: %v", err)
+	}
+	// In passthrough_vars the same names are fine.
+	if _, err := Collect(nil, []string{"AWS_SECRET_ACCESS_KEY"}, nil, env(map[string]string{"AWS_SECRET_ACCESS_KEY": "aws-long-enough-value-0123"}), seq(1)); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -270,17 +332,22 @@ func TestWipeClearsTheValues(t *testing.T) {
 func TestLaunchLines(t *testing.T) {
 	lines := LaunchLines(LaunchInfo{
 		Credentials: map[string][]string{"GH_TOKEN": {"github.com", "api.github.com"}},
+		Held:        []string{"NPM_TOKEN", "DB_KEY"},
+		SwapHosts:   []string{"registry.npmjs.org:443", "*.example.com:443"},
+		Unswappable: []string{"plain.test:80"},
+		Passthrough: []string{"AWS_REGION"},
 		AgentHosts:  []string{"api.anthropic.com", "statsig.anthropic.com"},
 		Classic:     []string{"GH_TOKEN"},
-		Ignored:     []string{"TINY"},
-		PassedNames: []string{"NPM_TOKEN", "AWS_REGION"},
 	})
 	all := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"GH_TOKEN is a placeholder in the container", "api.github.com, github.com", "take no other key",
+		"DB_KEY, NPM_TOKEN from [secrets] are held by the proxy", "replacement token for each", "*.example.com:443, registry.npmjs.org:443", "not pinned",
+		"The agent's own hosts and the hosts of mcp servers are not among them",
+		"Warning: the allow entry plain.test:80 is plain HTTP",
+		"AWS_REGION from passthrough_vars is in the container as the real value, and the proxy does not look for it",
 		"The agent's own provider (api.anthropic.com, statsig.anthropic.com) is not pinned",
-		"Warning: GH_TOKEN starts with ghp_", "fine grained", "The proxy looks for the values of NPM_TOKEN, AWS_REGION, from passthrough_vars or [secrets]", "move the setting to [environment]",
-		"Warning: TINY is shorter than 8 characters",
+		"Warning: GH_TOKEN starts with ghp_", "fine grained",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in\n%s", want, all)
@@ -289,6 +356,19 @@ func TestLaunchLines(t *testing.T) {
 	pinned := LaunchLines(LaunchInfo{Credentials: map[string][]string{"K": {"api.anthropic.com"}}, AgentHosts: []string{"api.anthropic.com"}})
 	if !strings.Contains(strings.Join(pinned, "\n"), "The agent's own provider is pinned") {
 		t.Errorf("lines = %v", pinned)
+	}
+	// Held secrets and nowhere to swap them is a warning.
+	nowhere := LaunchLines(LaunchInfo{Held: []string{"NPM_TOKEN"}})
+	if len(nowhere) != 1 || !strings.HasPrefix(nowhere[0], "Warning: NPM_TOKEN from [secrets] is held") || !strings.Contains(nowhere[0], "no host where a token can be swapped") {
+		t.Errorf("lines = %v", nowhere)
+	}
+	// A long list of hosts is cut, and says how many are left.
+	var many []string
+	for i := 0; i < 12; i++ {
+		many = append(many, fmt.Sprintf("h%02d.test:443", i))
+	}
+	if l := LaunchLines(LaunchInfo{Held: []string{"A"}, SwapHosts: many}); !strings.Contains(l[0], "and 4 more") || strings.Contains(l[0], "h11.test") {
+		t.Errorf("lines = %v", l)
 	}
 	// With nothing to say about credentials, only the way out.
 	none := LaunchLines(LaunchInfo{AgentHosts: []string{"api.anthropic.com"}})
@@ -312,7 +392,10 @@ func TestCollectFallsBackToTheEnvironmentWhenTheSecretIsEmpty(t *testing.T) {
 	}
 }
 
-func TestCollectStopsWhenACredentialAndAPassedValueAreTheSame(t *testing.T) {
+// A credential is swapped at its own hosts only. Another variable with the same value
+// would be swapped at every allowed host (a secret) or be the real value in the container
+// (passthrough_vars), either of which would make the limit mean nothing.
+func TestCollectStopsWhenACredentialAndAnotherVariableAreTheSame(t *testing.T) {
 	same := "the-same-value-in-both-0123"
 	_, err := Collect(map[string][]string{"GH_TOKEN": {"a.test"}}, []string{"OTHER"}, []secrets.Var{{Name: "GH_TOKEN", Value: same}},
 		env(map[string]string{"OTHER": same}), seq(1))
@@ -321,15 +404,25 @@ func TestCollectStopsWhenACredentialAndAPassedValueAreTheSame(t *testing.T) {
 	}
 	// The same through [secrets].
 	_, err = Collect(map[string][]string{"GH_TOKEN": {"a.test"}}, nil, []secrets.Var{{Name: "GH_TOKEN", Value: same}, {Name: "FROM_SECRETS", Value: same}}, env(nil), seq(1))
-	if err == nil || !strings.Contains(err.Error(), "FROM_SECRETS") {
+	if err == nil || !strings.Contains(err.Error(), "FROM_SECRETS") || strings.Contains(err.Error(), same) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-func TestCollectAllowsTwoPassedValuesThatAreTheSame(t *testing.T) {
+// A passthrough value that is a secret that the proxy holds, under another name, would hand
+// the agent the real value.
+func TestCollectStopsWhenAPassthroughValueIsAHeldSecret(t *testing.T) {
 	same := "the-same-value-in-both-0123"
-	b, err := Collect(nil, []string{"A", "B"}, nil, env(map[string]string{"A": same, "B": same}), seq(1))
-	if err != nil || len(b.Secrets) != 2 {
+	_, err := Collect(nil, []string{"OTHER"}, []secrets.Var{{Name: "FROM_SECRETS", Value: same}}, env(map[string]string{"OTHER": same}), seq(1))
+	if err == nil || !strings.Contains(err.Error(), "FROM_SECRETS") || !strings.Contains(err.Error(), "OTHER") || strings.Contains(err.Error(), same) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCollectAllowsTwoHeldSecretsThatAreTheSame(t *testing.T) {
+	same := "the-same-value-in-both-0123"
+	b, err := Collect(nil, nil, []secrets.Var{{Name: "A", Value: same}, {Name: "B", Value: same}}, env(nil), seq(1))
+	if err != nil || len(b.Secrets) != 2 || string(b.Secrets[0].Placeholder) == string(b.Secrets[1].Placeholder) {
 		t.Fatalf("%v %v", b, err)
 	}
 	// Two credentials with one token are fine too: each has a placeholder of its own.

@@ -34,7 +34,7 @@ func TestEncodeLoadSecretsRoundTripsAndIsEncodeLoadWithNone(t *testing.T) {
 
 	vals := []SecretValue{
 		{Name: "GH_TOKEN", Credential: true, Value: []byte("real \"value\"\n\x00\xff"), Placeholder: []byte("PLACEHOLDER-xyz")},
-		{Name: "NPM_TOKEN", Value: []byte("another-real-value")},
+		{Name: "NPM_TOKEN", Value: []byte("another-real-value"), Placeholder: []byte("PLACEHOLDER-npm")},
 	}
 	doc, err := EncodeLoadSecrets(req, key, vals)
 	if err != nil {
@@ -51,7 +51,7 @@ func TestEncodeLoadSecretsRoundTripsAndIsEncodeLoadWithNone(t *testing.T) {
 	}
 	if len(got.Secrets) != 2 || !got.Secrets[0].Credential || got.Secrets[1].Credential ||
 		!bytes.Equal(got.Secrets[0].Value, vals[0].Value) || !bytes.Equal(got.Secrets[0].Placeholder, vals[0].Placeholder) ||
-		!bytes.Equal(got.Secrets[1].Value, vals[1].Value) || len(got.Secrets[1].Placeholder) != 0 {
+		!bytes.Equal(got.Secrets[1].Value, vals[1].Value) || !bytes.Equal(got.Secrets[1].Placeholder, vals[1].Placeholder) {
 		t.Errorf("secrets = %+v", got.Secrets)
 	}
 	Clear(vals)
@@ -62,17 +62,18 @@ func TestEncodeLoadSecretsRoundTripsAndIsEncodeLoadWithNone(t *testing.T) {
 
 func TestCheckSecrets(t *testing.T) {
 	pol := credPolicy(t)
-	ok := []SecretValue{{Name: "GH_TOKEN", Credential: true, Value: []byte("realvalue1"), Placeholder: []byte("placeholder1")}, {Name: "X", Value: []byte("passedvalue")}}
+	ok := []SecretValue{{Name: "GH_TOKEN", Credential: true, Value: []byte("realvalue1"), Placeholder: []byte("placeholder1")}, {Name: "X", Value: []byte("passedvalue"), Placeholder: []byte("placeholder-x")}}
 	if err := CheckSecrets(pol, ok); err != nil {
 		t.Fatal(err)
 	}
 	for name, c := range map[string][]SecretValue{
-		"missing":        {{Name: "X", Value: []byte("passedvalue")}},
-		"extra":          append(append([]SecretValue{}, ok...), SecretValue{Name: "Y", Credential: true, Value: []byte("realvalue2"), Placeholder: []byte("placeholder2")}),
-		"twice":          append(append([]SecretValue{}, ok...), ok[1]),
-		"no placeholder": {{Name: "GH_TOKEN", Credential: true, Value: []byte("realvalue1")}},
-		"not credential": {{Name: "GH_TOKEN", Value: []byte("realvalue1")}},
-		"no name":        append(append([]SecretValue{}, ok...), SecretValue{Value: []byte("passedvalue")}),
+		"missing":                           {{Name: "X", Value: []byte("passedvalue"), Placeholder: []byte("placeholder-x")}},
+		"extra":                             append(append([]SecretValue{}, ok...), SecretValue{Name: "Y", Credential: true, Value: []byte("realvalue2"), Placeholder: []byte("placeholder2")}),
+		"twice":                             append(append([]SecretValue{}, ok...), ok[1]),
+		"no placeholder":                    {{Name: "GH_TOKEN", Credential: true, Value: []byte("realvalue1")}},
+		"a held secret with no placeholder": append(append([]SecretValue{}, ok[:1]...), SecretValue{Name: "X", Value: []byte("passedvalue")}),
+		"not credential":                    {{Name: "GH_TOKEN", Value: []byte("realvalue1"), Placeholder: []byte("placeholder1")}},
+		"no name":                           append(append([]SecretValue{}, ok...), SecretValue{Value: []byte("passedvalue"), Placeholder: []byte("placeholder-y")}),
 	} {
 		err := CheckSecrets(pol, c)
 		if err == nil {

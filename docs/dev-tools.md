@@ -139,6 +139,10 @@ passthrough_vars = ["JIRA_TOKEN", "JIRA_SITE", "JIRA_USER"]
 acli = ""
 ```
 
+With [`[network]`](network.md) on, a variable that `[secrets]` fetched holds a replacement token in the container, and the hook gets that. A hook that sends
+the token in an HTTP header to a host in `allow` works. A hook that uses it any other way does not: see
+[What Stops Working](network.md#what-stops-working). `acli` is the one catalog tool with a hook that uses a secret.
+
 Startup hooks only run on the agent launch path (`ccodolo --project ...`);
 they do not run for `--exec` shells attached to an already running
 container.

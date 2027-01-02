@@ -14,7 +14,9 @@ fetch them from a secrets manager with `[secrets]` (see
 
 Where an agent accepts a token, prefer it to a browser login. Pass it with
 `passthrough_vars` or `[secrets]`, which also lets projects share it (see
-[Secrets](secrets.md)).
+[Secrets](secrets.md)). With [`[network]`](network.md) on, a token from `[secrets]` is a replacement token in the container,
+and the proxy swaps the real one in only at the hosts that you list: see
+[the end of Secrets](secrets.md#share-an-agent-login-between-projects). A token in `passthrough_vars` is the real one, as before.
 
 | Agent | Variable | Notes |
 |-------|----------|-------|

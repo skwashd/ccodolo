@@ -60,7 +60,7 @@ func TestLeakSetThroughAJudgeThatSaysYes(t *testing.T) {
 			sd, sj := mk(&deny), mk(&judged)
 			if name := c.State.Secrets; name != "" {
 				def := secretDefs[name]
-				sd.Secrets, sj.Secrets = def.set(t), def.set(t)
+				sd.Secrets, sj.Secrets = def.set(t, sd.Policy), def.set(t, sj.Policy)
 				req = def.expandRequest(t, req)
 			}
 			in := req.request()

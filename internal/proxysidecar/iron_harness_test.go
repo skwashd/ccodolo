@@ -64,7 +64,7 @@ type ironOpts struct {
 var testNames = map[string]string{
 	"up.test": "127.0.0.1", "other.test": "127.0.0.1", "private.test": "127.0.0.1",
 	"ten.test": "10.0.0.1", "meta.test": "169.254.169.254", "loop.test": "127.0.0.1",
-	"v6.test": "127.0.0.1", "pub.test": "127.0.0.1", "z.wild.test": "127.0.0.1", "registry.local.test": "127.0.0.1",
+	"v6.test": "127.0.0.1", "pub.test": "127.0.0.1", "z.wild.test": "127.0.0.1", "wild.test": "127.0.0.1", "a.b.wild.test": "127.0.0.1", "registry.local.test": "127.0.0.1",
 }
 
 func startIron(t *testing.T, svc *fakeService, o ironOpts) *iron {
@@ -86,7 +86,7 @@ func startIron(t *testing.T, svc *fakeService, o ironOpts) *iron {
 	if o.sharedUp != nil {
 		e.up = *o.sharedUp
 	} else {
-		e.up = makeUpstreamCert(t, e.dir, "up.test", "other.test", "private.test", "loop.test", "ten.test", "meta.test", "v6.test", "pub.test", "z.wild.test", "registry.local.test", "localhost")
+		e.up = makeUpstreamCert(t, e.dir, "up.test", "other.test", "private.test", "loop.test", "ten.test", "meta.test", "v6.test", "pub.test", "z.wild.test", "wild.test", "a.b.wild.test", "registry.local.test", "localhost")
 	}
 
 	e.ports = Ports{

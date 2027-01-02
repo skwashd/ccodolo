@@ -6,28 +6,35 @@ import (
 	"strings"
 )
 
-// LaunchInfo is what the launch lines about credentials need. It has names and
+// LaunchInfo is what the launch lines about secrets need. It has names and
 // hosts, and never a value.
 type LaunchInfo struct {
 	// Credentials maps each name in [network.credentials] to its hosts.
 	Credentials map[string][]string
+	// Held are the secrets that [secrets] fetched, that are not credentials, and
+	// that the proxy holds. SwapHosts are where it swaps them, as host:port, with a
+	// wildcard as "*.host:port", and Unswappable are the entries of allow that are
+	// for plain HTTP and so have no swap.
+	Held                   []string
+	SwapHosts, Unswappable []string
+	// Passthrough are the variables of passthrough_vars that have a value. The
+	// real value is in the container, and the proxy does not look for it.
+	Passthrough []string
 	// AgentHosts are the hosts of the agent's own provider, as the policy has
 	// them.
 	AgentHosts []string
 	// Classic are the credentials whose value starts with "ghp_".
 	Classic []string
-	// Shortened are values that are long, so a window of 64 bytes of each is searched
-	// for. Dropped are passed in values that were left out because the proxy looks for
-	// at most 64.
-	Shortened, Dropped []string
-	// Ignored are the passed in values that were too short to search for.
-	Ignored []string
-	// PassedNames are the variables from passthrough_vars and [secrets] whose values
-	// the proxy looks for. A variable is a name and never a value.
-	PassedNames []string
+	// Shortened are secrets whose value is long, so a window of 64 bytes of each is
+	// searched for.
+	Shortened []string
 }
 
-// LaunchLines returns what the launch says about credentials, one line each. A
+// maxHostsShown is how many swap hosts a launch line names before it says how
+// many more there are.
+const maxHostsShown = 8
+
+// LaunchLines returns what the launch says about secrets, one line each. A
 // line that starts with "Warning:" is for the person to act on. It is pure, and
 // the same whether or not there are credentials, except for the lines that are
 // about them.
@@ -47,6 +54,32 @@ func LaunchLines(info LaunchInfo) []string {
 		slices.Sort(hosts)
 		lines = append(lines, fmt.Sprintf("%s is a placeholder in the container. The proxy swaps in the real value only for %s, and those hosts take no other key, token or cookie.", n, strings.Join(hosts, ", ")))
 	}
+	if len(info.Held) > 0 {
+		held := slices.Clone(info.Held)
+		slices.Sort(held)
+		switch hosts := slices.Clone(info.SwapHosts); len(hosts) {
+		case 0:
+			lines = append(lines, fmt.Sprintf("Warning: %s from [secrets] %s held by the proxy, and the container has a replacement token for %s. allow names no host where a token can be swapped, so the real value reaches no host, and a request with the token is refused. Add the hosts that need it to allow, or name it in [network.credentials] with its hosts.",
+				strings.Join(held, ", "), plural(len(held), "is", "are"), plural(len(held), "it", "each")))
+		default:
+			slices.Sort(hosts)
+			shown := strings.Join(hosts, ", ")
+			if len(hosts) > maxHostsShown {
+				shown = strings.Join(hosts[:maxHostsShown], ", ") + fmt.Sprintf(" and %d more", len(hosts)-maxHostsShown)
+			}
+			lines = append(lines, fmt.Sprintf("%s from [secrets] %s held by the proxy, and the container has a replacement token for %s. The proxy swaps in the real value only in a request header, over HTTPS, at the hosts that you listed in allow (%s). Those hosts are not pinned to it. The agent's own hosts and the hosts of mcp servers are not among them unless you listed them. A token that goes anywhere else is refused.",
+				strings.Join(held, ", "), plural(len(held), "is", "are"), plural(len(held), "it", "each"), shown))
+		}
+		for _, e := range info.Unswappable {
+			lines = append(lines, fmt.Sprintf("Warning: the allow entry %s is plain HTTP, where nothing is swapped, so a replacement token is refused there.", e))
+		}
+	}
+	if len(info.Passthrough) > 0 {
+		pass := slices.Clone(info.Passthrough)
+		slices.Sort(pass)
+		lines = append(lines, fmt.Sprintf("%s from passthrough_vars %s in the container as %s, and the proxy does not look for %s. %s as exposed to the agent as without [network].",
+			strings.Join(pass, ", "), plural(len(pass), "is", "are"), plural(len(pass), "the real value", "the real values"), plural(len(pass), "it", "them"), plural(len(pass), "It is", "They are")))
+	}
 	if len(info.AgentHosts) > 0 {
 		var open []string
 		for _, h := range info.AgentHosts {
@@ -65,17 +98,8 @@ func LaunchLines(info LaunchInfo) []string {
 	for _, n := range info.Classic {
 		lines = append(lines, fmt.Sprintf("Warning: %s starts with ghp_, which is a classic GitHub token. A classic token covers every repository its owner can reach, whatever fetch and push say. Make a fine grained token for this project's repositories: docs/network.md says how.", n))
 	}
-	if len(info.PassedNames) > 0 {
-		lines = append(lines, fmt.Sprintf("The proxy looks for the values of %s, from passthrough_vars or [secrets]. They stay in the container as they are, and the proxy refuses them at any host that is not in allow. It cannot tell a token from a setting: a value that is a setting, such as a region name, is refused too at a host whose name has it. Add that host to allow, or move the setting to [environment].", strings.Join(info.PassedNames, ", ")))
-	}
 	if len(info.Shortened) > 0 {
 		lines = append(lines, fmt.Sprintf("%s %s long, so the proxy looks for a window of 64 bytes from the middle of %s, in every form. A request that has the whole value has the window, so it is found. A request that has only the window is found too.", strings.Join(info.Shortened, ", "), plural(len(info.Shortened), "is", "are"), plural(len(info.Shortened), "it", "each")))
-	}
-	if len(info.Dropped) > 0 {
-		lines = append(lines, fmt.Sprintf("Warning: %s %s not searched for. The proxy looks for at most 64 values, credentials first, and %s left out. Nothing stops %s from leaving.", strings.Join(info.Dropped, ", "), plural(len(info.Dropped), "is", "are"), plural(len(info.Dropped), "it is", "they are"), plural(len(info.Dropped), "it", "them")))
-	}
-	if len(info.Ignored) > 0 {
-		lines = append(lines, fmt.Sprintf("Warning: %s %s shorter than 8 characters, so the proxy does not look for %s.", strings.Join(info.Ignored, ", "), plural(len(info.Ignored), "is", "are"), plural(len(info.Ignored), "it", "them")))
 	}
 	return lines
 }

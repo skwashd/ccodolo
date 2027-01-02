@@ -228,16 +228,17 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	judgeKey, vars := takeJudgeKey(cfg, vars, os.Getenv)
 	defer clear(judgeKey)
 
-	// The real values of [network.credentials], and the values that were passed in.
-	// They go to the proxy in its load document and nowhere else, and the agent
-	// gets a placeholder for each credential.
+	// The real values of [network.credentials], and of every other secret that
+	// [secrets] fetched. They go to the proxy in its load document and nowhere else,
+	// and the agent gets a placeholder for each. The values of passthrough_vars are
+	// not here: the agent holds the real ones, as it does without [network].
 	creds := map[string][]string{}
 	for _, c := range policy.Credentials {
 		creds[c.Name] = c.Hosts
 	}
 	bundle, err := netcred.Collect(creds, cfg.PassthroughVars, vars, os.Getenv, netcredSource)
 	if err != nil {
-		return nil, fmt.Errorf("[network.credentials] %w", err)
+		return nil, err
 	}
 	defer bundle.Wipe()
 	secretWire := make([]proxywire.SecretValue, len(bundle.Secrets))
@@ -245,20 +246,23 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 		secretWire[i] = proxywire.SecretValue{Name: s.Name, Credential: s.Credential, Value: s.Value, Placeholder: s.Placeholder}
 	}
 	if err := proxywire.CheckSecrets(&policy, secretWire); err != nil {
-		return nil, fmt.Errorf("[network.credentials] %w", err)
+		return nil, fmt.Errorf("[network] %w", err)
 	}
 	// The set that the proxy will search with, built here by the same code, before any
-	// container: a long value is searched by a window of it, at most netpolicy.MaxSecrets
-	// values are searched, and a set that is too big is refused. Names only.
+	// container: a long value is searched by a window of it, more than
+	// netpolicy.MaxSecrets secrets are refused by name, and a set that is too big is
+	// refused. Names only. A secret with no host list of its own is swapped at the
+	// user's own entries of allow, which the proxy works out from the same policy.
+	swapPatterns, unswappable := netpolicy.SwapPatterns(&policy)
 	var setInputs []netpolicy.SecretInput
 	for _, s := range bundle.Secrets {
 		setInputs = append(setInputs, netpolicy.SecretInput{Name: s.Name, Value: s.Value, Credential: s.Credential, Placeholder: s.Placeholder, Hosts: s.Hosts})
 	}
-	checkSet, err := netpolicy.NewSecretSet(setInputs)
+	checkSet, err := netpolicy.NewSecretSet(setInputs, netpolicy.WithSwapPatterns(swapPatterns))
 	if err != nil {
-		return nil, fmt.Errorf("[network.credentials] %w", err)
+		return nil, fmt.Errorf("[network] %w", err)
 	}
-	shortened, dropped := checkSet.Shortened(), checkSet.Dropped()
+	shortened := checkSet.Shortened()
 	policyJSON, err := policy.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("making the proxy's policy: %w", err)
@@ -357,9 +361,10 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	nl.certEnv, nl.warnings = certVars(cfg)
 	nl.agentVars = bundle.AgentVars(vars)
 	nl.credInfo = netcred.LaunchInfo{
-		Credentials: bundle.Credentials(), AgentHosts: agentHosts(&policy), Classic: bundle.Classic, Ignored: bundle.Ignored,
-		PassedNames: slices.DeleteFunc(bundle.PassedNames(), func(n string) bool { return slices.Contains(dropped, n) }),
-		Shortened:   shortened, Dropped: dropped,
+		Credentials: bundle.Credentials(), AgentHosts: agentHosts(&policy), Classic: bundle.Classic,
+		Held: bundle.HeldNames(), SwapHosts: swapHostStrings(swapPatterns), Unswappable: unswappable,
+		Passthrough: passthroughSet(cfg.PassthroughVars, os.Getenv),
+		Shortened:   shortened,
 	}
 	nl.warnings = append(slices.Clone(policy.Warnings), nl.warnings...)
 	nl.warnings = append(nl.warnings, s.ProxyReply.Warnings...)
@@ -377,6 +382,28 @@ func startNetwork(ctx context.Context, rt docker.Runtime, cfg *config.Config, pr
 	}
 	started = true
 	return nl, nil
+}
+
+// swapHostStrings writes the patterns that a held secret is swapped at as host:port,
+// with a wildcard as *.host:port.
+func swapHostStrings(patterns []netpolicy.Pattern) []string {
+	out := make([]string, len(patterns))
+	for i, p := range patterns {
+		out[i] = p.String()
+	}
+	return out
+}
+
+// passthroughSet is the names in passthrough_vars that have a value in the host's
+// environment: the real value goes into the container for each. Names only.
+func passthroughSet(names []string, getenv func(string) string) []string {
+	var out []string
+	for _, n := range names {
+		if getenv(n) != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // sidecarSet is the resolved images of a launch.

@@ -26,7 +26,7 @@ func found(set *SecretSet, text []byte) bool {
 // edge, in every form. The DFA's state is what carries across.
 func TestSecretStraddlingAChunkEdgeIsFoundAtEveryOffset(t *testing.T) {
 	v := fakeValue("straddle", "the", "chunk", "edge", "0123456789")
-	set, err := NewSecretSet([]SecretInput{{Name: "T", Value: v}})
+	set, err := NewSecretSet([]SecretInput{held("T", v)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,29 +264,30 @@ func TestTableSizeForLongValuesAndTheWindowFindsTheWhole(t *testing.T) {
 	}
 }
 
-func TestTheLargestSetFitsAndTheRestAreDroppedByName(t *testing.T) {
+func TestTheLargestSetFitsAndTooManyAreRefusedByName(t *testing.T) {
 	var in []SecretInput
 	for i := 0; i < 20; i++ {
 		in = append(in, SecretInput{Name: fmt.Sprintf("CRED_%d", i), Credential: true, Hosts: []string{"a.test"}, Value: pemLike(50<<10, int64(i)), Placeholder: pemLike(50<<10, int64(100+i))})
 	}
-	for i := 0; i < 80; i++ {
-		in = append(in, SecretInput{Name: fmt.Sprintf("PASS_%02d", i), Value: pemLike(50<<10, int64(200+i))})
+	for i := 0; i < MaxSecrets-20; i++ {
+		in = append(in, held(fmt.Sprintf("HELD_%02d", i), pemLike(50<<10, int64(200+i))))
 	}
 	set, err := NewSecretSet(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("20 credentials and 44 passed in values of 50 KB: table %d MiB", set.TableBytes()>>20)
+	t.Logf("20 credentials and 44 held secrets of 50 KB: table %d MiB", set.TableBytes()>>20)
 	if set.TableBytes() > MaxTableBytes {
 		t.Errorf("table %d", set.TableBytes())
 	}
-	if len(set.Dropped()) != 80-(MaxSecrets-20) || set.Dropped()[0] != fmt.Sprintf("PASS_%02d", MaxSecrets-20) {
-		t.Errorf("dropped = %v", set.Dropped())
-	}
-	if len(set.Shortened()) != 20+(MaxSecrets-20) {
+	if len(set.Shortened()) != MaxSecrets {
 		t.Errorf("shortened = %d", len(set.Shortened()))
 	}
-	// Too many credentials is an error, and not a quiet drop.
+	// More is an error that names the ones over, and not a quiet drop.
+	in = append(in, held("ONE_TOO_MANY", fakeValue("value", "aaaaaaaa")))
+	if _, err := NewSecretSet(in); err == nil || !strings.Contains(err.Error(), "ONE_TOO_MANY") {
+		t.Errorf("err = %v", err)
+	}
 	var creds []SecretInput
 	for i := 0; i <= MaxSecrets; i++ {
 		creds = append(creds, SecretInput{Name: fmt.Sprintf("C%d", i), Credential: true, Hosts: []string{"a.test"}, Value: fakeValue("value", fmt.Sprint(i), "aaaaaaaa"), Placeholder: fakeValue("place", fmt.Sprint(i), "bbbbbbbb")})
@@ -296,14 +297,16 @@ func TestTheLargestSetFitsAndTheRestAreDroppedByName(t *testing.T) {
 	}
 }
 
-func TestTwoPassedValuesWithTheSameBytesAreSearchedOnceAndNamedTogether(t *testing.T) {
+func TestTwoHeldValuesWithTheSameBytesAreSearchedOnceAndNamedTogether(t *testing.T) {
 	v := []byte("same-value-in-both-0123456789")
-	set, err := NewSecretSet([]SecretInput{{Name: "A", Value: v}, {Name: "B", Value: v}})
+	set, err := NewSecretSet([]SecretInput{held("A", v), held("B", v)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if set.auto.npat != len(secretForms(v)) {
-		t.Errorf("%d patterns, want %d: a form was searched twice", set.auto.npat, len(secretForms(v)))
+	// The value's forms once, and the two placeholders' forms: a form that two names
+	// share is one pattern with two owners.
+	if want := len(secretForms(v)) + len(secretForms(held("A", nil).Placeholder)) + len(secretForms(held("B", nil).Placeholder)); set.auto.npat != want {
+		t.Errorf("%d patterns, want %d: a form was searched twice", set.auto.npat, want)
 	}
 	names := map[string]bool{}
 	for _, m := range set.Find(v) {
@@ -321,7 +324,7 @@ func TestTwoPassedValuesWithTheSameBytesAreSearchedOnceAndNamedTogether(t *testi
 // searched each time, would hold, whatever the chunks are.
 func TestStreamingAgreesWithDecodingTheWhole(t *testing.T) {
 	v := []byte("stream-secret-value-0123")
-	set, err := NewSecretSet([]SecretInput{{Name: "T", Value: v}})
+	set, err := NewSecretSet([]SecretInput{held("T", v)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -92,8 +92,8 @@ type LoadRequest struct {
 	// sends it to the judge and nowhere else. Nil is no key. In base64 on the wire.
 	JudgeKey []byte `json:"judge_key,omitempty"`
 	// Secrets are the secrets of the session: the values of the credentials, and
-	// the values that the user passed in. They are the only part of this document
-	// besides CAKey that is secret. See SecretValue.
+	// the other values that [secrets] fetched. They are the only part of this
+	// document besides CAKey and JudgeKey that is secret. See SecretValue.
 	Secrets []SecretValue `json:"secrets,omitempty"`
 }
 

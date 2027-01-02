@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/skwashd/ccodolo/internal/decisiond"
+	"github.com/skwashd/ccodolo/internal/netpolicy"
 	"github.com/skwashd/ccodolo/internal/rawtcp"
 )
 
@@ -112,11 +113,18 @@ type IronSource struct {
 	Var  string `json:"var"`
 }
 
-// IronRule is a host that a swap applies to, over TLS only. The rule has no
-// port, so it holds for the host on any port that the proxy accepts.
+// IronRule is a host that a swap applies to, over TLS only. A credential's rule
+// has no port, so it holds for the host on any port that the proxy accepts. The
+// rule of a secret with no host list of its own has the port of the entry of
+// allow that it comes from. Host is a name, or a glob such as "*.example.com":
+// iron-proxy reads that as every subdomain at any depth and the domain itself
+// (hostmatch.MatchGlob), which is wider by the domain itself than an entry of allow
+// is. The decision service refuses the placeholder at a host that no entry names
+// before iron-proxy sees it, so the extra reach is closed there.
 type IronRule struct {
 	Host       string `json:"host"`
 	RequireTLS bool   `json:"require_tls"`
+	Ports      []int  `json:"ports,omitempty"`
 }
 
 // IronReplace is the replace mode: the text to look for in every header, and
@@ -265,7 +273,11 @@ type Swap struct {
 	// Var is the name of the variable in iron-proxy's environment: see SwapVar.
 	Var         string
 	Placeholder string
-	Hosts       []string
+	// Hosts are a credential's own hosts, on any port. Patterns are where a secret
+	// with no list of its own is swapped: a host or a wildcard, each with a port.
+	// A swap has one of the two.
+	Hosts    []string
+	Patterns []netpolicy.Pattern
 }
 
 // SwapVar is the name of the variable that holds the real value of the i-th
@@ -284,6 +296,13 @@ func swapTransform(swaps []Swap) IronTransform {
 		}
 		for _, h := range s.Hosts {
 			e.Rules = append(e.Rules, IronRule{Host: h, RequireTLS: true})
+		}
+		for _, p := range s.Patterns {
+			host := p.Host
+			if p.Wildcard {
+				host = "*." + host
+			}
+			e.Rules = append(e.Rules, IronRule{Host: host, RequireTLS: true, Ports: []int{p.Port}})
 		}
 		t.Secrets = append(t.Secrets, e)
 	}

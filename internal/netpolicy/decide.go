@@ -110,8 +110,7 @@ const (
 	CodeBudget           Code = "budget_spent"      // a host that no rule names has had its share of what the agent may send to such hosts
 	CodeStream           Code = "stream_uncounted"  // a protocol upgrade or an undecoded tunnel to a host that no rule names: what follows the first request cannot be counted
 	CodeHeaders          Code = "headers_excess"    // more header lines or header bytes than any normal client sends, to a host that no rule names
-	CodeSecretLeak       Code = "secret_leak"       // a placeholder where it does not belong, or the real value of a credential: a likely leak
-	CodeSecretHost       Code = "secret_host"       // a secret that was passed in, to a host that is not in allow
+	CodeSecretLeak       Code = "secret_leak"       // a placeholder where it is not swapped, or the real value of any secret: a likely leak
 	CodePinned           Code = "credential_pinned" // a credential that is not ours, to a host that has one
 	CodeNoDecision       Code = "no_decision"       // no check decided: the answer is no
 	CodeInternal         Code = "internal_error"    // Decide or its server failed
@@ -125,7 +124,7 @@ func Codes() []Code {
 		CodeBadRequest, CodeHostMismatch, CodePort, CodePlainHTTP, CodeIPAddress,
 		CodeDNSOverHTTPS, CodeDenied, CodeListedSite, CodeListedRepository, CodeGitRepository, CodeGitRequest,
 		CodeBodyCut, CodePrivateAddress, CodeBodyTooLarge, CodeLookupFailed, CodeNotAllowed, CodeJudgeUnavailable, CodeNoDecision, CodeBudget, CodeStream, CodeHeaders,
-		CodeSecretLeak, CodeSecretHost, CodePinned, CodeBodyUnreadable,
+		CodeSecretLeak, CodePinned, CodeBodyUnreadable,
 		CodeInternal, CodeTimeout,
 	}
 }
