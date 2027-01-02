@@ -99,11 +99,12 @@ ccodolo/
 │   │   ├── opencode.go              # mcp in .opencode/opencode.json[c], OPENCODE_CONFIG_CONTENT for repository servers, --pure
 │   │   ├── kiro.go                  # mcpServers in .kiro/settings/mcp.json, ${NAME} credentials, repository checks; plugins stops the launch
 │   │   ├── antigravity.go           # mcpServers in .gemini/config/mcp_config.json; a server that needs a variable, or plugins, stops the launch
-│   │   ├── cover.go                 # empty read-only mount over a repository file + git clean filter via GIT_CONFIG_* (Kiro, Antigravity)
+│   │   ├── cover.go                 # empty read-only mount over a repository file + git clean filter via GIT_CONFIG_* (Kiro, Antigravity). Launch.SetGitSettings adds the [git] entries to the same list
 │   │   ├── opencodetext.go          # Raw-text rules for OpenCode config files: {env:} and {file:} substitution
 │   │   ├── codex.go                 # mcp_servers and plugins in config.toml, -c overrides for repository servers and plugins
 │   │   └── testdata/                # Golden files: args and file contents per case
-│   ├── gitgateway/                  # The git gateway: token line, SSH server, command parser (fuzzed), repository rules, upstream relay, public check, lifeline, log. known_hosts.txt holds the shipped forge keys and where each came from. Tests use an in process forge and real git
+│   ├── gitgateway/                  # The git gateway: token line, SSH server, command parser (fuzzed), repository rules, upstream relay, public check, lifeline, log. known_hosts.txt holds the shipped forge keys and where each came from. sign.go: the ccodolo-sign command, ParseSignable (fuzzed) and the SSH signature. Tests use an in process forge and real git; sshsig_verify_test.go checks signatures without ssh-keygen
+│   ├── gitenv/                      # The git settings of [git] as GIT_CONFIG_* entries, one list with the covered file entries (Env), and the check for a committer address that signing would refuse
 │   ├── gitrules/                    # Standard library only: Access, KnownForge, NormalizeRepository, CheckRepository. internal/config and the gateway both call it
 │   ├── decisiond/                   # The gRPC decision service for iron-proxy (task 10 imports it, ccodolo does not, so gRPC stays out of its binary). server.go holds the limits, the time limit and the refusal on any error. proto/ is iron-proxy's proto, byte for byte, with its commit, hash and licence. transformv1/ is generated: `go generate ./internal/decisiond`
 │   ├── gitwire/                     # Standard library only: the `load` document and reply, ports, the socket path, the token line format
@@ -178,12 +179,12 @@ ccodolo/
 │   ├── PRODUCT.md, DESIGN.md, SECURITY.md  # Principles: read before changing behaviour
 │   └── development/                 # For people changing the code: testing, CI, this map, subsystem notes
 ├── sidecar/
-│   ├── agent-helper/                # ccodolo-agent: version, export, hold. Linux only. Included in both sidecar images
+│   ├── agent-helper/                # ccodolo-agent: version, export, hold. Linux only. Included in both sidecar images. Called as ccodolo-ssh-sign (a link, only when [git] is on) it is git's gpg.ssh.program: sign_linux.go, sign_args.go; the ssh it runs is fixed unless built with the ccodolotest tag
 │   └── git-gateway/                 # Dockerfile of the git gateway image: for now only the helper
 ├── scripts/
 │   ├── verify.sh                    # Self-verification: quick, agents, container modes (see Go Code Validation)
 │   ├── build-sidecars.sh            # Builds the development sidecar images (ccodolo-git-gateway:dev) with the helper
-│   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes
+│   └── verify/                      # Node helpers for verify.sh agents: dummy MCP servers, fake model, per-agent launch recipes, shell-model.js (a fake model that makes an agent run a shell command)
 │       ├── plan/                    # Go helper: runs the real extensions.Plan and Apply, prints args as JSON
 │       └── lifeline/                # Go helper: a stand in for a sidecar port 7000, for verify.sh container
 ├── release/

@@ -28,11 +28,19 @@ func pemEncode(b *pem.Block) []byte { return pem.EncodeToMemory(b) }
 // TestMain lets the test binary stand in for ssh: git runs it as
 // GIT_SSH_COMMAND, and it dials the gateway the way the agent's ProxyCommand
 // and ssh do.
+// helperDir holds the built ccodolo-ssh-sign. Only the Linux tests build it, and
+// TestMain removes it.
+var helperDir string
+
 func TestMain(m *testing.M) {
 	if os.Getenv("CCODOLO_TEST_SSH_HELPER") == "1" {
 		os.Exit(sshHelper(os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if helperDir != "" {
+		_ = os.RemoveAll(helperDir)
+	}
+	os.Exit(code)
 }
 
 // sshHelper reads the arguments git gives ssh: options, [user@]host, command.

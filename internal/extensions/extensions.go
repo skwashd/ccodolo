@@ -21,6 +21,7 @@ import (
 	"github.com/skwashd/ccodolo/internal/agent"
 	"github.com/skwashd/ccodolo/internal/config"
 	"github.com/skwashd/ccodolo/internal/fsutil"
+	"github.com/skwashd/ccodolo/internal/gitenv"
 )
 
 // Launch is everything one launch needs beyond the project's own config.
@@ -62,6 +63,10 @@ type Launch struct {
 	// OwnFlags are flags the Args above set. A user passing one of them
 	// after -- would silently replace ccodolo's, so it is an error.
 	OwnFlags []string
+	// GitEntries are the git settings behind the GIT_CONFIG_* variables in Env
+	// (a covered repository file). SetGitSettings builds one list from them
+	// and the identity and signing settings.
+	GitEntries []gitenv.Entry
 	// Appended are Env names whose value builds on the [environment] entry
 	// of the same name, so that entry is not a clash.
 	Appended []string
@@ -332,6 +337,35 @@ func (l Launch) Apply(now time.Time) error {
 			line += "; removed servers: " + strings.Join(c.Removed, ", ")
 		}
 		_, _ = fmt.Fprintln(out, line)
+	}
+	return nil
+}
+
+// SetGitSettings adds the git identity and signing settings to the launch,
+// and rebuilds the GIT_CONFIG_* variables as one list: the entries that cover
+// a repository file first, then these, after any count that [environment]
+// sets. A second set of variables with its own count would make git read one
+// set and drop the other, with no error. environment is the config's
+// [environment] table.
+func (l *Launch) SetGitSettings(environment map[string]string, s gitenv.Settings) error {
+	env, err := gitenv.Env(environment, l.GitEntries, &s)
+	if err != nil {
+		return err
+	}
+	for k := range l.Env {
+		if gitenv.IsOurs(k) {
+			delete(l.Env, k)
+		}
+	}
+	if l.Env == nil {
+		l.Env = make(map[string]string)
+	}
+	maps.Copy(l.Env, env)
+	if !slices.Contains(l.Appended, gitenv.CountVar) {
+		l.Appended = append(l.Appended, gitenv.CountVar)
+	}
+	if !slices.Contains(l.ReservedPrefixes, gitenv.Prefix) {
+		l.ReservedPrefixes = append(l.ReservedPrefixes, gitenv.Prefix)
 	}
 	return nil
 }

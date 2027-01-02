@@ -413,11 +413,18 @@ The names of the checks, in order, are `request`, `port`, `ip_address`, `dns_ove
 pins them. A later task puts its check in the place above by name and changes that test.
 `secrets`, `lists` and `budget` do nothing yet, and `judge` is the refusal.
 
-**Port and protocol, in detail.** 443 passes. 80 passes for `GET` and `HEAD` with no body and
-no credential: a header whose name has `auth`, `token`, `key`, `secret`, `cookie`, `session` or
-the like. 22 is refused. Another port is for an `allow` entry that names it, and not for
-`unknown = "allow"`, which is for 443 and 80 only. The CONNECT that opens a tunnel is not held to
-the port 80 rule, because the request inside it is.
+**Port and protocol, in detail.** 22 is refused. A request that is not TLS and not a CONNECT is plain
+HTTP, and passes only as a `GET` or `HEAD` with no body and no credential, on any port: a header
+whose name has `auth`, `token`, `key`, `secret`, `cookie`, `session` or the like. Plain HTTP to
+443 is refused. Port 80 gets the same rule with TLS too. Another port is for an `allow` entry that
+names it, and not for `unknown = "allow"`, which is for 443 and 80 only. The CONNECT that opens a
+tunnel is not held to the plain HTTP rule, because the request inside it is.
+
+Whether a request is TLS comes from the SNI that iron-proxy sets from the connection it
+terminated (`tctx.SNI = r.TLS.ServerName`, `proxy.go` line 492), or an `https` URL. A TLS
+connection with no SNI is refused before the pipeline (`no SNI provided`), and an `https` URL with
+no SNI, or an `http` URL with one, is a `host_mismatch`. So the agent cannot make TLS look plain or
+plain look TLS: it does not write the SNI.
 
 **The body limit.** iron-proxy gives the decision service only the first part of a large body,
 and still sends the rest. It does not say so. The limit is 8 MiB, set in iron-proxy's
@@ -438,8 +445,12 @@ Read from its source at commit `d115109`.
 - iron-proxy itself already refuses a missing `Host`, an invalid port, a name that is not ASCII,
   dot segments in the path, a server name that differs from `Host`, and a `Host` that differs
   from the CONNECT target. The service checks the same, because it must not rely on that.
-- It also calls the service for the CONNECT that opens a tunnel, with a made up request: method
-  `CONNECT`, `Host` and URL set to `host:port`, and the server name set to the host. A refusal
+- It also calls the service for the CONNECT that opens a tunnel, with a made up request. In
+  `tunnelTransformCheck` (`internal/proxy/tunnel.go`) it is `Method: http.MethodConnect, Host: target,
+  URL: &url.URL{Host: target}`, and the context has `SNI: host`. Go prints that URL as
+  `//host:port`, so the service reads `//host:port`, and also `host:port`, for a CONNECT only
+  (`url.Parse` cannot read `host:port`: it takes the host for a scheme, or fails for a name that starts
+  with a digit). The `Host` is `host:port` and the server name is the host. A refusal
   there is a 403 that many clients do not show. `State.DeferConnect` lets the service answer
   "continue" for a refused CONNECT, so that the refusal comes on the request inside, where the
   agent can read it. It must only be set when the proxy decodes what is inside every tunnel. With
@@ -471,19 +482,50 @@ which is the bare name for port 22 and `host:port` for another port, and an HTTP
 SSH port. So the check looks for every entry with that name, uses each entry's own address for
 `Access`, and requires the request to pass all of them. One entry is the usual case.
 
-A path is Git's when it ends in one of Git's paths: `info/refs`, `git-upload-pack`,
-`git-receive-pack`, `info/lfs/...`, `info/packs`, a bare `HEAD`, or `objects/` followed by
-`info`, `pack` or a two digit directory. The repository is the path before it, so more levels
-work for GitLab groups. The tail must be exact, so `info/refs/x` is refused and not read as
-another path. A dot segment, an empty segment, a percent escape and a backslash are refused on a
-listed host, because a forge may resolve them into a path that the search did not see.
+A path is Git's when a Git marker is in it, in any form that a forge might read: decoded once,
+decoded again (up to three times), with dot and empty segments resolved, and with backslashes read
+as slashes. The markers are `info/refs`, `git-upload-pack`, `git-receive-pack`, `info/lfs/...`,
+`gitlab-lfs/objects/...` and, for dumb HTTP only, `info/packs`, `objects/(info|pack|xx)/...` and a
+bare `HEAD`. The dumb ones count only where a dumb server puts them: directly under a name that
+ends in `.git`, or directly under `owner/repository`. So `/o/r/tree/HEAD` and `/o/r/commits/HEAD`
+are pages. Markers are compared without regard to case.
+
+A path with no marker in any of those forms is not Git, and goes on. That is how the GitLab API's
+`team%2Fapp` passes. A path with a marker in any form is held to strict rules: no percent escape,
+dot segment, empty segment or backslash, and the tail must be exact (`info/refs/x` is refused).
+So an agent cannot hide a Git request in an escape (`info%2Frefs`, `%69nfo`, `info%252Frefs`) or
+in dot segments (`info/x/../refs`, `%2e%2e`): each is found and refused as `git_request`. The cost is
+that a path that only looks like a marker once decoded is refused too, such as an API call for a file
+named `info/refs`.
 
 | Request | Needs |
 |---------|-------|
 | `info/refs?service=git-upload-pack`, `POST .../git-upload-pack` | Fetch |
 | `info/refs?service=git-receive-pack`, `POST .../git-receive-pack` | Push |
 | `.../info/lfs/...` | Fetch. A push for an `upload`, for a method other than `GET` and `HEAD` that is not the batch call, or when the body cannot be read or was cut. |
+| `.../gitlab-lfs/objects/...` | `PUT` is a push. `GET` and `HEAD` are a fetch. Any other method is refused. |
 | `info/refs` with no service, `HEAD`, `objects/...`, `info/packs` | Fetch of a listed repository, by dumb HTTP |
+
+An LFS batch body is a download only when it is one JSON object, with exactly one key that folds to
+`operation`, spelled exactly so, whose value is the string `download`, and nothing after it.
+`encoding/json` ignores the case of a key and lets the last of two win, while a forge reads only the
+exact key, so a duplicate such as `{"operation":"upload","OPERATION":"download"}` is a push.
+
+**Where LFS objects go.** Checked in each forge's source or docs:
+
+- GitLab keeps them on its own host, under the repository: `gitlab-lfs/objects/<oid>` and
+  `<oid>/<size>`, from [`config/routes/git_http.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/master/config/routes/git_http.rb)
+  (the "GitLab LFS object storage" scope). Marked.
+- Gitea and Forgejo keep them under `info/lfs/objects/...`, from
+  [`routers/common/lfs.go`](https://github.com/go-gitea/gitea/blob/main/routers/common/lfs.go) and
+  [`routers/web/web.go`](https://codeberg.org/forgejo/forgejo/src/branch/forgejo/routers/web/web.go),
+  which `info/lfs` already covers.
+- GitHub and Bitbucket: their documentation does not say where transfers go, and I could not find
+  it. The Git LFS API lets a server hand out any `href`, such as an S3 URL
+  ([basic transfers](https://github.com/git-lfs/git-lfs/blob/main/docs/api/basic-transfers.md)).
+  No pattern is added for them. A transfer to a storage host with a signed URL has no repository in
+  its path, so nothing can check it by repository: only the batch call, on the forge's host, is
+  checked. That host has to be in `allow` for the agent to use it.
 
 With `public = true`, an unlisted repository can be fetched when the request carries no
 credential. The forge then refuses a private one itself, so no check is needed. A dumb HTTP
@@ -713,7 +755,7 @@ The program is `sidecar/git-gateway`, and the logic is in `internal/gitgateway`.
 
 - **Start.** `ccodolo-git-gateway serve` opens the control socket at `/run/ccodolo/gateway.sock` and listens on nothing else. `load` reads one JSON document from standard input (`gitwire.LoadRequest`) and prints the reply (`gitwire.LoadReply`). The socket takes one document: a second is refused, and a document that is refused stops the gateway. Then it listens on 2222 (SSH) and 7000 (the lifeline). The socket code is `internal/ctlsock`, with nothing in it about git, so the proxy sidecar can use it.
 - **Two waits.** Without settings, the gateway stops after two minutes. After them, it stops after two minutes without a lifeline, and when the first lifeline closes. A second lifeline connection is closed at once.
-- **The token line** is `<token> <host> <port>\n`, at most 512 bytes in five seconds, read a byte at a time so nothing of the handshake is taken. A bad line or token closes the connection at once, both ways. The host `ccodolo-sign.invalid` is refused until signing is built.
+- **The token line** is `<token> <host> <port>\n`, at most 512 bytes in five seconds, read a byte at a time so nothing of the handshake is taken. A bad line or token closes the connection at once, both ways. The host `ccodolo-sign.invalid` takes the one command `ccodolo-sign`, see [What the Gateway Checks](#what-the-gateway-checks).
 - **The command** is parsed by `gitgateway.ParseCommand`, which takes only the exact forms git writes, and is fuzzed. The gateway sends the forge a command that `UpstreamCommand` builds from the parsed parts, and never the client's string.
 - **Host keys.** A host that has `host_key` is checked against it alone. A known forge without one is checked against `internal/gitgateway/known_hosts.txt`, which says where each key came from. The shared rule is in `internal/gitrules`, which `internal/config` also calls. A test checks that the forges in the file are the ones `config.KnownForge` names.
 - **Names on other hosts.** A host that is not a known forge compares the path exactly, so `ssh://git@host/owner/repo` (a leading slash) does not match `owner/repo`. Use the `git@host:owner/repo` form for such a host.
@@ -750,30 +792,133 @@ normal `ssh-keygen`.
 
 ### What the Gateway Checks
 
-- The text is a commit or a tag. It signs nothing else.
-- The committer or tagger is `email`, so the agent cannot sign as someone else.
-  The author can differ, which rebase and cherry-pick need.
-- The signature uses the `git` namespace, so it cannot be used to log in
-  anywhere.
-- Every signature is logged with the commit's subject.
+The command is `ccodolo-sign`, on the host `ccodolo-sign.invalid` only, and only when
+`sign` is true in the loaded settings. `internal/gitgateway/sign.go` serves it. Nothing
+else runs on that host, and the command runs on no other host. It makes no outgoing
+connection, so it works with no `[[git.hosts]]`.
+
+The gateway reads at most 10 MB from standard input, in 30 seconds, and refuses unless
+`ParseSignable` accepts the text:
+
+- **No NUL byte, and a blank line ends the headers.** A carriage return or any other control
+  character in a header is refused. In the message only NUL is, because the message is not parsed.
+- **UTF-8 is required of the committer or tagger line only.** Git keeps the author bytes of
+  a commit recoded from a legacy encoding, and records an `encoding` header after the
+  committer, so a cherry pick of one has to be signable. Tested with real git, which also
+  writes `mergetag` and `encoding` after the committer; they are accepted.
+- **A commit** starts with `tree`, then any number of `parent`, then one `author`, then
+  one `committer`, in that order. Ids are 40 or 64 lowercase hex digits. **A tag** starts
+  with `object`, then `type`, `tag`, and one `tagger`. Headers after those may be any
+  `name value` line, and a line that starts with a space continues the one before it
+  (`mergetag`). A second `committer` or `tagger`, a repeated `tree`, `parent` or
+  `author`, and an existing `gpgsig` are refused. A push certificate or plain text
+  fails at the first line.
+- **The committer or tagger address is `email`, byte for byte.** The header is
+  `name <address> seconds zone` with no other `<` or `>`, and what is between them
+  must equal `email`. Git and forges treat the domain as not case sensitive, but a local
+  part can be case sensitive and the gateway does not decide which. Byte equality is the
+  safe choice, so `Dave@example.com` does not match `dave@example.com`. The launch sets
+  `user.email` from the same string, so ordinary commits match.
+- **The author can differ.** Rebase and cherry pick need that.
+- **The namespace is `git`, the hash is `sha512`.** An RSA key signs with `rsa-sha2-512`.
+  The signature is made with the real key, `signing_key` or else `key`. The session
+  token and the gateway's host key for the session never sign. A test checks that the
+  public key inside the signature is the user's.
+
+`sign = true` with an `email` that is empty or that git would write differently is refused when
+the settings load, and `[git]` validation refuses it too. Real git (2.47) strips from both
+ends any byte of 32 or less and any of `, : ; < > " \ '`, and removes `<` and `>` inside.
+A dot, a hyphen, `+`, `!`, `(`, `=`, `/` and non ASCII are kept. `gitrules.GitEmail` does this, and
+a test compares it with real git. It is an error, not a trim, so the user sees the address
+they wrote is not the one on the commit.
+
+The log line for a signature has the key's fingerprint, the kind, the SHA256 of the text
+that was signed (`payload_sha256`), and the subject with control characters removed and
+cut to 80 characters. The id of a signed commit holds the signature, which the gateway
+has not seen, and the id of the unsigned text is not in the repository, so the log does
+not offer an object id. It never holds the text. A refusal is logged too, with a reason
+and no text.
+
+`ParseSignable` is fuzzed (`FuzzParseSignable`). The test asserts what the gateway
+promises of every text it accepts.
 
 This is why the design does not forward an SSH agent. An agent sees only a hash,
 so it cannot tell a commit from anything else.
 
 ### Git Settings
 
-ccodolo sets `gpg.format`, `gpg.ssh.program`, `user.signingkey`,
-`commit.gpgsign`, `tag.gpgsign`, `user.name` and `user.email` through
-`GIT_CONFIG_COUNT`. These override `.git/config`. That matters, because a host
-set up for 1Password can name a signing program there that does not exist in the
-container.
+`internal/gitenv` builds the settings: `gpg.format`, `gpg.ssh.program`, `user.signingkey`
+(`key::<public key>`, from the gateway's reply), `commit.gpgsign`, `tag.gpgsign`,
+`user.name` and `user.email`, through `GIT_CONFIG_COUNT`. With `sign = false` only the
+last two are set. These override `.git/config`, which a test shows with real git. That
+matters, because a host set up for 1Password can name a signing program there that does
+not exist in the container.
 
-Codex can drop variables whose names contain `KEY` from the commands it runs, which
-would break these. Each agent has to be tested for it.
+**One list for the launch.** The entries that cover a repository file (Kiro and
+Antigravity) and these come from different places, and two counts would make git read
+one set and drop the other with no error. `gitenv.Env` takes the covered entries, the
+[`environment`] table and the settings and returns one set under one count: covered
+entries first, then these, after any `GIT_CONFIG_COUNT` the user's `[environment]` sets.
+`Launch.GitEntries` keeps the covered entries, and `Launch.SetGitSettings` rebuilds the
+variables with the settings added. The launch calls it once it has the signing public
+key.
 
-ccodolo already adds entries this way to cover repository files for Kiro and
-Antigravity. Both sets have to share one count: see
-[A Covered Repository File](../covered-repository-file.md).
+**The signing program.** `ccodolo-ssh-sign` is `ccodolo-agent` under another name, linked
+in the image only when `[git]` is on, and it tells itself apart by `argv[0]`. Git calls it
+with `-Y sign -n git -f <key file> -U <buffer file>` (a test records this from the git on
+the machine and pins it). It does not read the key file, and takes the buffer file as the
+last argument. It runs `/usr/bin/ssh -T -o BatchMode=yes -l git ccodolo-sign.invalid
+ccodolo-sign` with the buffer on standard input, which the system SSH config sends to the
+gateway with the session token. The reply goes to `<buffer>.sig`. On a refusal it prints
+the gateway's message, leaves no `.sig` file and exits 1. Any other `-Y` goes to
+`ssh-keygen` by exec, with the same arguments.
+
+`ssh` gets 60 seconds, and after the kill the helper waits 3 more for a child that holds the pipes (a ProxyCommand), so a hung one cannot keep `git commit` waiting. If `ssh` cannot be started the message says so and names the missing SSH client, since the gateway was never asked. A session variable that is present but empty is filled from `/proc/1/environ` like a missing one. The tests that run git through the real helper are Linux only (`sign_git_linux_test.go`), because `ccodolo-agent` is built for Linux only. Other systems get one test that skips with NOT RUN.
+
+The path to `ssh` is a constant. A build with the tag `ccodolotest`, which only the tests
+use, reads it from `CCODOLO_TEST_SSH`. The agent can already run anything, so the point
+is only that a release build has no way to redirect it with a variable.
+
+**The launch stops** when `[environment]`, `passthrough_vars` or a secret sets
+`GIT_COMMITTER_EMAIL` to an address other than `email`, with signing on. The task file also
+names `EMAIL`. Real git shows it does nothing here: it is read only when `user.email` is not
+set, and the launch always sets that through `GIT_CONFIG_*`, whereas `GIT_COMMITTER_EMAIL`
+wins over it (`TestRealGitEmailVariables`). So `EMAIL` is left out, and a launch is not
+stopped for a variable git would never use.
+`gitenv.CheckEnvironment` runs before the build on `[environment]`.
+`gitenv.CheckNames` takes names and a callback that compares a value and says only yes or
+no, and runs after the secrets fetch, so no value is read where it could be printed. Both
+are in `cmd/git.go`, which calls them in `runRoot` and which will run once the "not ready"
+stop is gone.
+
+### Agents That Filter Variables
+
+Codex can drop variables whose names contain `KEY`, `SECRET` or `TOKEN` from the commands
+it runs, and `GIT_CONFIG_KEY_0` matches. With the count left and the keys gone, git stops
+with an error on every command. Sources disagree about whether this is on by default.
+
+- ccodolo's own variables avoid those words: `CCODOLO_GIT_GATEWAY`, `CCODOLO_GIT_SESSION`
+  and `CCODOLO_GIT_HOST`.
+- When one of them is missing from `ccodolo-agent`'s environment, it reads it from
+  `/proc/1/environ`, which belongs to the same user (`withSessionVars`, tested).
+- `scripts/verify.sh agents` starts each pinned agent with a fake model that makes it run
+  one shell command (`scripts/verify/shell-model.js`: the wire format of each of the
+  four, and the shell tool found in the request). The command is `git config --get` for
+  a setting that only `GIT_CONFIG_*` holds, and a listing of the names of the six
+  variables. The check is `agents/<name>/git-vars`. All four agents pass: Claude Code
+  (`Bash`), Codex (`exec_command`), Copilot (`bash`) and OpenCode (`bash`) show all six
+  variables, and git reads its setting.
+- A control, `agents/codex/git-vars-control`, gives Codex `shell_environment_policy.inherit =
+  "core"`. Then all six are dropped, which shows the check can tell. An `exclude` of
+  `*KEY*` did not drop `GIT_CONFIG_KEY_0` in the same run, and that is not explained: the
+  default of the pinned version passes the variables, but the claim about the default
+  filter in other sources is not settled by it. A user who sets a policy of their own in
+  Codex's config can still lose `GIT_CONFIG_*`, which ccodolo cannot repair from the
+  outside. The launch does not change any agent's own setting, because none of the four
+  needs it by default. A `CCODOLO_GIT_*` variable that is missing is read from PID 1, but
+  `GIT_CONFIG_*` has no such fallback.
+- Kiro and Antigravity are not pinned and need a login. `scripts/verify.sh agents` prints
+  NOT RUN for each, with the steps.
 
 ### Setting Up the Forge
 
@@ -925,6 +1070,17 @@ with no containers.
 | Signing as another committer, or signing text that is not a commit | Refused |
 
 Five signed commits took 0.4 seconds in total.
+
+**Tried for task 04.** The gateway, the real `ccodolo-ssh-sign` and real git (2.47.3 here)
+run together in `internal/gitgateway`, with the test binary standing in for `ssh`: a commit,
+an amend, a merge, a rebase of three commits by another author, a cherry pick of another
+author's commit and an annotated tag, each with Ed25519, ECDSA and RSA. This machine has
+no `ssh`, `ssh-keygen` or `sshd`, so a Go verifier written from `PROTOCOL.sshsig` checks every
+signature (magic, version, namespace `git`, hash `sha512`, `rsa-sha2-512` for RSA, and the
+public key inside is the user's). It stands in for `ssh-keygen -Y verify` and is not that.
+**Not run:** `git verify-commit`, `git verify-tag` and `ssh-keygen -Y verify` (the tests skip
+and say so), and the path through OpenSSH's `ssh`. `FuzzParseSignable` ran for 60 seconds
+(4.3 million executions) with no failure.
 
 That run used a throwaway key. A second one used the session token instead: a fetch
 worked, and a wrong token, a wrong gateway host key and an unlisted push were

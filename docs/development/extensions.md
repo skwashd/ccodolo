@@ -106,6 +106,8 @@ The filter needs `smudge` as well as `clean`: with `required` and no smudge, git
 
 An existing `GIT_CONFIG_COUNT` in `[environment]` is appended to (`Launch.Appended` exempts it from the clash check).
 
+The git settings of `[git]` (identity and signing) share that count. `internal/gitenv` builds the one list from the covered entries (`Launch.GitEntries`), the `[environment]` count and the settings, and `Launch.SetGitSettings` rebuilds `Launch.Env` with it. Two lists with two counts would make git read one and drop the other without an error.
+
 Kiro and Antigravity are not pinned, so what they do is documented and untested: see [A covered repository file](../covered-repository-file.md)
 
 ## Variable Checks

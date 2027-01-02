@@ -187,6 +187,90 @@ cannot push to `acme/tools` or `acme/docs`, and cannot fetch them either. To kee
 them, the project's list must be `["acme/website", "acme/tools", "acme/docs"]`.
 `push = []` means none.
 
+## Signing Commits
+
+Signing does not work in a container yet. The launch is not built, and the
+image has no SSH client until it is. What follows is what it will do.
+
+With `sign = true`, the default, every commit and annotated tag that git writes
+in the container is signed with your SSH key. That covers a new commit, an
+amend, a merge, a rebase, a cherry-pick and `git tag -a`. The gateway makes the
+signature with the real key, so the agent never holds it. The forge sees an
+ordinary SSH signature and can show the commit as Verified.
+
+The key that signs is `signing_key`, or `key` when that is not set. A second key
+is optional. It lets you tell the agent's commits from your own.
+
+**What the gateway checks.** It signs only text that is a commit or an annotated
+tag, written the way git writes it. It refuses everything else, with a message
+that says why:
+
+- plain text, a push certificate, or a commit that already has a signature;
+- text with a NUL byte, text over 10 MB, and header lines that end in a
+  carriage return;
+- a commit or tag without exactly one `committer` (or `tagger`) line, in the
+  place git writes it. A line in the message that looks like one does not count;
+- a committer or tagger whose address is not exactly `email`;
+- a committer or tagger line that is not UTF-8, or a control character in any header.
+  The author line may be in another encoding, so a cherry pick of an old commit can be signed.
+
+**The author can differ. The committer cannot.** Rebase and cherry pick keep the
+author of the original commit, and that is allowed. The committer is always you,
+and the gateway signs only for the address in `email`. The match is exact,
+byte for byte, including case: `Dave@example.com` is not `dave@example.com`.
+ccodolo sets `user.name` and `user.email` from `[git]`, so a normal commit
+matches.
+
+`email` must be an address that git writes as it is. Git removes spaces and
+control characters, and any of `,` `:` `;` `<` `>` `"` `\` `'` at the start or end of an
+address, and takes `<` and `>` out of the middle. An `email` that git would
+change is refused when the config loads, because every commit would then be
+refused. ccodolo does not trim it for you. Remove the extra characters.
+
+A launch stops, and names the variable and not its value, when
+`GIT_COMMITTER_EMAIL` is set to another address in `[environment]`,
+in `passthrough_vars` or by a secret. Every commit would be refused. This check
+applies only when `sign` is on. `EMAIL` is not checked: git reads it only when
+`user.email` is not set, and ccodolo always sets it.
+
+**How it is set up.** ccodolo gives git these settings through its environment:
+`gpg.format`, `gpg.ssh.program`, `user.signingkey`, `commit.gpgsign`,
+`tag.gpgsign`, `user.name` and `user.email`. The environment wins over
+`.git/config`, so a program or key named there, such as one for 1Password on your
+host, changes nothing in the container. With `sign = false` only `user.name`
+and `user.email` are set.
+
+- With `tag.gpgsign` on, `git tag name` makes a signed annotated tag, and git
+  asks for a message. Use `git tag -m "message" name`.
+- Signing needs no entry in `[[git.hosts]]` and makes no connection to a forge.
+- The agent can still turn signing off for one commit, as with
+  `git -c commit.gpgsign=false commit`. To refuse unsigned commits, use the
+  forge's branch rules.
+
+**What a signature means.** It says the commit was made in a session that you
+started, with your key. It does not say that you read it. The agent can have any
+commit signed that passes the checks, without asking.
+
+**Setting up the forge, once per account.** Use the public key you already have.
+`email` must also be a verified address on the forge account, or the commit
+shows as Unverified.
+
+| Forge | What to do |
+|-------|------------|
+| GitHub | Add the same key a second time, with the type "Signing Key" |
+| GitLab | Set the key's usage type to "Authentication & Signing" |
+| Bitbucket Cloud | Nothing more. The same key does both. |
+
+**The log.** The gateway logs each signature with the key's fingerprint, the
+SHA256 of the text it signed, whether it was a commit or a tag, and the subject
+line with control characters removed and cut short. It logs the text itself
+never. The SHA256 is not the commit's id, because the id of the signed commit
+includes the signature, which the gateway has not seen.
+
+**Verifying inside the container is not set up.** `git log --show-signature`
+and `git verify-commit` in the container say that there is no allowed signers
+file. Verify on your host, or on the forge.
+
 ## Seeing Where a Value Came From
 
 `ccodolo dump --project <name>` prints the merged config. Each `[git]` value
@@ -197,5 +281,6 @@ list the same hosts once launching is built.
 
 ## Not in This Version
 
-Starting the gateway, sending it the key, signing, and a setup screen are not
-built. ccodolo can read a key, but nothing calls that code yet. A launch with `[git]` on stops until they are.
+Starting the gateway, sending it the key, and a setup screen are not built.
+ccodolo can read a key, and the gateway and the container program can sign, but
+nothing starts them yet. A launch with `[git]` on stops until it does.

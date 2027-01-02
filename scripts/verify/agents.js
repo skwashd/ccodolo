@@ -29,6 +29,7 @@
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { shellModel } = require('./shell-model');
 const { spawn, spawnSync } = require('child_process');
 
 const [binDir, workDir] = process.argv.slice(2);
@@ -1218,6 +1219,71 @@ async function agentChecks(name, c, a, model) {
   }
 }
 
+// The variables that git reads in the container, and that ccodolo's own
+// programs read: GIT_CONFIG_* carry the git settings of [git] and of a covered
+// repository file, and CCODOLO_GIT_* the way to the gateway. An agent that
+// drops variables whose names hold KEY, SECRET or TOKEN would drop
+// GIT_CONFIG_KEY_0, and git then stops on every command.
+const GIT_VARS = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'CCODOLO_GIT_GATEWAY', 'CCODOLO_GIT_SESSION', 'CCODOLO_GIT_HOST'];
+const GIT_VALUE = 'git-vars-value-' + process.pid;
+const GIT_COMMAND = "git config --get ccodolo.verify.setting; env | grep -E '^(GIT_CONFIG_|CCODOLO_GIT_)' | sed 's/=.*//'";
+
+// The fake model makes the agent run GIT_COMMAND, and the output comes back in
+// the next request. A tool call that never happens is NOT RUN: it says nothing
+// about the variables.
+async function gitVarsChecks(name, c, a, control = null) {
+  const label = `agents/${name}/git-vars${control ? '-control' : ''}`;
+  const sm = await shellModel(GIT_COMMAND);
+  try {
+    const dir = path.join(c.dir, 'gitvars');
+    fs.rmSync(dir, { recursive: true, force: true });
+    const g = { ...c, dir, home: path.join(dir, 'home'), repo: path.join(dir, 'repo'), modelUrl: `http://127.0.0.1:${sm.address().port}` };
+    fs.mkdirSync(g.repo, { recursive: true });
+    fs.mkdirSync(g.home, { recursive: true });
+    const env = { ...a.cmd(g, [])[2] };
+    if (name === 'codex') {
+      write(path.join(g.home, '.codex', 'config.toml'), [
+        'model = "gpt-5.1-codex"', 'model_provider = "fake"', '[model_providers.fake]', 'name = "fake"',
+        `base_url = "${g.modelUrl}/v1"`, 'request_max_retries = 0', 'stream_max_retries = 0', '',
+      ].join('\n') + (control ? control.toml : ''));
+    } else if (name === 'copilot') {
+      write(path.join(g.home, '.copilot', 'settings.json'), JSON.stringify({ trusted_folders: [g.repo], trustedFolders: [g.repo] }));
+    } else if (name === 'opencode') {
+      write(path.join(g.repo, 'opencode.json'), JSON.stringify({
+        provider: { fake: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${g.modelUrl}/v1`, apiKey: 'x' }, models: { x: {} } } },
+      }));
+    }
+    const [bin, args] = a.cmd({ ...g, prompt: 'run the command' }, []);
+    const vars = {
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'ccodolo.verify.setting', GIT_CONFIG_VALUE_0: GIT_VALUE,
+      CCODOLO_GIT_GATEWAY: '127.0.0.1:2222', CCODOLO_GIT_SESSION: 'session-' + process.pid, CCODOLO_GIT_HOST: 'ssh-ed25519 AAAA',
+    };
+    const { rc, out } = await launch(bin, args, { HOME: g.home, PATH: process.env.PATH, TERM: 'xterm', ...env, ...vars }, g.repo, name === 'opencode' ? 300000 : TIMEOUT_MS);
+    const tail = out.trim().split('\n').slice(-2).join(' | ').slice(0, 200);
+    if (!sm.called) {
+      report('NOT RUN', label, `the agent made no tool call to a shell tool, so what it passes on was not seen (rc=${rc}). Output: ${tail}`);
+      return;
+    }
+    const body = sm.requests.join('\n');
+    if (!body) {
+      report('NOT RUN', label, `the agent asked for ${sm.tool}, but the output never came back to the model (rc=${rc}). Output: ${tail}`);
+      return;
+    }
+    const missing = GIT_VARS.filter((v) => !body.includes(v));
+    const readByGit = body.includes(GIT_VALUE);
+    if (control) {
+      // A control: with the agent's own filter switched on, a variable is dropped. That is what shows the check can tell.
+      if (missing.length > 0) report('PASS', label, `${control.why}: [${missing.join(', ')}] did not reach the command, so the check can tell`);
+      else report('NOT RUN', label, `${control.why}, but nothing was dropped, so this agent version may not apply it to the command ${sm.tool}`);
+      return;
+    }
+    if (missing.length === 0 && readByGit) report('PASS', label, `the command ${sm.tool} ran saw all ${GIT_VARS.length} variables, and git read its setting from them`);
+    else report('FAIL', label, `the command ${sm.tool} ran lacks [${missing.join(', ')}]${readByGit ? '' : ' and git did not read its setting from GIT_CONFIG_*'}`);
+  } finally {
+    sm.close();
+  }
+}
+
 async function main() {
   const model = await fakeModel();
   const { server: httpServer, state } = await dummyHttpServer();
@@ -1265,6 +1331,11 @@ async function main() {
       await agentChecks(name, ctx, a, model);
       if (refusalCases[name]) await refusalChecks(name, ctx, a);
       if (name === 'codex') await codexLookupChecks(ctx, path.join(binDir, bin));
+      await gitVarsChecks(name, ctx, a);
+      if (name === 'codex') {
+        // Codex can drop variables whose names hold KEY, SECRET or TOKEN: its own setting says so.
+        await gitVarsChecks(name, ctx, a, { toml: '\n[shell_environment_policy]\ninherit = "core"\n', why: 'with shell_environment_policy inherit = "core"' });
+      }
     } else {
       report('NOT RUN', `agents/${name}/with-ccodolo`, 'this agent is not implemented yet');
       report('NOT RUN', `agents/${name}/blocking-removed`, 'this agent is not implemented yet');

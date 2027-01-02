@@ -241,9 +241,11 @@ it. A request that no check names is refused.
    with a user part, a space, a percent escape or a character that is not ASCII is refused. So is
    a port of 0, over 65535 or with a sign. Write an international name in its ASCII form, such
    as `xn--bcher-kva.example`. Case and one trailing dot do not matter.
-2. **Port and protocol.** Port 443 is allowed. Port 80 is allowed for `GET` and `HEAD` only,
-   with no credential header (`Authorization`, `Cookie`, or any header whose name has `auth`,
-   `token`, `key`, `secret` or the like) and no body. Port 22 is refused. Another port passes
+2. **Port and protocol.** Port 443 is allowed. A request that is not TLS is plain HTTP, and
+   is allowed for `GET` and `HEAD` only, on any port, with no credential header (`Authorization`,
+   `Cookie`, or any header whose name has `auth`, `token`, `key`, `secret` or the like) and no body.
+   Plain HTTP to port 443 is refused, and port 80 is held to the same rule with TLS. Port 22 is
+   refused. Another port passes
    only when an `allow` entry names it, such as `api.example.com:8443`. `unknown = "allow"` never
    lets another port through.
 3. **An IP address instead of a name.** Refused, in every form that a resolver reads as an
@@ -281,6 +283,7 @@ other. These rules do not allow a host.
 | `info/refs?service=git-upload-pack`, `POST .../git-upload-pack` | Fetch |
 | `info/refs?service=git-receive-pack`, `POST .../git-receive-pack` | Push |
 | `.../info/lfs/...` | Fetch. Push for an upload, for any other method than `GET` and `HEAD`, and when the body cannot be read. |
+| GitLab's `.../gitlab-lfs/objects/...` | `PUT` is a push, `GET` and `HEAD` are a fetch |
 | `info/refs` with no service, `HEAD`, `objects/...` | Fetch over plain HTTP, for a listed repository only |
 
 With `public = true`, an unlisted repository can be fetched when the request carries no credential.
@@ -288,8 +291,12 @@ The forge then refuses a private one itself. A fetch of an unlisted repository o
 refused, public or not.
 
 A path that looks like Git but cannot be read exactly is refused: extra parts after `info/refs`,
-a dot segment, an empty segment, a percent escape or a backslash. On a listed host this applies to
-every path, so a few website paths that look like Git are refused too.
+a dot segment, an empty segment, a percent escape or a backslash. This applies only to a path that has a Git marker once it is decoded, so the GitLab API and website pages such as `/o/r/tree/HEAD` are not affected. An LFS batch counts as a download only when its body says exactly `"operation":"download"` once.
+
+LFS object transfers that a forge sends to a separate storage host with a signed URL, as the LFS
+protocol allows, have no repository in their path, so nothing can check them by repository. Only the
+batch call on the forge's own host is checked. GitLab and Gitea keep objects on the forge's host, and
+those are checked. I could not confirm where GitHub and Bitbucket send them.
 
 **This covers Git only.** The website and the API of the forge can also read and change a
 repository, and the proxy does not look at them. The limits of the token apply there. How a host
@@ -316,7 +323,7 @@ host name that was checked.
 | `judge_unavailable` | No rule names the host, and `unknown` is `judge`, which is not built |
 | `denied` | An entry of `deny` names it |
 | `bad_request`, `host_mismatch` | The request could not be read, or names more than one host |
-| `port`, `plain_http` | A port that is never allowed, or port 80 with more than a bare `GET` or `HEAD` |
+| `port`, `plain_http` | Port 22, or plain HTTP with more than a bare `GET` or `HEAD`, or to port 443 |
 | `ip_address`, `dns_over_https` | An address, or DNS over HTTPS |
 | `git_repository`, `git_request` | A repository that `[git]` does not list, or a Git request that cannot be read |
 | `body_cut` | A body that may have been cut, to a host not in `allow` |

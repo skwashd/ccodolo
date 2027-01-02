@@ -418,6 +418,12 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		if err := checkNetworkReady(cfg); err != nil {
 			return err
 		}
+		// These run once checkGitReady is gone: [environment] is known now, so
+		// an address that the gateway would refuse stops the launch before the
+		// build.
+		if err := checkGitIdentityEnvironment(cfg); err != nil {
+			return err
+		}
 	}
 
 	// Work out the mcp, plugins and account_connectors launch before the
@@ -471,6 +477,10 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	// next to the launch rather than before a build that can take minutes.
 	secretVars, err := fetchSecrets(secretSources, cfg)
 	if err != nil {
+		return err
+	}
+	// passthrough_vars and secrets are known now: the same check for them.
+	if err := checkGitIdentityVars(cfg, secretVars, os.Getenv); err != nil {
 		return err
 	}
 

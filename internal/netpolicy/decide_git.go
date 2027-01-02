@@ -1,8 +1,11 @@
 package netpolicy
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -79,48 +82,90 @@ func checkGit(c *Call) *Decision {
 
 // gitRequest reads the path of the request as a Git request. found is false
 // when it is not one. ok is false when it is one that cannot be read.
+//
+// A request is Git when its path holds one of Git's markers (see markerAt) in
+// any form that a forge might read it as: decoded once, decoded again, with dot
+// and empty segments resolved, and with backslashes read as slashes. Only a
+// path with no marker in any of those forms is left alone, so the GitLab API's
+// "group%2Fproject" and a web page ".../commits/HEAD" pass to the next check.
+// Once a request is Git, the rules are strict: a percent escape, a dot segment,
+// an empty segment or a backslash is refused, and the tail must be exact. So an
+// encoded marker, a doubly encoded one and one made of dot segments are all
+// found, and all refused, and none can hide a Git request.
 func (c *Call) gitRequest() (g gitRequest, found, ok bool) {
-	// Git sends a plain path. A percent escape in a path that is Git's is
-	// never legitimate, and is how an agent would hide a marker, so it is
-	// refused when the decoded path is Git's.
 	raw := c.Req.URL
 	if u, err := url.Parse(raw); err == nil {
 		raw = u.EscapedPath()
 	}
-	segs := strings.Split(strings.TrimPrefix(c.Path, "/"), "/")
-	if oddPath(segs, raw) {
+	hidden := false
+	for _, v := range pathVariants(raw) {
+		if _, _, _, ok := findMarker(splitPath(v)); ok {
+			hidden = true
+			break
+		}
+	}
+	if !hidden {
+		return g, false, true
+	}
+	segs := splitPath(c.Path)
+	if oddPath(segs, raw) || strings.Contains(raw, "%") {
 		return g, true, false
 	}
-
-	for i, s := range segs {
-		var tail []string
-		switch strings.ToLower(s) {
-		case "info", "git-upload-pack", "git-receive-pack", "head", "objects":
-			tail = segs[i:]
-		default:
-			continue
-		}
-		kind, matched, wellFormed := classifyGitTail(tail)
-		if !matched {
-			continue
-		}
-		if !wellFormed || strings.Contains(raw, "%") || strings.ContainsAny(c.Path, "\\\x00") {
-			return g, true, false
-		}
-		repo := segs[:i]
-		for _, p := range repo {
-			if p == "" || p == "." || p == ".." {
-				return g, true, false
-			}
-		}
-		g.repository = strings.Join(repo, "/")
-		need, ok := c.gitNeed(kind, tail)
-		g.need = need
-		return g, true, ok
+	// Nothing was escaped or resolved, so c.Path is the path the forge reads.
+	i, kind, wellFormed, found := findMarker(segs)
+	if !found || !wellFormed {
+		return g, true, false
 	}
-	// The path has no marker, but it may have one hidden by a dot segment or an
-	// empty one that a forge could resolve: "/ok/repo/x/../../../../other".
-	return g, false, true
+	g.repository = strings.Join(segs[:i], "/")
+	need, ok := c.gitNeed(kind, segs[i:])
+	g.need = need
+	return g, true, ok
+}
+
+func splitPath(p string) []string { return strings.Split(strings.TrimPrefix(p, "/"), "/") }
+
+// pathVariants returns the forms of an escaped path that a forge might read:
+// decoded up to three times, and each of those with backslashes read as slashes
+// and dot and empty segments resolved.
+func pathVariants(raw string) []string {
+	var out []string
+	cur := raw
+	for range 4 {
+		for _, v := range []string{cur, strings.ReplaceAll(cur, `\`, "/")} {
+			out = append(out, v, path.Clean("/"+v))
+		}
+		next, err := url.PathUnescape(cur)
+		if err != nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	return out
+}
+
+// findMarker returns the first place in segs where one of Git's paths starts.
+func findMarker(segs []string) (i, kind int, wellFormed, found bool) {
+	for i := range segs {
+		if kind, matched, wellFormed := markerAt(segs, i); matched {
+			return i, kind, wellFormed, true
+		}
+	}
+	return 0, 0, false, false
+}
+
+// markerAt says whether segs[i:] begins one of Git's paths. The dumb HTTP paths
+// (a bare HEAD, objects/..., info/packs) count only where a dumb server puts
+// them: directly under a name that ends in ".git", or directly under
+// owner/repository. GitLab and Gitea serve dumb HTTP under a ".git" name, and
+// without that, ".../tree/HEAD" and ".../commits/HEAD" are pages and not Git.
+func markerAt(segs []string, i int) (kind int, matched, wellFormed bool) {
+	kind, matched, wellFormed = classifyGitTail(segs[i:])
+	if matched && kind == tailDumb {
+		if i == 0 || (i != 2 && !strings.HasSuffix(strings.ToLower(segs[i-1]), ".git")) {
+			return 0, false, false
+		}
+	}
+	return kind, matched, wellFormed
 }
 
 // Kinds of Git tail.
@@ -129,6 +174,7 @@ const (
 	tailUploadPack
 	tailReceivePack
 	tailLFS
+	tailGitlabLFS
 	tailDumb
 )
 
@@ -151,6 +197,12 @@ func classifyGitTail(segs []string) (kind int, matched, wellFormed bool) {
 		return tailReceivePack, true, len(segs) == 1
 	case first == "info" && second == "lfs":
 		return tailLFS, true, true
+	case first == "gitlab-lfs" && second == "objects":
+		// GitLab keeps LFS objects on its own host, under the repository:
+		// GET .../gitlab-lfs/objects/<oid>, PUT .../<oid>/<size> and
+		// PUT .../<oid>/<size>/authorize. Source: GitLab's
+		// config/routes/git_http.rb, "GitLab LFS object storage".
+		return tailGitlabLFS, true, true
 	case first == "info" && second == "packs":
 		return tailDumb, true, len(segs) == 2
 	case first == "head" && len(segs) == 1:
@@ -215,6 +267,14 @@ func (c *Call) gitNeed(kind int, tail []string) (need gitNeed, ok bool) {
 		return needPush, method == "POST"
 	case tailDumb:
 		return needDumbFetch, method == "GET" || method == "HEAD"
+	case tailGitlabLFS:
+		switch method {
+		case "GET", "HEAD":
+			return needFetch, true
+		case "PUT":
+			return needPush, true
+		}
+		return 0, false
 	case tailLFS:
 		if method == "GET" || method == "HEAD" {
 			return needFetch, true
@@ -222,10 +282,7 @@ func (c *Call) gitNeed(kind int, tail []string) (need gitNeed, ok bool) {
 		// The batch request says in its body whether it is for a download or
 		// an upload. A body that cannot be read, or was cut, is a push.
 		if method == "POST" && len(tail) == 4 && strings.EqualFold(tail[2], "objects") && strings.EqualFold(tail[3], "batch") && !c.Truncated {
-			var b struct {
-				Operation string `json:"operation"`
-			}
-			if json.Unmarshal(c.Req.Body, &b) == nil && b.Operation == "download" {
+			if lfsIsDownload(c.Req.Body) {
 				return needFetch, true
 			}
 		}
@@ -249,4 +306,42 @@ func oddPath(segs []string, raw string) bool {
 	}
 	l := strings.ToLower(raw)
 	return strings.Contains(l, "%2f") || strings.Contains(l, "%5c") || strings.Contains(l, "%2e")
+}
+
+// lfsIsDownload reports whether an LFS batch body is, beyond doubt, a download.
+// encoding/json matches a key without regard to case and lets the last of two
+// keys win, and a forge reads only the exact "operation" key, so the two can
+// disagree about {"operation":"upload","OPERATION":"download"}. This walks the
+// tokens instead. The body must be one JSON object, with exactly one key that
+// folds to "operation", spelled exactly so, whose value is the string
+// "download", and nothing after the object. Anything else needs push.
+func lfsIsDownload(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	found, download := 0, false
+	for dec.More() {
+		t, err := dec.Token()
+		key, ok := t.(string)
+		if err != nil || !ok {
+			return false
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return false
+		}
+		if strings.EqualFold(key, "operation") {
+			found++
+			var v string
+			download = key == "operation" && json.Unmarshal(raw, &v) == nil && v == "download"
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return false
+	}
+	return found == 1 && download
 }
