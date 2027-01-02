@@ -53,14 +53,14 @@
       "state": { "body_limit": 1024 },
       "request": { "method": "POST", "url": "/owner/other.git/git-receive-pack", "host": "github.com", "sni": "github.com", "body_size": 1024 },
       "allow": false, "code": "git_repository" },
-    { "name": "default limit: 8 MiB less one byte, to an allowed host", "policy": "web",
-      "request": { "method": "POST", "url": "/", "host": "example.com", "sni": "example.com", "body_size": 8388607 },
+    { "name": "default limit: 16 MiB less one byte, to an allowed host", "policy": "web",
+      "request": { "method": "POST", "url": "/", "host": "example.com", "sni": "example.com", "body_size": 16777215 },
       "allow": true, "code": "allowed" },
-    { "name": "default limit: 8 MiB, to an allowed host", "policy": "web",
-      "request": { "method": "POST", "url": "/", "host": "example.com", "sni": "example.com", "body_size": 8388608 },
+    { "name": "default limit: 16 MiB, to an allowed host", "policy": "web",
+      "request": { "method": "POST", "url": "/", "host": "example.com", "sni": "example.com", "body_size": 16777216 },
       "allow": true, "code": "allowed", "not_fully_checked": true },
-    { "name": "default limit: 8 MiB, to an unknown host", "policy": "open",
-      "request": { "method": "POST", "url": "/", "host": "other.test", "sni": "other.test", "body_size": 8388608 },
+    { "name": "default limit: 16 MiB, to an unknown host", "policy": "open",
+      "request": { "method": "POST", "url": "/", "host": "other.test", "sni": "other.test", "body_size": 16777216 },
       "allow": false, "code": "body_cut" }
   ]
 }

@@ -91,7 +91,7 @@ func TestStartNetworkOrderAndArgv(t *testing.T) {
 		"run", "-d", "--rm", "--name", "ccodolosc-proxy-a1b2c3d4", "--network", "ccodolosc-net-a1b2c3d4",
 		"--label", "ccodolo.role=proxy", "--label", "ccodolo.session=a1b2c3d4",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "4096",
-		"--memory", "2421m", "--read-only", "--user", "65532:65532",
+		"--memory", "4341m", "--read-only", "--user", "65532:65532",
 		"--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
 		"--publish", "127.0.0.1:3000:3000", "--publish", "127.0.0.1:8081:8080",
 		"--tmpfs", "/run/ccodolo:rw,noexec,nosuid,uid=65532,gid=65532,mode=0700",
@@ -732,7 +732,7 @@ func TestTheFakeRefusesASubnetInsideAnAllocatedPool(t *testing.T) {
 
 // The proxy's memory follows max_connections, and proxy_memory replaces the result, on
 // both runtimes. With neither the argv is what it was (the tests above and in
-// netapple_test.go hold the default of 2421m).
+// netapple_test.go hold the default of 4341m).
 func TestProxyMemoryFollowsMaxConnectionsOnBothRuntimes(t *testing.T) {
 	memory := func(argv []string) string {
 		for _, a := range argv {
@@ -751,10 +751,10 @@ func TestProxyMemoryFollowsMaxConnectionsOnBothRuntimes(t *testing.T) {
 		proxyMemory string
 		want        string
 	}{
-		{"neither", 0, "", "2421m"},
-		{"16 connections", 16, "", "981m"},
-		{"32 connections", 32, "", "1461m"},
-		{"the default written out", 64, "", "2421m"},
+		{"neither", 0, "", "4341m"},
+		{"16 connections", 16, "", "1461m"},
+		{"32 connections", 32, "", "2421m"},
+		{"the default written out", 64, "", "4341m"},
 		{"proxy_memory replaces the formula", 16, "3g", "3g"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

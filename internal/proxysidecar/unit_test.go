@@ -77,7 +77,7 @@ func TestConfigSettings(t *testing.T) {
 	if c.Proxy.UpstreamResponseHeaderTimeout != "10m" {
 		t.Errorf("the header timeout is %s", c.Proxy.UpstreamResponseHeaderTimeout)
 	}
-	if c.Proxy.MaxRequestBodyBytes != decisiond.MaxRequestBodyBytes || decisiond.MaxRequestBodyBytes != 8<<20 {
+	if c.Proxy.MaxRequestBodyBytes != decisiond.MaxRequestBodyBytes || decisiond.MaxRequestBodyBytes != 16<<20 {
 		t.Errorf("max_request_body_bytes %d", c.Proxy.MaxRequestBodyBytes)
 	}
 	if !strings.HasPrefix(c.Metrics.Listen, "127.0.0.1:") || c.DNS.Listen != "10.77.0.2:53" || c.DNS.ProxyIP != "10.77.0.2" {

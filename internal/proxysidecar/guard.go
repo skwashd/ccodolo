@@ -200,7 +200,7 @@ func (g *Guard) Review(ctx context.Context, d netpolicy.Decision) netpolicy.Deci
 //
 //  1. A body that may have been cut is refused when this iron-proxy would cut it
 //     in silence (ironpin.ForwardsBodyRemainder). Release 0.65.0 sends the
-//     server the first 8 MiB of a larger body and answers the client as if all of
+//     server the first 16 MiB of a larger body and answers the client as if all of
 //     it had gone, which would corrupt an upload to an allowed host with no
 //     error. A refusal says why.
 //  2. A name that leads to a private host that the user listed under another

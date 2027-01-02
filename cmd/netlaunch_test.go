@@ -833,26 +833,26 @@ func TestProxyMemoryLine(t *testing.T) {
 	if got := proxyMemoryLine("", 0); got != "" {
 		t.Errorf("no key: %q", got)
 	}
-	if got := proxyMemoryLine("4g", 0); got != "" {
+	if got := proxyMemoryLine("5g", 0); got != "" {
 		t.Errorf("over the default: %q", got)
 	}
-	if got := proxyMemoryLine("2421m", 0); got != "" {
+	if got := proxyMemoryLine("4341m", 0); got != "" {
 		t.Errorf("at the default: %q", got)
 	}
 	got := proxyMemoryLine("1g", 0)
-	for _, want := range []string{"1024 MiB", "2421 MiB", "room for 8 uploads of 8 MiB at once", "no web access"} {
+	for _, want := range []string{"1024 MiB", "4341 MiB", "room for 4 uploads of 16 MiB at once", "no web access"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("1g: %q lacks %q", got, want)
 		}
 	}
-	if got := proxyMemoryLine("561m", 0); !strings.Contains(got, "room for 1 upload of 8 MiB") {
-		t.Errorf("561m: %q", got)
+	if got := proxyMemoryLine("621m", 0); !strings.Contains(got, "room for 1 upload of 16 MiB") {
+		t.Errorf("621m: %q", got)
 	}
 	// The sum that the line compares with is the one for the connections that the user set.
-	if got := proxyMemoryLine("1g", 16); got != "" {
-		t.Errorf("1g is over what 16 connections need (981 MiB): %q", got)
+	if got := proxyMemoryLine("2g", 16); got != "" {
+		t.Errorf("2g is over what 16 connections need (1461 MiB): %q", got)
 	}
-	if got := proxyMemoryLine("900m", 16); !strings.Contains(got, "900 MiB") || !strings.Contains(got, "981 MiB") || !strings.Contains(got, "room for 6 uploads") {
+	if got := proxyMemoryLine("900m", 16); !strings.Contains(got, "900 MiB") || !strings.Contains(got, "1461 MiB") || !strings.Contains(got, "room for 3 uploads") {
 		t.Errorf("900m with 16 connections: %q", got)
 	}
 	lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny", ProxyMemory: "1g"})
@@ -868,16 +868,16 @@ func TestMaxConnectionsLine(t *testing.T) {
 		t.Errorf("not set: %q", got)
 	}
 	got := maxConnectionsLine(16, "")
-	for _, want := range []string{"at most 16 connections at once (max_connections)", "981 MiB", "worked out from that"} {
+	for _, want := range []string{"at most 16 connections at once (max_connections)", "1461 MiB", "worked out from that"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("16: %q lacks %q", got, want)
 		}
 	}
 	both := maxConnectionsLine(16, "3g")
-	if !strings.Contains(both, "981 MiB") || !strings.Contains(both, "proxy_memory sets 3072 MiB instead") {
+	if !strings.Contains(both, "1461 MiB") || !strings.Contains(both, "proxy_memory sets 3072 MiB instead") {
 		t.Errorf("both: %q", both)
 	}
-	if lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny", MaxConnections: 32}); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "1461 MiB") }) {
+	if lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny", MaxConnections: 32}); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "2421 MiB") }) {
 		t.Errorf("networkLaunchLines left the line out: %v", lines)
 	}
 	if lines := networkLaunchLines(networkLaunchInfo{Unknown: "deny"}); slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "max_connections") }) {
@@ -905,10 +905,10 @@ func TestMaxConnectionsReachesTheProxyAndItsMemory(t *testing.T) {
 		memory string
 		line   string
 	}{
-		{"neither", "", 0, "2421m", ""},
-		{"16", "max_connections = 16\n", 16, "981m", "at most 16 connections at once (max_connections), and its memory is 981 MiB"},
+		{"neither", "", 0, "4341m", ""},
+		{"16", "max_connections = 16\n", 16, "1461m", "at most 16 connections at once (max_connections), and its memory is 1461 MiB"},
 		{"32 with proxy_memory", "max_connections = 32\nproxy_memory = \"3g\"\n", 32, "3g", "proxy_memory sets 3072 MiB instead"},
-		{"the default written out", "max_connections = 64\n", 64, "2421m", "at most 64 connections at once"},
+		{"the default written out", "max_connections = 64\n", 64, "4341m", "at most 64 connections at once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupNet(t, "", projectClaude+netDeny+tc.toml)

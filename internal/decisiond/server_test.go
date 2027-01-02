@@ -40,11 +40,7 @@ func start(t *testing.T, cfg Config, tweak func(*Server)) (*Server, transformv1.
 	if tweak != nil {
 		tweak(s)
 	}
-	// A short path: a Unix socket path is limited to about 100 bytes.
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := shortDir(t)
 	sock := filepath.Join(dir, "d.sock")
 	l, err := ListenUnix(sock)
 	if err != nil {
@@ -203,7 +199,7 @@ func TestBlockedAndPanickingChecksAreRefused(t *testing.T) {
 // The default limit is the one in the task, and it has room for the limit and
 // for the headers that come with it.
 func TestLimits(t *testing.T) {
-	if MaxRequestBodyBytes != 8<<20 {
+	if MaxRequestBodyBytes != 16<<20 {
 		t.Fatalf("body limit %d", MaxRequestBodyBytes)
 	}
 	if MaxReceiveMessageBytes <= MaxRequestBodyBytes || MaxReceiveMessageBytes <= 4<<20 {
@@ -281,7 +277,7 @@ func TestNewNeedsAPolicy(t *testing.T) {
 }
 
 func TestListenUnixOnlyReplacesASocket(t *testing.T) {
-	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := shortDir(t)
 	sock := filepath.Join(dir, "d.sock")
 	l, err := ListenUnix(sock)
 	if err != nil {
@@ -310,7 +306,7 @@ func TestListenUnixOnlyReplacesASocket(t *testing.T) {
 // The directory of the socket is closed before the socket exists, so there is no
 // moment in which another user can connect.
 func TestListenUnixClosesItsDirectory(t *testing.T) {
-	base, _ := filepath.EvalSymlinks(t.TempDir())
+	base := shortDir(t)
 	dir := filepath.Join(base, "run")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -547,4 +543,20 @@ func TestAllowsNeverAsksTheJudge(t *testing.T) {
 	if a.asked != 0 {
 		t.Errorf("the probe asked the judge %d times", a.asked)
 	}
+}
+
+// shortDir is a directory with a short path. A Unix socket path is limited to
+// about 100 bytes, and t.TempDir on macOS is longer than that with the name of
+// the test in it.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("", "ccd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	if r, err := filepath.EvalSymlinks(d); err == nil {
+		d = r
+	}
+	return d
 }

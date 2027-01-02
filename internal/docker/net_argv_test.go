@@ -180,7 +180,7 @@ func TestProxyAddHostIsOnlyWhenAsked(t *testing.T) {
 // With nothing configured the proxy gets the formula's value on both runtimes, and
 // a configured value goes through as it is written.
 func TestProxyMemory(t *testing.T) {
-	if arg, mib := ProxyMemory("", 0); arg != "2421m" || mib != 2421 {
+	if arg, mib := ProxyMemory("", 0); arg != "4341m" || mib != 4341 {
 		t.Errorf("default = %q, %d", arg, mib)
 	}
 	if arg, mib := ProxyMemory("4g", 0); arg != "4g" || mib != 4096 {

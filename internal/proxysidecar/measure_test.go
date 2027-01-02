@@ -117,7 +117,8 @@ net.Socket.prototype.connect = function (...args) {
 // body in flight costs. It is what the proxy's memory limit is sized from: see
 // proxymem.BodyMiB and proxymem.BodyCopies.
 //
-// It holds up to about 1.7 GiB, and what it reads depends on the machine and the
+// It holds up to about 4 GiB at 32 uploads, skips a round that would need more
+// than half of the available memory, and what it reads depends on the machine and the
 // collector, so it runs only when CCODOLO_TEST_MEMORY is set (scripts/verify.sh
 // proxy with CCODOLO_VERIFY_MEMORY=1). It prints the measurement. It fails only
 // when a body costs clearly more (1.5 times) than the figure that the default is
@@ -213,15 +214,22 @@ func TestMeasure_BodyMemory(t *testing.T) {
 	t.Logf("at rest: this process (the proxy program, the test and the upstream) %.1f MiB, iron-proxy %.1f MiB", float64(restSelf)/mib, float64(restIron)/mib)
 	prev := int64(0)
 	prevN := 0
-	for _, n := range []int{1, 4, 16, 32} {
+	avail := memAvailable()
+	for _, n := range []int{1, 4, 8, 16, 32} {
+		// A round that would need more than half of the available memory is
+		// skipped, so that a small machine measures what it can and does not swap.
+		if need := int64(n) * proxymem.BodyMiB() << 20; avail > 0 && need > avail/2 {
+			t.Logf("%2d uploads of %d MiB at once: skipped, it would need about %d MiB and %d MiB are available", n, (size+1)/mib, need/mib, avail/mib)
+			continue
+		}
 		a, b, good := round(n)
 		total := (a - restSelf) + (b - restIron)
-		t.Logf("%2d uploads of %d MiB at once (%d answered 200): proxy program +%.1f MiB, iron-proxy +%.1f MiB, together +%.1f MiB, %.1f MiB for each", n, size/mib, good,
+		t.Logf("%2d uploads of %d MiB at once (%d answered 200): proxy program +%.1f MiB, iron-proxy +%.1f MiB, together +%.1f MiB, %.1f MiB for each", n, (size+1)/mib, good,
 			float64(a-restSelf)/mib, float64(b-restIron)/mib, float64(total)/mib, float64(total)/mib/float64(n))
 		if good != n {
 			t.Errorf("%d uploads: only %d were answered 200", n, good)
 		}
-		if each := float64(total) / mib / float64(n); n >= 16 && each > 1.5*float64(proxymem.BodyMiB()) {
+		if each := float64(total) / mib / float64(n); n >= 8 && each > 1.5*float64(proxymem.BodyMiB()) {
 			t.Errorf("%d uploads at once cost %.1f MiB for each, and the default is built on %d MiB, so the proxy's default memory is too small. Raise proxymem.BodyCopies, then update the figures in docs/network.md and docs/development/network-controls.md", n, each, proxymem.BodyMiB())
 		}
 		if prevN > 0 {
@@ -229,6 +237,22 @@ func TestMeasure_BodyMemory(t *testing.T) {
 		}
 		prev, prevN = total, n
 	}
+}
+
+// memAvailable is MemAvailable from /proc/meminfo in bytes, or 0 when it cannot
+// be read.
+func memAvailable() int64 {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f, ok := strings.CutPrefix(l, "MemAvailable:"); ok {
+			kb, _ := strconv.ParseInt(strings.Fields(f)[0], 10, 64)
+			return kb << 10
+		}
+	}
+	return 0
 }
 
 type patternReader struct{}

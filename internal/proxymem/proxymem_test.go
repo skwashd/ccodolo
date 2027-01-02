@@ -17,22 +17,22 @@ func TestDefaultMiB(t *testing.T) {
 	if BaselineMiB != 131+310+10+50 {
 		t.Errorf("baseline = %d", BaselineMiB)
 	}
-	if got := BodyMiB(); got != 60 {
-		t.Errorf("one body of %d MiB costs %d MiB, want 60 (7.5 copies of 8 MiB)", netpolicy.DefaultBodyLimit>>20, got)
+	if got := BodyMiB(); got != 120 {
+		t.Errorf("one body of %d MiB costs %d MiB, want 120 (7.5 copies of 16 MiB)", netpolicy.DefaultBodyLimit>>20, got)
 	}
-	if got := DefaultMiB(); got != 501+64*60/2 {
-		t.Errorf("default = %d MiB, want %d", got, 501+64*60/2)
+	if got := DefaultMiB(); got != 501+64*120/2 {
+		t.Errorf("default = %d MiB, want %d", got, 501+64*120/2)
 	}
-	if got := DefaultMiB(); got != 2421 {
-		t.Errorf("default = %d MiB, want 2421", got)
+	if got := DefaultMiB(); got != 4341 {
+		t.Errorf("default = %d MiB, want 4341", got)
 	}
 }
 
-// The memory follows the number of connections: the baseline and 30 MiB for each, which is half
-// of a body of 60 MiB. The numbers are the worked examples of docs/network.md, which a test below
+// The memory follows the number of connections: the baseline and 60 MiB for each, which is half
+// of a body of 120 MiB. The numbers are the worked examples of docs/network.md, which a test below
 // reads back. At the default it is the default.
 func TestMiBForFollowsTheConnections(t *testing.T) {
-	for conns, want := range map[int]int64{MinConns: 741, 16: 981, 32: 1461, DefaultConns: 2421, MaxConnsLimit: 8181} {
+	for conns, want := range map[int]int64{MinConns: 981, 16: 1461, 32: 2421, DefaultConns: 4341, MaxConnsLimit: 15861} {
 		if got := MiBFor(conns); got != want {
 			t.Errorf("MiBFor(%d) = %d, want %d", conns, got, want)
 		}
@@ -48,13 +48,13 @@ func TestMiBForFollowsTheConnections(t *testing.T) {
 	}
 	// More connections never give less memory, and every step is the same size.
 	for n := MinConns; n < MaxConnsLimit; n++ {
-		if d := MiBFor(n+1) - MiBFor(n); d < 29 || d > 31 {
+		if d := MiBFor(n+1) - MiBFor(n); d < 59 || d > 61 {
 			t.Fatalf("from %d to %d connections the memory grows by %d MiB", n, n+1, d)
 		}
 	}
 	// The limits hold what the docs say: the memory at the top is a machine's worth, and the
 	// bottom is more than the baseline.
-	if MiBFor(MinConns) <= BaselineMiB || MiBFor(MaxConnsLimit) > 9<<10 {
+	if MiBFor(MinConns) <= BaselineMiB || MiBFor(MaxConnsLimit) > 16<<10 {
 		t.Errorf("the limits give %d and %d MiB", MiBFor(MinConns), MiBFor(MaxConnsLimit))
 	}
 }
@@ -62,8 +62,8 @@ func TestMiBForFollowsTheConnections(t *testing.T) {
 // RoomForBodies counts full size bodies above the baseline.
 func TestRoomForBodies(t *testing.T) {
 	for _, tc := range []struct{ mib, want int64 }{
-		{0, 0}, {BaselineMiB - 1, 0}, {BaselineMiB, 0}, {BaselineMiB + 59, 0}, {BaselineMiB + 60, 1},
-		{1024, 8}, {DefaultMiB(), DefaultConns / 2}, {DefaultMiB() - 1, DefaultConns/2 - 1},
+		{0, 0}, {BaselineMiB - 1, 0}, {BaselineMiB, 0}, {BaselineMiB + 119, 0}, {BaselineMiB + 120, 1},
+		{1024, 4}, {DefaultMiB(), DefaultConns / 2}, {DefaultMiB() - 1, DefaultConns/2 - 1},
 	} {
 		if got := RoomForBodies(tc.mib); got != tc.want {
 			t.Errorf("RoomForBodies(%d) = %d, want %d", tc.mib, got, tc.want)

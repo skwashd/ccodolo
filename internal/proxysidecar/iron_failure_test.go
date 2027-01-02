@@ -355,12 +355,12 @@ func TestIron_Listeners(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
-// An upload over 8 MiB. iron-proxy shows the service the first 8 MiB. What it
+// An upload over 16 MiB. iron-proxy shows the service the first 16 MiB. What it
 // does with the rest is what ironpin.ForwardsBodyRemainder records, and this test
 // fails when the real binary does something else, so a bump cannot change it
 // unseen.
 func TestIron_UploadOverTheBodyLimit(t *testing.T) {
-	for _, size := range []int{1 << 20, 8<<20 - 1, 8 << 20, 8<<20 + 1, 9 << 20, 20 << 20} {
+	for _, size := range []int{1 << 20, 8 << 20, 16<<20 - 1, 16 << 20, 16<<20 + 1, 17 << 20, 40 << 20} {
 		var seen int
 		svc := &fakeService{decide: func(in *transformv1.TransformRequestRequest) (*transformv1.TransformRequestResponse, error) {
 			seen = len(in.GetRequest().GetBody())
@@ -381,12 +381,12 @@ func TestIron_UploadOverTheBodyLimit(t *testing.T) {
 			_ = resp.Body.Close()
 		}
 		t.Logf("size %d: status %d, err %v; the service was shown %d bytes; the server read %d", size, status, err, seen, got)
-		wantSeen := min(size, 8<<20)
+		wantSeen := min(size, 16<<20)
 		if seen != wantSeen {
 			t.Errorf("size %d: the service was shown %d bytes, want %d", size, seen, wantSeen)
 		}
 		switch {
-		case size < 8<<20:
+		case size < 16<<20:
 			if got != int64(size) {
 				t.Errorf("size %d: the server read %d", size, got)
 			}
@@ -395,7 +395,7 @@ func TestIron_UploadOverTheBodyLimit(t *testing.T) {
 				t.Errorf("size %d: ironpin says the rest is forwarded, and the server read %d (err %v)", size, got, err)
 			}
 		default:
-			if got != 8<<20 {
+			if got != 16<<20 {
 				t.Errorf("size %d: ironpin says the body is cut at the limit, and the server read %d", size, got)
 			}
 		}

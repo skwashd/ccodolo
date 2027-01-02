@@ -18,7 +18,7 @@
   "proxy": {
     "http_listen": "127.0.0.1:7080",
     "https_listen": "127.0.0.1:7443",
-    "max_request_body_bytes": 8388608,
+    "max_request_body_bytes": 16777216,
     "upstream_response_header_timeout": "10m",
     "upstream_deny_cidrs": [
       "0.0.0.0/8",

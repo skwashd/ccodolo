@@ -710,7 +710,7 @@ mode_proxy() {
     not_run "proxy/npm" "set CCODOLO_VERIFY_NPM=1: needs npm and the network"
   fi
   if [ "${CCODOLO_VERIFY_MEMORY:-}" != 1 ]; then
-    not_run "proxy/memory" "set CCODOLO_VERIFY_MEMORY=1: the memory of a body in flight, which the proxy's default is built on. It holds up to 1.7 GiB and depends on the machine"
+    not_run "proxy/memory" "set CCODOLO_VERIFY_MEMORY=1: the memory of a body in flight, which the proxy's default is built on. It holds up to 4 GiB and depends on the machine"
   fi
 }
 

@@ -10,7 +10,7 @@ import (
 // the decision service: its max_request_body_bytes. A body this long, or
 // longer, may have been cut, and iron-proxy sends the rest on without telling
 // the service. The proxy sidecar writes this number into iron-proxy's config.
-const DefaultBodyLimit = 8 << 20
+const DefaultBodyLimit = 16 << 20
 
 // Request is what the decision service knows about one request. Every field
 // is what the agent sent, so none of it is trusted: Decide reads it, never

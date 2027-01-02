@@ -586,7 +586,7 @@ login of any of the six agents.
 
 ### What Is Not Covered
 
-- **The part of a body over 8 MiB.** The decision service sees the first 8 MiB, and nothing after it.
+- **The part of a body over 16 MiB.** The decision service sees the first 16 MiB, and nothing after it.
 - **Later messages of a WebSocket.** The upgrade request is searched, and the messages after it are not.
 - **A `tcp` entry.** Raw connections are not inspected.
 - **A secret that the agent splits or encrypts.** A value cut over two headers, or encoded some way that is not listed, is not found. A
@@ -950,7 +950,7 @@ well as a `POST`. A redirect is a new request to a new host, and is decided agai
 
 ### Large Bodies
 
-The proxy shows the decision service only the first 8 MiB of a request body. A body of 8 MiB or more
+The proxy shows the decision service only the first 16 MiB of a request body. A body of 16 MiB or more
 was probably cut, and the part after the cut was not checked. To a host that is not in `allow` it is
 refused, even with `unknown = "allow"`. To a host in `allow` it should pass, and the log should say it was
 not fully checked, because a Git push or an upload needs that. **That is not so yet:** the iron-proxy that
@@ -1025,7 +1025,7 @@ host name that was checked, and, for a secret, the name of the variable (never a
 | `secret_leak` | The real value of any secret that the proxy holds, anywhere, or a placeholder where it is not swapped: another host, the URL, a header name, the body, or plain HTTP. This is logged as a likely leak. A body that does not unpack within 32 MiB, or is in a coding that is not read, is treated as `body_cut`. |
 | `credential_pinned` | A key, token or cookie that is not your placeholder, sent to a host that has a credential |
 | `private_address` | A name that leads to the address of a private web host that is listed in `allow` with its port, under another name |
-| `body_too_large` | A request to a host in `allow` whose body is 8 MiB or more, while the proxy it runs on would cut it short without saying so |
+| `body_too_large` | A request to a host in `allow` whose body is 16 MiB or more, while the proxy it runs on would cut it short without saying so |
 | `lookup_failed` | The proxy had to look the name up, because a private host is listed, and could not. This is DNS and not policy. |
 | `internal_error`, `timeout`, `no_decision` | The service failed, took more than 20 seconds, or no check decided. These are refusals. |
 
@@ -1257,7 +1257,7 @@ memory = baseline + ((max connections × memory of one full size body) / 2)
 
 - **Max connections** is `max_connections` in `[network]`: the most connections that the proxy accepts at once on its web listeners and on the ports that you publish (see [Limits](#limits)). It is a whole number from 8 to 256, and the default is 64. A connection that finds no free slot waits two seconds and is then refused, so under 8 a session stalls: it needs the model's API, a package manager (one `npm install` of 160 packages used at most 15), git and any `mcp` server at once. Over 256 the memory below is more than a machine gives a container, and it is more often a slip of a digit than a need.
 - **The baseline** is what the proxy holds before it carries one request. It is the sum of the parts below.
-- **A full size body** is a request body of 8 MiB, the most that the proxy shows the decision service. While it is in flight the proxy holds it several times over, in iron-proxy, in the message to the decision service, in the decision service and on its way to the server. That came to 7.3 times its size in the measurement below, and ccodolo uses 7.5, which is 60 MiB.
+- **A full size body** is a request body of 16 MiB, the most that the proxy shows the decision service. While it is in flight the proxy holds it several times over, in iron-proxy, in the message to the decision service, in the decision service and on its way to the server. That came to 7.3 times its size in the measurement below, and ccodolo uses 7.5, which is 120 MiB.
 - **Half** is a choice. It asks for room for half of the connections to carry a full size body at the same time. Sixty four of them at once is far more than a real session sends.
 
 | Part of the baseline | MiB | Where it comes from |
@@ -1268,21 +1268,21 @@ memory = baseline + ((max connections × memory of one full size body) / 2)
 | The proxy program and iron-proxy at rest, with some slack | 50 | Measured as 47. |
 | **Baseline** | **501** | |
 
-Each connection adds half of 60 MiB, which is 30 MiB. These examples are worked out by the code, and a test fails if one is wrong:
+Each connection adds half of 120 MiB, which is 60 MiB. These examples are worked out by the code, and a test fails if one is wrong:
 
 | Max connections | Over the baseline | The proxy's memory |
 |-----------------|-------------------|--------------------|
-| 8 | 240 MiB | 741 MiB |
-| 16 | 480 MiB | 981 MiB |
-| 32 | 960 MiB | 1461 MiB |
-| 64 (the default) | 1920 MiB | 2421 MiB |
-| 256 | 7680 MiB | 8181 MiB |
+| 8 | 480 MiB | 981 MiB |
+| 16 | 960 MiB | 1461 MiB |
+| 32 | 1920 MiB | 2421 MiB |
+| 64 (the default) | 3840 MiB | 4341 MiB |
+| 256 | 15360 MiB | 15861 MiB |
 
-With nothing set, the proxy gets 64 connections and **2421 MiB**, about 2.4 GiB. With `max_connections = 16` it gets 981 MiB, which is under 1 GiB.
+With nothing set, the proxy gets 64 connections and **4341 MiB**, about 4.2 GiB. With `max_connections = 16` it gets 1461 MiB, which is about 1.4 GiB.
 
 **`proxy_memory`, when you set it, replaces the result.** It is the proxy's memory in the form of the top level [`memory`](configuration.md#container-memory) key, and `max_connections` then sets the number of connections and nothing else. A `proxy_memory` under what the formula gives for the connections is allowed, and the launch says how many uploads of the full size it leaves room for at once.
 
-The body figure was measured by sending uploads just under 8 MiB through the whole proxy sidecar and a real iron-proxy, and reading the resident memory of both from `/proc`: 16 and 32 uploads at once, each about 58 MiB and 53 MiB. The test is `TestMeasure_BodyMemory` in `internal/proxysidecar`. It is run by hand, and it fails if a body costs far more than ccodolo says. It ran on Linux with arm64, in one process that also held the test's own server. A container has not run it.
+The body figure was first measured at 8 MiB, with 16 and 32 uploads at once, each costing about 58 MiB and 53 MiB (7.3 times the size). It was measured again at 16 MiB, through the whole proxy sidecar and a real iron-proxy, reading the resident memory of both from `/proc`, but only for 1, 4 and 8 uploads at once: the machine could not hold 16 or 32 of them. From 4 to 8 uploads each extra body cost 117 MiB (7.3 times its size), and 8 at once cost 130 MiB each, because the first bodies carry a fixed cost. So the figure of 7.5 times is measured at 16 MiB only as far as 8 uploads, and it is assumed to hold at 16 and 32. The test is `TestMeasure_BodyMemory` in `internal/proxysidecar`. It is run by hand, and it fails if a body costs far more than ccodolo says. It ran on Linux with arm64, in one process that also held the test's own server. A container has not run it.
 
 ### Setting It
 
@@ -1316,7 +1316,7 @@ No container has run with these limits yet. The formula and the two keys are tes
 
 iron-proxy has no setting for how many connections or requests it handles, or for the size of a header. So the proxy
 sidecar allows 64 connections at once on its web listeners, or the number that `max_connections` gives. Another connection waits two seconds and is then closed.
-A connection that sends nothing in 15 seconds is closed. The container has a memory limit: see [The Proxy's Memory](#the-proxys-memory). A request body over 8 MiB is
+A connection that sends nothing in 15 seconds is closed. The container has a memory limit: see [The Proxy's Memory](#the-proxys-memory). A request body over 16 MiB is
 refused to a host that is not in `allow`. To a host in `allow` it is refused too, with the code `body_too_large`,
 because the proxy this version runs would otherwise cut it short and say nothing. That will change when iron-proxy
 sends the rest. A reply may take up to ten minutes to start.

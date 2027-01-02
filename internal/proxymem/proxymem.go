@@ -33,8 +33,8 @@ const (
 	MinConns = 8
 	// MaxConnsLimit is the most that max_connections may be. Each connection may
 	// carry a full size body, and half of the connections doing that is what the
-	// memory is sized for: at 256 that is about 7.5 GiB over the baseline, which is
-	// as much as most machines give a container. A larger number is more often a
+	// memory is sized for: at 256 that is about 15 GiB over the baseline, which is
+	// more than most machines give a container. A larger number is more often a
 	// slip of a digit than a need, and proxy_memory is there for anyone who knows
 	// better.
 	MaxConnsLimit = 256
@@ -85,7 +85,8 @@ const (
 // it is in flight: iron-proxy's copy of the body, the message that carries it
 // to the decision service, the decision service's copy and the buffers of the
 // copy that goes on to the server, and what the Go collector has not yet
-// freed. Measured as 7.2 to 7.3 at 16 and 32 uploads at once, with a real
+// freed. Measured as 7.2 to 7.3 at 16 and 32 uploads of 8 MiB at once, and 7.3 for the
+// step from 4 to 8 uploads of 16 MiB (16 and 32 of 16 MiB were not run), with a real
 // iron-proxy and the sidecar (TestMeasure_BodyMemory), and rounded up.
 const BodyCopies = 7.5
 

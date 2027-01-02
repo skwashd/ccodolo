@@ -783,7 +783,7 @@ func TestJudgeKeyMergesAndIsDumped(t *testing.T) {
 // proxy_memory is read like the top level memory key, replaces the global value, does
 // not turn [network] on, and cannot be under the proxy's baseline.
 func TestProxyMemory(t *testing.T) {
-	for _, ok := range []string{"501m", "3g", "4gb", "2421M", "1048576k"} {
+	for _, ok := range []string{"501m", "3g", "4gb", "4341M", "1048576k"} {
 		if err := Validate(&Config{Network: &NetworkConfig{ProxyMemory: ok}}); err != nil {
 			t.Errorf("proxy_memory %q: %v", ok, err)
 		}

@@ -635,7 +635,7 @@ func waitStop(t *testing.T, s *sidecar, start time.Time, msg string) {
 	}
 }
 
-// A body of 8 MiB or more to an unknown host is refused as too large to check. To an
+// A body of 16 MiB or more to an unknown host is refused as too large to check. To an
 // allowed host, it is refused too while the pinned iron-proxy would cut it in
 // silence, and passes whole once ironpin.ForwardsBodyRemainder is true.
 func TestSidecar_UploadOverTheLimit(t *testing.T) {
@@ -666,18 +666,18 @@ func TestSidecar_UploadOverTheLimit(t *testing.T) {
 	if resp, body := post("private.test", 1<<20, "small"); resp.StatusCode != 200 || body != strconv.Itoa(1<<20) {
 		t.Fatalf("small upload: %v %q", resp.Status, body)
 	}
-	// 9 MiB to an unknown host.
-	resp, body := post("up.test", 9<<20, "unknown")
+	// 17 MiB to an unknown host.
+	resp, body := post("up.test", 17<<20, "unknown")
 	if resp.StatusCode != 403 || resp.Header.Get("X-Ccodolo-Denied") != "body_cut" {
 		t.Errorf("unknown host: %v %q", resp.Status, body)
 	}
 	if _, ok := up.byID("unknown"); ok {
 		t.Error("the server saw the upload to the unknown host")
 	}
-	// 9 MiB to the allowed host.
-	resp, body = post("private.test", 9<<20, "allowed")
+	// 17 MiB to the allowed host.
+	resp, body = post("private.test", 17<<20, "allowed")
 	if ironpin.ForwardsBodyRemainder {
-		if resp.StatusCode != 200 || body != strconv.Itoa(9<<20) {
+		if resp.StatusCode != 200 || body != strconv.Itoa(17<<20) {
 			t.Errorf("allowed host: %v %q", resp.Status, body)
 		}
 	} else if resp.StatusCode != 403 || resp.Header.Get("X-Ccodolo-Denied") != "body_too_large" {

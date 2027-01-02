@@ -302,7 +302,7 @@ range that `max_connections` may have) and the body limit
 (`netpolicy.DefaultBodyLimit`, `decisiond.MaxRequestBodyBytes`) feed, so a change to either moves the
 default. `internal/proxymem` tests the sum (from the connections, the body limit and `BodyCopies`) and that [the user page](../network.md#the-proxys-memory)
 states it, and reads back the table of worked examples there, so a number in the docs that the code does not give fails a test.
-The range is 8 to 256: under 8 a session stalls, and over 256 half of the connections carrying a body is about 7.5 GiB over the baseline.
+The range is 8 to 256: under 8 a session stalls, and over 256 half of the connections carrying a body is about 15 GiB over the baseline (it was 7.5 GiB at a limit of 8 MiB, and the range was left as it was).
 Where each part of the baseline comes from, with the arithmetic that used to be a comment on
 a constant:
 
@@ -335,15 +335,20 @@ a constant:
   collection (`TestMeasure_BodyMemory`). That test also holds its own server, so the 17 MiB is a little high.
 
 One body in flight costs 7.3 times its size. `TestMeasure_BodyMemory` sends uploads just under the
-8 MiB limit through the whole sidecar and a real iron-proxy, and samples the resident memory of both every
-2 ms: 16 at once cost 920 to 940 MiB (57.5 to 58.7 MiB for each) and 32 at once cost 1520 to 1760 MiB
-(47 to 55 MiB for each). One alone costs 65 to 90 MiB, because the collector has not caught up. A body of
-exactly 8 MiB is refused with `body_too_large` after it has been read, and costs the same. Linux arm64,
-Go 1.27, iron-proxy 0.65.0. `BodyCopies` is 7.5, which is 60 MiB for 8 MiB. The figure comes from one machine (Linux arm64). It is not part of the default run, because it holds up to 1.7 GiB and depends on the machine and the collector: run it with `CCODOLO_VERIFY_MEMORY=1 scripts/verify.sh proxy`. It fails only when a body costs over 1.5 times the figure. It should be run again on amd64 and in a real container. The collector's slack is part of
+body limit through the whole sidecar and a real iron-proxy, and samples the resident memory of both every
+2 ms. At the old limit of 8 MiB: 16 at once cost 920 to 940 MiB (57.5 to 58.7 MiB for each) and 32 at once cost 1520 to 1760 MiB
+(47 to 55 MiB for each). One alone cost 65 to 90 MiB, because the collector has not caught up. A body of
+exactly 8 MiB is refused with `body_too_large` after it has been read, and costs the same.
+At the limit of 16 MiB (28 December 2026, 4 GiB machine, 3.6 GiB available): 1 upload cost 170 MiB, 4 at once 572 MiB
+(143 each), and 8 at once 1039 MiB (130 each). From 4 to 8 uploads each extra body cost 117 MiB, which is 7.3 times
+its size. The rounds of 16 and 32 uploads need 1.9 and 3.8 GiB, more than half of what the machine had, so the test
+skipped them. **The 7.5 times was measured at 8 MiB for 16 and 32 uploads, and at 16 MiB only up to 8 uploads. It is
+assumed to hold at 16 MiB for 16 and 32.** Run the test on a machine with 8 GiB or more to close that.
+Linux arm64, Go 1.27, iron-proxy 0.65.0. `BodyCopies` is 7.5, which is 120 MiB for 16 MiB. The figure comes from one machine (Linux arm64). It is not part of the default run, because it holds up to 4 GiB (32 uploads) and depends on the machine and the collector: run it with `CCODOLO_VERIFY_MEMORY=1 scripts/verify.sh proxy`. It fails only when a body costs over 1.5 times the figure. It should be run again on amd64 and in a real container. The collector's slack is part of
 the figure, and no `GOMEMLIMIT` is set, so a proxy under pressure collects sooner and may do better than
 this. The test is not a run in a container.
 
-The default is the baseline (501 MiB) plus half of 64 bodies of 60 MiB (1920 MiB): 2421 MiB. This
+The default is the baseline (501 MiB) plus half of 64 bodies of 120 MiB (3840 MiB): 4341 MiB. This
 replaced a fixed 1 GiB that did not cover 64 bodies of 8 MiB at once (about 3.8 GiB at the measured cost, and
 the old arithmetic of 40 MiB for each body had not been measured). The maintainer's choice is that half of
 the connections carrying a full size body at once is enough: 64 at once is far more than any real session
@@ -366,7 +371,7 @@ which is on the main branch a few hours after the release. Against the release:
 
 - The proto has the same SHA-256.
 - **A body larger than `max_request_body_bytes` is cut, and the rest is not sent.** The server
-  gets the first 8 MiB, the client gets a 200, and nothing says so. `d115109` sends the rest
+  gets the first part (the limit), the client gets a 200, and nothing says so. `d115109` sends the rest
   (pull request 307). `ironpin.ForwardsBodyRemainder` records which, a test fails if the
   binary does the other, and while it is false the proxy refuses an allowed request whose body
   may have been cut (`body_too_large`) and does not cut it.
@@ -759,7 +764,7 @@ no SNI, or an `http` URL with one, is a `host_mismatch`. So the agent cannot mak
 plain look TLS: it does not write the SNI.
 
 **The body limit.** iron-proxy gives the decision service only the first part of a large body.
-The limit is 8 MiB, set in iron-proxy's `max_request_body_bytes`, and a body of that length or
+The limit is 16 MiB (it was 8 MiB until 28 December 2026), set in iron-proxy's `max_request_body_bytes`, and a body of that length or
 longer was probably cut. So it is refused for a host that is not in `allow` (`body_cut`), and
 allowed and marked not fully checked for one that is. That is what `Decide` does. What happens
 to the rest depends on the iron-proxy: `d115109` sends it on, and the pinned release does
@@ -800,7 +805,7 @@ Where they differ it says so below, and the table under [The Pinned iron-proxy](
   within 20 seconds on its own, and turns an error, a panic and a late answer into a refusal.
 - A body that reaches the limit is cut without a word. The part that is read is exactly the
   limit long. At `d115109` the rest is still sent. **At the pinned release it is not**: the server
-  gets the first 8 MiB, the client gets a 200, and a larger upload is lost without a word. A body
+  gets the first 16 MiB, the client gets a 200, and a larger upload is lost without a word. A body
   that is shorter was read whole.
 - The refusal is the `response` of a `REJECT` answer: a status (0 becomes 403), headers and a
   body. The service sets 403, `Content-Type: text/plain`, `X-Ccodolo-Denied` and the text.
@@ -1766,7 +1771,7 @@ close the connection.
 the proxy sidecar program, against Go test servers on loopback and a Go DNS stub. `scripts/verify.sh proxy` runs it.
 HTTP/1.1, HTTP/2, a WebSocket upgrade, a redirect, server sent events, a reply that starts after 60 seconds, plain
 HTTP, no server name, a different `Host`, a protocol that is not HTTP, HTTPS on another port, a service that refuses,
-hangs, errs, speaks nonsense, is killed or is missing, uploads over 8 MiB, DNS, the refused ranges and a carved out
+hangs, errs, speaks nonsense, is killed or is missing, uploads over 16 MiB, DNS, the refused ranges and a carved out
 address, the listeners, the watchdog, a reload, the log, the secrets, raw TCP through the real forwarder, a published
 port and a real `npm install`. The decision service saw each request before the server did. The detail is in the
 [proxy sidecar section](#what-the-proxy-sidecar-runs). The Go tests are in `internal/proxysidecar`.
