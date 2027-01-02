@@ -383,15 +383,18 @@ lines say the versions of container and macOS: copy them into the table at the e
 | Date | macOS | container | Checks | Result |
 |------|-------|-----------|--------|--------|
 | 2026-12-30 | 27.3 | 1.8.0 | `scripts/verify.sh apple`: three sessions, with one sidecar and with both | 142 passed, 0 failed, 21 not run |
+| 2027-01-01 | 27.3 | 1.8.0 | The same, after the proof of the TCP listener changed and the routes to a judge were added | 144 passed, 0 failed, 19 not run |
 
 The Mac has Apple Silicon, and its firewall blocks all incoming connections. What did not run, in each session that has
-the check:
+the check, in the second run:
 
 - Cloud metadata and a public IPv6 address: neither answers from that Mac, so a refusal in the agent would show nothing.
 - UDP 443 and ICMP: no public host answers the first, and the image has no `ping`.
-- A TCP and a UDP listener on the Mac: the proof asked the listener at the Mac's address and read its answer, which
-  the firewall prevents. The TCP check passed in the runs before, with the proof at the loopback address, and its proof
-  has changed since. The UDP check cannot run with that firewall on.
+- A UDP listener on the Mac: the proof asks the listener at the Mac's address and reads its answer, which the firewall
+  prevents. The TCP listener passed in all three sessions of the second run, with the agent's own command at the first
+  address of the network as its proof. In the first run it did not run.
+- A direct TCP connection to a public address, in one session of three: the address did not answer from the Mac at
+  that moment. It passed in the other two.
 - A `tcp` entry by IP address at the Mac's address: the firewall again. An entry by name reached a real host.
 - A judge on the Mac, which has a stop of its own.
 
@@ -418,7 +421,29 @@ lock: one for each sidecar and no other, with IPv6 refused by the lock's rule an
 
 The judge runs on the Mac, and the config examples give it as `http://host.docker.internal:8000`. That name does not exist on
 Apple's runtime. The proxy sidecar is the one that has to reach the judge, and it is on the outside network, which is a
-NAT network. Nobody has tried any of these. Start a listener on the Mac first:
+NAT network. Nobody has tried any of these by hand. `scripts/verify.sh apple` now tries all three from a container on a
+NAT network, against the listener that it runs on every address of the Mac, and its last line, `apple/a sidecar
+reaches a judge on the Mac`, says what each one got, from the container and from the Mac itself. That line is NOT RUN
+whatever it finds, because no launch uses a route yet.
+
+**What the maintainer's run found, on 2027-01-01**, on a Mac whose firewall blocks all incoming connections:
+
+| Candidate | From a container | From the Mac itself |
+|-----------|------------------|---------------------|
+| 1. The gateway of the network | The connection opened and nothing was read | Timed out |
+| 2. `host.container.internal` | The name does not exist | The name does not exist |
+| 3. The Mac's address on its own network | The connection opened and nothing was read | The connection opened and nothing was read |
+
+A connection that opens and is closed with nothing read is what the firewall does to a program that it blocks. The name
+was not set up, so candidate 2 was not tried. The line of that run reported 1 and 3 as "does not connect": it read the
+runtime's progress lines as the answer, which is fixed since. The run's own exit status for both was 0, a connection that
+opened.
+
+So no candidate reaches a judge on that Mac, and none can reach the maintainer's judge, which listens on 127.0.0.1
+only, as a server with no authentication should. A route has to end at the loopback address of the Mac. That is not
+designed yet.
+
+To try a candidate by hand, start a listener on the Mac first:
 
 ```bash
 python3 -m http.server 8000 --bind 0.0.0.0

@@ -2252,8 +2252,48 @@ APPLEEXEC
     fail "apple/both sidecars: make the keys" "scripts/verify/gitsession keygen or ssh-keygen failed"
   fi
 
-  # What has to be found out by hand, and no script can: how a sidecar reaches a judge on the Mac.
-  not_run "apple/a sidecar reaches a judge on the Mac" "host.docker.internal does not exist on the Apple runtime. The section Judge Candidates in docs/development/testing.md lists the commands to try"
+  apple_judge_routes "$nimage" "$macip"
+}
+
+# apple_judge_routes NIMAGE MACIP: how a sidecar could reach a judge that runs on the Mac. No launch
+# uses any of these yet (unknown = "judge" is stopped on Apple's runtime), so this passes and fails
+# nothing: it tries each candidate of Judge Candidates in docs/development/testing.md from a container on
+# a NAT network, which is what the proxy's outside network is, and says what each one got. The target
+# is the listener that these checks already run on every address of the Mac, which answers a connection
+# with an HTTP reply. One line of NOT RUN carries the result, so a person's run settles the question.
+apple_judge_routes() {
+  local nimage=$1 macip=$2 jnet=ccodolo-verify-judge-$$ port=$NETHOSTPORT gw here res summary="" label addr
+  if ! container network create "$jnet" >"$LOG" 2>&1; then
+    not_run "apple/a sidecar reaches a judge on the Mac" "no launch uses this yet, and the routes could not be tried: container network create failed: $(tail -n 2 "$LOG" | tr '\n' ' ')"
+    return
+  fi
+  gw=$(container network inspect "$jnet" 2>/dev/null | tr -d ' \n' | grep -o '"ipv4Gateway":"[0-9.]*"' | head -n1 | cut -d'"' -f4)
+  for label in "the gateway of the network" "the name host.container.internal" "the address of the Mac on its own network"; do
+    case $label in
+      "the gateway"*) addr=$gw ;;
+      "the name"*) addr=host.container.internal ;;
+      *) addr=$macip ;;
+    esac
+    if [ -z "$addr" ]; then
+      summary="$summary $label: not known, so not tried."
+      continue
+    fi
+    # From the Mac itself first: a listener that does not answer here is the firewall's doing, or a
+    # name that does not exist, and not the container's. The runtime prints its progress ("[6/6]
+    # Starting container") with the output, and those lines are taken out before it is read: in a
+    # person's run they made a connection that read nothing look like one that did not connect.
+    here=$(limit 20 "$APPLE_ECHO" -ask "$addr:$port" 2>&1 | tr '\n' ' ' | cut -c1-120)
+    res=$(limit 60 container run --rm --network "$jnet" --entrypoint bash "$nimage" -c \
+      "timeout 8 bash -c 'exec 3<>/dev/tcp/$addr/$port && head -c 15 <&3'; echo \" [exit \$?]\"" 2>&1 | grep -v '^\[[0-9]*/[0-9]*\]' | tail -n 3 | tr '\n' ' ' | cut -c1-240)
+    case $res in
+      *"HTTP/1.1 200"*) res="ANSWERS ($res)" ;;
+      " [exit 0]"*) res="connects and reads nothing, which is what the macOS firewall does to a program that it blocks ($res)" ;;
+      *) res="does not connect ($res)" ;;
+    esac
+    summary="$summary $label ($addr:$port): from a container it $res; from this Mac itself: $here."
+  done
+  container network delete "$jnet" >/dev/null 2>&1
+  not_run "apple/a sidecar reaches a judge on the Mac" "no launch uses this yet: unknown = \"judge\" is stopped on Apple's runtime until a route is chosen. What each route got, from a container on a NAT network to a listener on every address of this Mac:$summary The name exists only after 'sudo container system dns create host.container.internal --localhost 203.0.113.113'"
 }
 
 mode_apple() {
